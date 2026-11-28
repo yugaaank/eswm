@@ -65,6 +65,37 @@ pub fn apply_to_command<'a>(
     command
 }
 
+/// A portal broker's environment snapshot, kept as data so tests need no live
+/// process. The broker checks this guest list once at startup; later changes
+/// do not convince it to try a different compositor's door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalBrokerEnv {
+    values: BTreeMap<String, OsString>,
+}
+
+impl PortalBrokerEnv {
+    pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
+        Self {
+            values: pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), OsString::from(*value)))
+                .collect(),
+        }
+    }
+
+    pub fn matches_identity(&self, identity: &SessionIdentity) -> bool {
+        self.matches_key("WAYLAND_DISPLAY", identity.get("WAYLAND_DISPLAY"))
+            && self.matches_key("XDG_CURRENT_DESKTOP", identity.get("XDG_CURRENT_DESKTOP"))
+    }
+
+    fn matches_key(&self, key: &str, expected: Option<&str>) -> bool {
+        match (self.values.get(key), expected) {
+            (Some(actual), Some(expected)) => actual == &OsString::from(expected),
+            _ => false,
+        }
+    }
+}
+
 /// Announce the identity to the user session and return the guard that undoes
 /// the external part on shutdown. A missing tool, absent user bus or explicit
 /// ESWM_NO_SD_VARS is a warning, never a startup failure.
@@ -544,7 +575,7 @@ mod tests {
     #[test]
     fn portal_env_match_requires_eswm_desktop_and_socket() {
         let identity = super::SessionIdentity::new("eswm-test");
-        let current = super::PortalBrokerEnv::from_pairs([
+        let current = super::PortalBrokerEnv::from_pairs(&[
             ("WAYLAND_DISPLAY", "eswm-test"),
             ("XDG_CURRENT_DESKTOP", "eswm"),
             ("XDG_SESSION_DESKTOP", "eswm"),
@@ -553,7 +584,7 @@ mod tests {
         assert!(current.matches_identity(&identity));
 
         // The observed SDDM split brain: Tacit's badge, Hyprland's socket.
-        let stale = super::PortalBrokerEnv::from_pairs([
+        let stale = super::PortalBrokerEnv::from_pairs(&[
             ("WAYLAND_DISPLAY", "wayland-1"),
             ("XDG_CURRENT_DESKTOP", "Tacit:Hyprland"),
             ("XDG_SESSION_DESKTOP", "Tacit:Hyprland"),
@@ -562,19 +593,19 @@ mod tests {
         assert!(!stale.matches_identity(&identity));
 
         // Half a match is still the wrong party.
-        let wrong_socket = super::PortalBrokerEnv::from_pairs([
+        let wrong_socket = super::PortalBrokerEnv::from_pairs(&[
             ("WAYLAND_DISPLAY", "wayland-1"),
             ("XDG_CURRENT_DESKTOP", "eswm"),
         ]);
         assert!(!wrong_socket.matches_identity(&identity));
 
-        let wrong_desktop = super::PortalBrokerEnv::from_pairs([
+        let wrong_desktop = super::PortalBrokerEnv::from_pairs(&[
             ("WAYLAND_DISPLAY", "eswm-test"),
             ("XDG_CURRENT_DESKTOP", "Hyprland"),
         ]);
         assert!(!wrong_desktop.matches_identity(&identity));
 
-        let unreadable = super::PortalBrokerEnv::from_pairs([]);
+        let unreadable = super::PortalBrokerEnv::from_pairs(&[]);
         assert!(!unreadable.matches_identity(&identity));
     }
 }
