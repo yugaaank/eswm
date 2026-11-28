@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=eswm
+Comment=A small Wayland compositor and window manager
+Exec=/usr/bin/eswm
+TryExec=/usr/bin/eswm
+DesktopNames=eswm
