@@ -4014,4 +4014,62 @@ mod tests {
             "BUILDING.md missing release build command"
         );
     }
+
+    #[test]
+    fn packaging_ci_arch_deps_match_docs() {
+        // Docs, CI and the probe must agree, or the next lua54-style surprise wins.
+        let ci = include_str!("../.github/workflows/ci.yml");
+        let docs = include_str!("../BUILDING.md");
+        let probe = include_str!("../scripts/check-build-deps.sh");
+
+        let mut ci_packages = Vec::new();
+        let mut collecting = false;
+        for line in ci.lines() {
+            let line = line.trim();
+            if let Some(pos) = line.find("pacman -S") {
+                let command = &line[pos..];
+                collecting = command.ends_with('\\');
+                for token in command.split_whitespace().skip(2) {
+                    if !token.starts_with('-') && token != "\\" {
+                        ci_packages.push(token);
+                    }
+                }
+                continue;
+            }
+            if collecting {
+                let token = line.trim_end_matches('\\').trim();
+                if !token.is_empty() {
+                    ci_packages.push(token);
+                }
+                collecting = line.ends_with('\\');
+            }
+        }
+
+        let mut doc_packages: Vec<&str> = docs
+            .lines()
+            .find_map(|line| line.strip_prefix("Arch packages: "))
+            .expect("BUILDING.md needs an 'Arch packages:' line")
+            .split_whitespace()
+            .collect();
+        ci_packages.sort_unstable();
+        doc_packages.sort_unstable();
+        assert_eq!(ci_packages, doc_packages, "BUILDING.md package list drifted from CI");
+
+        let doc_modules: Vec<&str> = docs
+            .lines()
+            .find_map(|line| line.strip_prefix("Pkg-config modules: "))
+            .expect("BUILDING.md needs a 'Pkg-config modules:' line")
+            .split_whitespace()
+            .collect();
+        let probe_modules: Vec<&str> = probe
+            .split("modules=(")
+            .nth(1)
+            .expect("probe needs a modules=(...) table")
+            .split(')')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        assert_eq!(doc_modules, probe_modules, "dependency probe drifted from docs");
+    }
 }
