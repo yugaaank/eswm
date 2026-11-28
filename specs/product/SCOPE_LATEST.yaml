@@ -1,102 +1,111 @@
 core_value: |
-  e11-proper-de Phase 0 makes eswm the session that portals and file pickers
-  belong to. Without session environment export, GTK/Qt file choosers open in a
-  different running compositor even when the app itself is on eswm.
+  e12 Foundation makes eswm installable as a real Wayland session on Arch, so
+  users and packagers stop relying on manual file copies and Tacit can boot
+  into eswm from a display manager.
 
 summary: |
-  This scope covers only Phase 0 of the proper-DE parity plan: make the
-  compositor identify itself as the active Wayland session to the user's
-  systemd/D-Bus environment, ship a portal configuration that selects a
-  compatible backend, and document how to launch eswm that way.
-  Phase 0 fixes a user-visible bug — file pickers opening in Hyprland — before
-  any new Wayland protocol work starts. It is deliberately small so the risky
-  part (touching a shared user session environment) can be guarded and
-  verified on its own.
-  Later phases (Tacit shell blockers, capture/sharing, protocol completeness,
-  visual polish) are explicit deferrals, not silent expectations.
+  This scope covers the foundation of distro-agnostic packaging: one supported
+  Arch path, a display-manager session entry, and a documented install layout
+  for the binary, portal config, docs and license. It turns the manual steps
+  proven in e11 into repeatable packaging inputs without changing compositor
+  behavior or adding runtime integrations.
+
+  Arch is the only supported path in this scope because the existing CI
+  container and current development box already use it. No new CI jobs, distro
+  matrix, or packaging templates for other distributions are included. The
+  remaining tiers and templates in the distro plan stay deferred.
+
+  Success means a packager can produce an install that exposes eswm in the
+  session picker and keeps the e11 portal identity behavior intact. Live
+  display-manager verification stays operator-only.
 
 in_scope:
   - >-
-    Session identity export with graceful degradation: set WAYLAND_DISPLAY,
-    XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE and XDG_SESSION_DESKTOP for the
-    compositor and its spawned children, push them to systemd user and D-Bus
-    activation environments when available, and clean up only values eswm set.
-    Maps to e11s01.
+    Display-manager session entry: eswm is discoverable and selectable as a
+    Wayland session after a packaged install. Maps to e12s01.
   - >-
-    Portal selection files and launch documentation: install an eswm portal
-    config that defaults to the GTK backend and does not claim ScreenCast, plus
-    TTY launch guidance covering the environment export. Maps to e11s02.
+    Canonical install layout and shipped assets: binary, portal config, docs
+    and license have one documented target layout that packagers can consume
+    without patching source. Maps to e12s02.
+  - >-
+    Arch build and dependency documentation: one supported distro path with
+    canonical dependency names and a reproducible local build path. Maps to
+    e12s03.
 
 out_of_scope:
   - >-
-    Phase 1 Tacit shell blockers (ext_session_lock_v1, idle inhibit/notify,
-    foreign toplevel, control/event parity): deferred. Session identity must be
-    correct first, otherwise those protocols attach to the wrong session.
+    Proper-DE Phase 1-4 parity work: deferred to e11 follow-ups; e11 stays
+    reserved for protocol and polish work.
   - >-
-    Phase 2 screen capture, PipeWire screencast and portal ScreenCast: deferred.
-    The portal config intentionally does not claim ScreenCast until a capture
-    protocol exists.
+    New CI jobs, distro matrix changes, and CI watches: deferred because this
+    foundation uses the existing Arch CI as evidence and the operator has not
+    authorized new CI work. release.ci_verified stays false.
   - >-
-    Phase 3 protocol completeness (fractional scale, presentation time, pointer
-    constraints, shortcuts inhibit, output management, IME, tablet,
-    security_context): deferred to separate stories after Phase 1.
+    Fedora, Debian/Ubuntu, openSUSE, Alpine/musl and Nix packaging templates:
+    deferred until the Arch path is proven.
   - >-
-    Phase 4 visual DE polish (opacity rules, animations, blur, overview):
-    deferred. Correctness and session integration come first.
+    Runtime portability refactors such as new ESWM_NO_SYSTEMD or
+    ESWM_NO_DBUS_ENV switches and adapter modules: deferred because e11 already
+    degrades gracefully and this scope changes packaging only.
   - >-
-    Distro packaging, CI distro matrix and Nix flake: deferred to the separate
-    e12-distro-agnostic-packaging epic proposed by the distro plan.
+    Versioned release tarballs, checksums and changelog automation: deferred
+    until a versioning and release policy is chosen.
   - >-
-    Xwayland DISPLAY export and multi-compositor conflict arbitration beyond
-    documented guards and an opt-out: deferred. Xwayland is not present today,
-    and resolving two live compositors needs an explicit product decision.
+    Manual live DRM/SDDM testing by an agent: excluded because display-manager
+    UAT is operator-only; the agent must not grab the VT or restart live
+    services.
+  - >-
+    Xwayland DISPLAY export and multi-compositor conflict arbitration: deferred
+    because Xwayland is absent and conflict arbitration needs a product
+    decision.
 
 constraints:
   - >-
-    Rust 2024 with smithay 0.7, wayland-server 0.31 and mlua; no new Rust crate
-    dependencies for Phase 0. External tools are optional and must degrade to a
-    warning when absent (ADR-0002: DRM/libseat is the only runtime path).
+    Arch is the only supported distro in this scope; other distros are named
+    only as deferrals.
   - >-
-    Never clobber environment values a user or another session changed after
-    eswm set them; provide a clear opt-out following the observed Hyprland
-    pattern.
+    No new CI workflows, no CI watch, and release.ci_verified remains false
+    unless separately authorized.
   - >-
-    Lua-only configuration at ~/.config/eswm/config.lua; no JSON config path.
+    Rust 2024, smithay 0.7, wayland-server 0.31, mlua Lua 5.4 and DRM/libseat
+    only; no new Rust crate dependencies.
   - >-
-    Do not copy code from cosmic-comp or Hyprland; they are behavioral
-    references only (AGENTS.md clean-room rule).
+    Lua-only configuration; no JSON config path.
+  - >-
+    Do not copy Pinnacle, Hyprland or cosmic-comp source, assets or distinctive
+    implementation; they are references only.
   - >-
     Preflight (cargo clippy --all-targets && cargo test && cargo build) and
     spec-lint must be green before any merge.
   - >-
-    eswm easy brand: short, grep-unique names; no clever abbreviations.
+    eswm easy brand: short, grep-unique names, no clever abbreviations.
 
 success_criteria:
   - >-
-    From a fresh eswm TTY session, a GTK/Qt file picker stays in eswm instead
-    of opening in another compositor (operator live UAT; cannot be run from an
-    existing Wayland/X11 session).
+    After a packaged Arch install, a display manager lists eswm as a Wayland
+    session and an operator can start it without manual file copies.
   - >-
-    systemctl --user show-environment reports the eswm session variables while
-    eswm is running; D-Bus activation environment receives the same variables.
+    The installed layout includes the binary, portal config, docs and license
+    at one documented set of destinations; a packager needs no source patch.
   - >-
-    On a machine without systemd or dbus-update-activation-environment, eswm
-    still starts and logs a warning instead of failing.
+    The portal config shipped by packaging keeps default=gtk and does not claim
+    ScreenCast, preserving e11 behavior.
   - >-
-    On clean shutdown, only environment entries eswm owns are removed; values
-    changed by the user afterwards survive.
+    Arch dependency documentation matches a clean local build from the current
+    Arch CI package set.
   - >-
-    An eswm portal config is shipped/installed with default=gtk and no
-    ScreenCast claim, and the launch docs describe the TTY environment flow.
+    All e12 Foundation stories are implemented with TDD tasks, spec-lint is
+    green, and preflight passes.
   - >-
-    All 2 Phase 0 stories are implemented with TDD tasks, spec-lint is green,
-    and preflight passes.
+    No new CI configuration is added and no CI result is claimed in this scope.
 
 references:
-  - specs/epics/e11-proper-de/PROPER-DE-PLAN_LATEST.md — Phase 0 and first tickets
-  - specs/state.yaml — current session and handoff context
-  - specs/adr/ADR-0002-drm-libseat-only-runtime.md — runtime boundary
-  - src/main.rs — current spawn-time environment handling
-  - cosmic-comp/src/dbus/mod.rs and src/systemd.rs — behavioral reference only
-  - Hyprland/src/Compositor.cpp — behavioral reference only
-  - /usr/share/xdg-desktop-portal/hyprland-portals.conf — observed portal config shape
+  - specs/tech-architecture/DISTRO-AGNOSTIC-PLAN_LATEST.md — source plan
+  - specs/release-plan.yaml — e12 to be added by plan-release
+  - specs/state.yaml — landing and handoff context
+  - specs/product/VISION_LATEST.yaml — north-star document
+  - docs/session.md — manual SDDM/TTY steps replaced by packaged assets
+  - resources/eswm-portals.conf — e11 portal config to ship
+  - .github/workflows/ci.yml — existing Arch evidence, not a new CI scope
+  - notes/roadmap.md — Phase 7 publishing goals
+  - specs/epics/archive/e11-proper-de/ — completed session identity work
