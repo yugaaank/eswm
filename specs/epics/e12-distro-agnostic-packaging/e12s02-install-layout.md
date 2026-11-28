@@ -139,11 +139,17 @@ Feature: canonical eswm install layout
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Release binary builds | PENDING |
-| 2 | Helper honours DESTDIR | PENDING |
-| 3 | Staged tree matches declared layout | PENDING |
-| 4 | Portal config keeps GTK defaults | PENDING |
-| 5 | No live root or service was touched | PENDING |
+| 1 | Release binary builds | PASS |
+| 2 | Helper honours DESTDIR | PASS |
+| 3 | Staged tree matches declared layout | PASS |
+| 4 | Portal config keeps GTK defaults | PASS |
+| 5 | No live root or service was touched | PASS |
+
+Dry-run 2026-11-29: staged into `/tmp/opencode/eswm-e12s02-stage.UA8a4z`.
+Seven destinations matched the declared table with modes 755 for the binary and
+644 for assets; the staged portal config kept `default=gtk` and claimed no
+ScreenCast. An empty `DESTDIR` was rejected with exit code 1. No system path was
+drafted into service.
 
 ## 19. Definition of done
 

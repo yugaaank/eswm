@@ -18,7 +18,7 @@ stories:
     title: "Canonical install layout and shipped assets"
     bcps: 3
     delta: ADDED
-    status: pending
+    status: completed
   - id: e12s03
     title: "Arch build and dependency documentation"
     bcps: 2

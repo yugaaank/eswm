@@ -1,7 +1,7 @@
 spec: specs/epics/e12-distro-agnostic-packaging/e12s02-install-layout.md
 story_id: e12s02
 title: 'Canonical install layout and shipped assets'
-status: pending
+status: completed
 bcps: 3
 tasks:
 - id: e12s02t1
@@ -27,7 +27,7 @@ tasks:
   verify: 'verify-script: specs/epics/e12-distro-agnostic-packaging/e12s02-install-layout.md'
   risk: P1
   security: low
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e12-distro-agnostic-packaging, install, uat, manual]
