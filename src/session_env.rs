@@ -608,4 +608,66 @@ mod tests {
         let unreadable = super::PortalBrokerEnv::from_pairs(&[]);
         assert!(!unreadable.matches_identity(&identity));
     }
+
+    #[test]
+    fn portal_reconcile_is_opt_out_guarded_and_restarts_only_stale() {
+        use super::PortalReconcileAction as Action;
+
+        let identity = super::SessionIdentity::new("eswm-test");
+        let current = super::PortalBrokerEnv::from_pairs(&[
+            ("WAYLAND_DISPLAY", "eswm-test"),
+            ("XDG_CURRENT_DESKTOP", "eswm"),
+        ]);
+        let stale = super::PortalBrokerEnv::from_pairs(&[
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("XDG_CURRENT_DESKTOP", "Tacit:Hyprland"),
+        ]);
+
+        assert_eq!(
+            super::portal_reconcile_action(&identity, Some(&current), false),
+            Action::Current
+        );
+        assert_eq!(
+            super::portal_reconcile_action(&identity, Some(&stale), false),
+            Action::Restart
+        );
+        assert_eq!(
+            super::portal_reconcile_action(&identity, Some(&stale), true),
+            Action::OptedOut
+        );
+        assert_eq!(
+            super::portal_reconcile_action(&identity, None, false),
+            Action::BrokerUnavailable
+        );
+    }
+
+    #[test]
+    fn portal_restart_commands_are_explicit_and_ordered() {
+        let commands = super::portal_restart_commands();
+        let units = ["xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service"];
+        assert_eq!(commands.len(), units.len());
+
+        for (command, unit) in commands.iter().zip(units) {
+            assert_eq!(command.get_program(), "systemctl");
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args, ["--user", "restart", unit]);
+        }
+    }
+
+    #[test]
+    fn broker_environ_parse_keeps_only_portal_identity_keys() {
+        let bytes = b"WAYLAND_DISPLAY=wayland-1\0XDG_CURRENT_DESKTOP=Tacit:Hyprland\0XDG_SESSION_TYPE=wayland\0SECRET=hunter2\0";
+        let parsed = super::parse_broker_environ(bytes);
+        assert_eq!(
+            parsed,
+            super::PortalBrokerEnv::from_pairs(&[
+                ("WAYLAND_DISPLAY", "wayland-1"),
+                ("XDG_CURRENT_DESKTOP", "Tacit:Hyprland"),
+                ("XDG_SESSION_TYPE", "wayland"),
+            ])
+        );
+    }
 }
