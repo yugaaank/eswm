@@ -778,11 +778,13 @@ bug-2026-11-28t224500-portal-broker-env:
   durable_fix: |
     Implemented on branch fix-portal-broker-env: after identity export, eswm reads
     the broker's process environment and restarts the portal broker plus GTK
-    backend only when desktop or Wayland socket is stale. Opt-out and unreadable
-    brokers are skipped. No dynamic D-Bus backend unit name is guessed.
+    backend only when a desktop or Wayland socket key contradicts eswm. Opt-out,
+    unreadable and identity-free brokers are skipped. No dynamic D-Bus backend
+    unit name is guessed. Audit PASS and dual-blind review PASS at round 4/5.
   verify: |
     cargo test portal_env; cargo test portal_reconcile; cargo clippy --all-targets;
-    cargo test; cargo build. Live SDDM UAT: broker env matches eswm before first
-    picker request without a manual portal restart. Live opt-out startup stays N_A
-    per UAT rows 9 and 12; behavior is unit-covered.
+    cargo test; cargo build. Dual-blind review record:
+    specs/verifications/REVIEW-RESPONSE-PORTAL-BROKER-ENV.md. Live SDDM UAT: broker
+    env matches eswm before first picker request without a manual portal restart.
+    Live opt-out startup stays N_A per UAT rows 9 and 12; behavior is unit-covered.
   hardware_uat: immediate_workaround_operator_confirmed; durable_fix_pending_operator

@@ -181,6 +181,9 @@ On branch `fix-portal-broker-env`:
   reviewed; artifact at
   `specs/verifications/generalize-sweep-BUG-2026-11-28T224500-PORTAL-BROKER-ENV.json`
   and `verify-generalize-sweep.sh` PASS. No sibling stale-service case found.
+- Independent review: dual-blind AND gate PASS at round 4/5 on
+  `49480bf..d537a62`; both reviewers 100% with zero must-fix and zero should-fix.
+  Response record: `specs/verifications/REVIEW-RESPONSE-PORTAL-BROKER-ENV.md`.
 - Behavioral proof is operator-only and still pending: UAT row 11. Local tests
   do not claim a live SDDM login.
 
