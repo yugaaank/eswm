@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
+/// The two keys that decide whether a portal broker still wears eswm's badge.
+const IDENTITY_DECISION_KEYS: [&str; 2] = ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"];
+
 /// The identity eswm publishes so portals stop inviting file pickers to the
 /// wrong compositor's party.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,12 +88,13 @@ impl PortalBrokerEnv {
     }
 
     pub fn matches_identity(&self, identity: &SessionIdentity) -> bool {
-        self.matches_key("WAYLAND_DISPLAY", identity.get("WAYLAND_DISPLAY"))
-            && self.matches_key("XDG_CURRENT_DESKTOP", identity.get("XDG_CURRENT_DESKTOP"))
+        IDENTITY_DECISION_KEYS
+            .iter()
+            .all(|key| self.matches_key(key, identity.get(key)))
     }
 
     pub fn has_conflicting_identity(&self, identity: &SessionIdentity) -> bool {
-        ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"]
+        IDENTITY_DECISION_KEYS
             .iter()
             .any(|key| self.values.contains_key(*key) && !self.matches_key(key, identity.get(key)))
     }
@@ -174,7 +178,12 @@ fn portal_broker_pid() -> Option<u32> {
     if !output.status.success() {
         return None;
     }
-    let pid: u32 = String::from_utf8(output.stdout).ok()?.trim().parse().ok()?;
+    parse_main_pid(&output.stdout)
+}
+
+fn parse_main_pid(stdout: &[u8]) -> Option<u32> {
+    // systemd's MainPID is a bouncer: integers only, no trailing plus-ones.
+    let pid: u32 = std::str::from_utf8(stdout).ok()?.trim().parse().ok()?;
     (pid > 0).then_some(pid)
 }
 
@@ -189,7 +198,7 @@ fn portal_broker_environment(identity: &SessionIdentity) -> Option<PortalBrokerE
 /// `ESWM_NO_SD_VARS` opted out of external session changes.
 pub fn reconcile_portal_broker(identity: &SessionIdentity) -> PortalReconcileAction {
     let action = decide_portal_reconciliation(identity, portal_broker_environment);
-    apply_portal_reconcile_action(action);
+    apply_portal_reconcile_action(action, run_optional);
     action
 }
 
@@ -206,7 +215,10 @@ where
     portal_reconcile_action(identity, observed.as_ref(), opted_out)
 }
 
-fn apply_portal_reconcile_action(action: PortalReconcileAction) {
+fn apply_portal_reconcile_action<F>(action: PortalReconcileAction, mut run: F)
+where
+    F: FnMut(std::process::Command, &'static str),
+{
     match action {
         PortalReconcileAction::OptedOut => {
             tracing::debug!("ESWM_NO_SD_VARS set: skipping portal broker reconciliation")
@@ -222,7 +234,7 @@ fn apply_portal_reconcile_action(action: PortalReconcileAction) {
             // a fresh process is the only way to change its costume.
             tracing::warn!("portal broker carries a stale identity; restarting portal services");
             for command in portal_restart_commands() {
-                run_optional(command, "stale portal broker restart");
+                run(command, "stale portal broker restart");
             }
         }
     }
@@ -794,8 +806,10 @@ mod tests {
         // SAFETY: SESSION_ENV_LOCK serialises env mutation across tests.
         unsafe { std::env::set_var("ESWM_NO_SD_VARS", "1") };
         let identity = super::SessionIdentity::new("eswm-test");
-        // The fake observer is a decoy door; opt-out must not even knock.
+        // The fake observer is a decoy door with a doorbell camera.
+        let knocked = std::cell::Cell::new(false);
         let action = super::decide_portal_reconciliation(&identity, |_| {
+            knocked.set(true);
             Some(super::PortalBrokerEnv::from_pairs(&[]))
         });
         match original {
@@ -803,6 +817,7 @@ mod tests {
             None => unsafe { std::env::remove_var("ESWM_NO_SD_VARS") },
         }
         assert_eq!(action, Action::OptedOut, "opt-out must not touch portals");
+        assert!(!knocked.get(), "opt-out must not even read the broker");
     }
 
     #[test]
@@ -819,6 +834,36 @@ mod tests {
                 .collect();
             assert_eq!(args, ["--user", "restart", unit]);
         }
+    }
+
+    #[test]
+    fn action_application_only_restarts_when_broker_is_stale() {
+        use super::PortalReconcileAction as Action;
+
+        let mut invoked = Vec::new();
+        for action in [Action::OptedOut, Action::BrokerUnavailable, Action::Current] {
+            super::apply_portal_reconcile_action(action, |_command, label| {
+                invoked.push(label)
+            });
+        }
+        assert!(invoked.is_empty(), "non-restart decisions must stay harmless");
+
+        super::apply_portal_reconcile_action(Action::Restart, |_command, label| {
+            invoked.push(label)
+        });
+        assert_eq!(
+            invoked,
+            ["stale portal broker restart", "stale portal broker restart"]
+        );
+    }
+
+    #[test]
+    fn broker_main_pid_parse_rejects_zero_and_noise() {
+        assert_eq!(super::parse_main_pid(b"123\n"), Some(123));
+        assert_eq!(super::parse_main_pid(b"0\n"), None);
+        assert_eq!(super::parse_main_pid(b"123 junk\n"), None);
+        assert_eq!(super::parse_main_pid(b"not-a-pid\n"), None);
+        assert_eq!(super::parse_main_pid(b""), None);
     }
 
     #[test]

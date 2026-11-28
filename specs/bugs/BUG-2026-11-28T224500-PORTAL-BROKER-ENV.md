@@ -167,14 +167,15 @@ On branch `fix-portal-broker-env`:
 
 - Originally failing tests now pass: `cargo test portal_env`,
   `cargo test portal_reconcile`.
-- Full suite: `cargo test` — 355 passed, 0 failed.
+- Full suite: `cargo test` — 357 passed, 0 failed.
 - Lint/typecheck/build: `cargo clippy --all-targets`, `cargo build` — clean.
 - Spec gates: `python3 scripts/spec-lint.py`, YAML parse for `state.yaml` and
   `bugs/registry.yaml`, and `git diff --check` — clean.
 - Hardening: the broker snapshot keeps only the keys published by
-  `SessionIdentity`, the decision is pure, the action application is a separate
-  function, and `ESWM_NO_SD_VARS` is checked both in the caller and the
-  reconciler. The top-level opt-out has its own test. Audit record:
+  `SessionIdentity`, the decision keys live in one constant, the decision is
+  pure, the action application takes an injectable runner, and
+  `ESWM_NO_SD_VARS` is checked both in the caller and the decision helper. The
+  opt-out test proves the observer is never called. Audit record:
   `specs/verifications/AUDIT-PORTAL-BROKER-ENV.md` — PASS.
 - Defect-class sweep: eight production user-manager/D-Bus command sites
   reviewed; artifact at

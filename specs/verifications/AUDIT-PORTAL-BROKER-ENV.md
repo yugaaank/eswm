@@ -50,6 +50,8 @@
 
 - ✓ `parse_broker_environ` now derives its allowed key set from
   `SessionIdentity::keys()` instead of duplicating the four names.
+- ✓ The two decision keys now live in `IDENTITY_DECISION_KEYS` so the match and
+  conflict predicates cannot drift apart.
 - ✓ No dead code or commented-out code introduced.
 
 ### Types and Safety
@@ -64,11 +66,13 @@
   `PortalBrokerEnv::has_conflicting_identity`, `portal_reconcile_action`, and
   `portal_restart_commands`.
 - ✓ The opt-out guard is tested through `decide_portal_reconciliation` with an
-  injected observer, so a guard regression fails without touching real
-  services.
-- ✓ `reconcile_portal_broker` and `apply_portal_reconcile_action` are not
-  unit-invoked because they can spawn `systemctl`; their decision inputs and
-  command shapes are covered directly, and live behavior is operator UAT.
+  injected observer that records whether it was called, so a guard regression
+  fails without touching real services.
+- ✓ `apply_portal_reconcile_action` takes an injected runner. A test proves the
+  three non-`Restart` decisions invoke no command and `Restart` invokes exactly
+  two. Production still passes `run_optional`; live behavior remains operator
+  UAT.
+- ✓ `parse_main_pid` rejects zero, non-numeric and trailing-noise output.
 - ✓ Regression tests cover the observed stale values (`Tacit:Hyprland` /
   `wayland-1`), a half-stale snapshot, an identity-free snapshot, and the
   known-good values (`eswm` / `eswm-test`).
