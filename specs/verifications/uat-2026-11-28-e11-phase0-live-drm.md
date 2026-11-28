@@ -73,7 +73,7 @@ change to `systemctl --user show-environment`.
 | 8 | Clean shutdown | Quit with Super+Alt+Backspace; only eswm-owned vars disappear | PASS (operator: pre-restore build showed no eswm vars after `Super+Alt+Backspace`; post-review build restored the external systemd/D-Bus values too, operator reported `its working i have confirmed`). |
 | 9 | Opt-out startup | `ESWM_NO_SD_VARS=1` starts, logs the skip warning, leaves env untouched | N_A — operator explicitly skipped; no PASS claimed |
 | 10 | Missing tool degradation | If a tool is unavailable, eswm still runs and logs a warning | N_A (both tools installed; no export warnings in log) |
-| 11 | Stale broker reconciliation on SDDM login | Broker env says eswm before first picker; no manual restart | PENDING_OPERATOR (new `fix-portal-broker-env` build not installed; predicate and decision are unit-covered) |
+| 11 | Stale broker reconciliation on SDDM login | Broker env says eswm before first picker; no manual restart | PASS_OPERATOR (2026-11-29: operator reported `working` after the rebuilt `fix-portal-broker-env` build; no manual portal restart used as proof) |
 | 12 | Opt-out portal skip | `ESWM_NO_SD_VARS=1` leaves broker and portal services untouched | N_A — live opt-out startup skipped in row 9; unit-covered by `portal_reconcile_is_opt_out_guarded_and_restarts_only_stale` |
 
 ## Finding 1 — stale portal daemons bypass eswm-portals.conf
@@ -182,6 +182,11 @@ the first file picker request. Then open a GTK file picker without restarting
 anything. Do not use the old manual restart command as the PASS proof: the
 compositor must perform the reconciliation itself. The agent does not start or
 quit eswm, grab the VT, or restart live portal services.
+
+Operator evidence 2026-11-29: after installing the rebuilt `044a1de` build and
+running the row 11 procedure, the operator reported `working`. This closes the
+durable-fix behavioral gate; the unit suite supplies the guard against
+recurrence.
 
 ## Evidence to attach
 

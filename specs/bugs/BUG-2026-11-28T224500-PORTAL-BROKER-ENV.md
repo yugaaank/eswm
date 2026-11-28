@@ -159,7 +159,7 @@ On branch `fix-portal-broker-env`:
 - [x] Immediate workaround restores the picker; operator confirmed.
 - [x] Hyprland comparison recorded with source and wiki evidence.
 - [x] Durable remediation chosen by operator and implemented: startup reconciliation after identity export.
-- [ ] Broker environment matches eswm on a fresh SDDM login before first picker use (UAT row 11 pending operator; code path unit-covered).
+- [x] Broker environment matches eswm on a fresh SDDM login before first picker use (UAT row 11 PASS_OPERATOR 2026-11-29; operator reported `working` after installing the rebuilt build).
 - [x] `ESWM_NO_SD_VARS=1` still skips external changes (unit-covered by `portal_reconcile_is_opt_out_guarded_and_restarts_only_stale`; live opt-out UAT rows 9 and 12 remain N_A).
 - [x] All new tests pass and existing tests stay green.
 
@@ -184,16 +184,35 @@ On branch `fix-portal-broker-env`:
 - Independent review: dual-blind AND gate PASS at round 4/5 on
   `49480bf..d537a62`; both reviewers 100% with zero must-fix and zero should-fix.
   Response record: `specs/verifications/REVIEW-RESPONSE-PORTAL-BROKER-ENV.md`.
-- Behavioral proof is operator-only and still pending: UAT row 11. Local tests
-  do not claim a live SDDM login.
+- Behavioral proof: UAT row 11 PASS_OPERATOR on 2026-11-29. The operator
+  installed the rebuilt `044a1de` build, logged in through SDDM, checked the
+  broker environment before first picker use, and reported `working`. No
+  manual portal restart was used as the PASS proof.
 
 ## Resolution
 
-Immediate workaround applied 2026-11-28: restarted `xdg-desktop-portal.service`
-and `xdg-desktop-portal-gtk.service`, stopped the stale Tacit D-Bus backend,
-and verified both portal processes carry eswm identity. Operator confirmed the
-file picker works again. Durable fix implemented on `fix-portal-broker-env`:
-guarded startup reconciliation of a stale portal broker. Automated tests and
-local gates pass. The bug stays open until the operator installs the rebuilt
-binary, logs in through SDDM, and confirms UAT row 11 without a manual portal
-restart.
+**Fixed:** 2026-11-29T00:44:46+05:30
+
+**Root cause confirmed:** the D-Bus-activated portal broker cached another
+compositor's identity before eswm exported its own, so the broker chose a
+backend connected to the old Wayland socket.
+
+**Fix applied:** after identity export, eswm reads the broker's `MainPID` and
+only the announced identity keys from `/proc/<pid>/environ`, then restarts only
+`xdg-desktop-portal.service` and `xdg-desktop-portal-gtk.service` when a
+contradicting identity key is present. Opt-out, unreadable and identity-free
+snapshots skip the restart. No dynamic backend unit is guessed.
+
+**Hardening added:** pure decision enum, single decision-key constant,
+injectable observer and action runner, static command argv, identity-key-only
+env parsing, defensive `MainPID` parsing, defect-class sweep, and dual-blind
+review.
+
+**Evidence:** targeted tests 1/1 + 1/1 + 18/18; full suite 357 passed;
+`cargo clippy --all-targets`, `cargo build`, spec-lint, YAML/JSON parse, sweep
+verifier and `git diff --check` clean. UAT row 11 PASS_OPERATOR after the
+rebuilt `044a1de` build; operator reported `working`.
+
+**Commit:** `044a1de` (`docs(bug): record dual-blind review PASS`), with the
+production fix at `d537a62`. Branch `fix-portal-broker-env` is local; merge and
+push decisions remain open.

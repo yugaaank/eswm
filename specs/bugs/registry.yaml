@@ -758,11 +758,38 @@ bug-2026-11-28t224500-portal-broker-env:
   date: "2026-11-28T22:45:00+05:30"
   severity: medium
   priority: medium
-  status: open
+  status: fixed
+  fixed_date: "2026-11-29T00:44:46+05:30"
   reported_by: operator_observation
   scope: session
   security_impact: none
   file: specs/bugs/BUG-2026-11-28T224500-PORTAL-BROKER-ENV.md
+  files:
+    - src/session_env.rs
+    - src/udev.rs
+    - docs/session.md
+    - specs/bugs/BUG-2026-11-28T224500-PORTAL-BROKER-ENV.md
+    - specs/bugs/registry.yaml
+    - specs/state.yaml
+    - specs/verifications/uat-2026-11-28-e11-phase0-live-drm.md
+    - specs/verifications/generalize-sweep-BUG-2026-11-28T224500-PORTAL-BROKER-ENV.json
+    - specs/verifications/AUDIT-PORTAL-BROKER-ENV.md
+    - specs/verifications/REVIEW-RESPONSE-PORTAL-BROKER-ENV.md
+  files_changed:
+    - src/session_env.rs
+    - src/udev.rs
+    - docs/session.md
+    - specs/bugs/BUG-2026-11-28T224500-PORTAL-BROKER-ENV.md
+    - specs/bugs/registry.yaml
+    - specs/state.yaml
+    - specs/verifications/uat-2026-11-28-e11-phase0-live-drm.md
+    - specs/verifications/generalize-sweep-BUG-2026-11-28T224500-PORTAL-BROKER-ENV.json
+    - specs/verifications/AUDIT-PORTAL-BROKER-ENV.md
+    - specs/verifications/REVIEW-RESPONSE-PORTAL-BROKER-ENV.md
+  risk_level: medium
+  approach: "Startup reconciliation of a stale portal broker, guarded by ESWM_NO_SD_VARS and triggered only by a contradicting identity key"
+  fixed_in: 044a1de
+  commit_message: "docs(bug): record dual-blind review PASS"
   description: |
     On a fresh SDDM switch into eswm, the portal broker was started before
     eswm exported identity, so it kept Tacit:Hyprland / wayland-1 while the GTK
@@ -787,4 +814,8 @@ bug-2026-11-28t224500-portal-broker-env:
     specs/verifications/REVIEW-RESPONSE-PORTAL-BROKER-ENV.md. Live SDDM UAT: broker
     env matches eswm before first picker request without a manual portal restart.
     Live opt-out startup stays N_A per UAT rows 9 and 12; behavior is unit-covered.
-  hardware_uat: immediate_workaround_operator_confirmed; durable_fix_pending_operator
+  hardware_uat: operator_confirmed_row_11_working_2026-11-29
+  uat_note: >-
+    Operator installed the rebuilt 044a1de build, logged in through SDDM,
+    checked the broker environment before first picker use, and reported
+    "working" without a manual portal restart.
