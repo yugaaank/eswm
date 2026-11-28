@@ -131,10 +131,18 @@ Feature: eswm display-manager session entry
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Packaged build installed | PENDING_OPERATOR |
-| 2 | eswm appears in SDDM session picker | PENDING_OPERATOR |
-| 3 | Selecting eswm starts the installed binary | PENDING_OPERATOR |
-| 4 | No manual desktop-file copy was needed | PENDING_OPERATOR |
+| 1 | Packaged build installed | PASS_OPERATOR |
+| 2 | eswm appears in SDDM session picker | PASS_OPERATOR |
+| 3 | Selecting eswm starts the installed binary | PASS_OPERATOR |
+| 4 | No manual desktop-file copy was needed | PASS_OPERATOR |
+
+Note: an older hand-installed `eswm.desktop` already existed from 2026-11-28.
+SDDM had been hoarding that acorn long before this story, so row 4 cannot
+distinguish the shipped entry from the earlier one. The operator explicitly
+accepted row 4 as PASS_OPERATOR with that confound recorded.
+
+UAT closed 2026-11-29 by operator: all four rows PASS_OPERATOR. The running
+session resolved to `/usr/bin/eswm`.
 
 ## 19. Definition of done
 
