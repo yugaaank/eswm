@@ -106,8 +106,11 @@ restarting an already-stale broker.
 
 ## TDD Fix Plan
 
-The immediate operator-side workaround is complete and verified. The durable
-fix is a product decision, so no source change is proposed yet.
+The immediate operator-side workaround is complete and verified. The operator
+chose the durable fix: after eswm exports its identity, reconcile a stale portal
+broker by checking its environment and restarting portal services only when the
+broker still carries a different desktop or Wayland socket. The whole step must
+be skipped by `ESWM_NO_SD_VARS`.
 
 1. **RED**: Add a testable pure predicate that decides whether a captured
    portal-broker environment matches eswm's session identity (expected desktop
@@ -134,7 +137,7 @@ distro-specific command leaks into the compositor core.
 
 - [x] Immediate workaround restores the picker; operator confirmed.
 - [x] Hyprland comparison recorded with source and wiki evidence.
-- [ ] Durable remediation chosen by operator (startup reconciliation vs helper script/docs).
+- [x] Durable remediation chosen by operator: startup reconciliation after identity export.
 - [ ] Broker environment matches eswm on a fresh SDDM login before first picker use.
 - [ ] `ESWM_NO_SD_VARS=1` still skips external changes.
 - [ ] All new tests pass and existing tests stay green.
@@ -144,4 +147,5 @@ distro-specific command leaks into the compositor core.
 Immediate workaround applied 2026-11-28: restarted `xdg-desktop-portal.service`
 and `xdg-desktop-portal-gtk.service`, stopped the stale Tacit D-Bus backend,
 and verified both portal processes carry eswm identity. Operator confirmed the
-file picker works again. Durable fix pending operator decision.
+file picker works again. Durable fix chosen: guarded startup reconciliation of
+a stale portal broker; implementation pending on `fix-portal-broker-env`.
