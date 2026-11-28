@@ -343,7 +343,11 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // is the common one, but an early error must not strand a stale display.
     let identity = crate::session_env::SessionIdentity::new(&crate::socket_name());
     let _session_scope = crate::session_env::SessionScope::install(identity.clone());
-    let _export_scope = crate::session_env::export_to_user_session(&identity);
+    let export_scope = crate::session_env::export_to_user_session(&identity);
+    if export_scope.is_some() {
+        crate::session_env::reconcile_portal_broker(&identity);
+    }
+    let _export_scope = export_scope;
 
     let mut event_loop = EventLoop::<'static, State>::try_new()?;
     let handle = event_loop.handle();

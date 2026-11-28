@@ -74,6 +74,7 @@ pub struct PortalBrokerEnv {
 }
 
 impl PortalBrokerEnv {
+    #[cfg(test)]
     pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
         Self {
             values: pairs
@@ -94,6 +95,123 @@ impl PortalBrokerEnv {
             _ => false,
         }
     }
+}
+
+/// What the startup reconciliation decided to do. Kept as data so tests can
+/// prove that a stale broker is the only case that earns a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalReconcileAction {
+    OptedOut,
+    BrokerUnavailable,
+    Current,
+    Restart,
+}
+
+pub fn portal_reconcile_action(
+    identity: &SessionIdentity,
+    observed: Option<&PortalBrokerEnv>,
+    opted_out: bool,
+) -> PortalReconcileAction {
+    if opted_out {
+        return PortalReconcileAction::OptedOut;
+    }
+    match observed {
+        Some(env) if env.matches_identity(identity) => PortalReconcileAction::Current,
+        Some(_) => PortalReconcileAction::Restart,
+        None => PortalReconcileAction::BrokerUnavailable,
+    }
+}
+
+/// The restart is explicit: no `try-restart`, no service discovery magic, and
+/// no attempt to guess a dynamic D-Bus backend unit name.
+pub fn portal_restart_commands() -> Vec<std::process::Command> {
+    ["xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service"]
+        .iter()
+        .map(|unit| {
+            let mut command = std::process::Command::new("systemctl");
+            command.args(["--user", "restart", unit]);
+            command
+        })
+        .collect()
+}
+
+fn parse_broker_environ(bytes: &[u8]) -> PortalBrokerEnv {
+    let mut values = BTreeMap::new();
+    for entry in bytes.split(|byte| *byte == 0) {
+        let Some(eq) = entry.iter().position(|byte| *byte == b'=') else {
+            continue;
+        };
+        let Ok(key) = std::str::from_utf8(&entry[..eq]) else {
+            continue;
+        };
+        // Only the four announced identity keys cross this boundary. The
+        // broker's other secrets are none of eswm's business.
+        if !matches!(
+            key,
+            "WAYLAND_DISPLAY" | "XDG_CURRENT_DESKTOP" | "XDG_SESSION_DESKTOP" | "XDG_SESSION_TYPE"
+        ) {
+            continue;
+        }
+        values.insert(key.to_owned(), OsString::from_vec(entry[eq + 1..].to_vec()));
+    }
+    PortalBrokerEnv { values }
+}
+
+fn portal_broker_pid() -> Option<u32> {
+    let output = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "--property=MainPID",
+            "--value",
+            "xdg-desktop-portal.service",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let pid: u32 = String::from_utf8(output.stdout).ok()?.trim().parse().ok()?;
+    (pid > 0).then_some(pid)
+}
+
+fn portal_broker_environment() -> Option<PortalBrokerEnv> {
+    let pid = portal_broker_pid()?;
+    let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    Some(parse_broker_environ(&bytes))
+}
+
+/// Restart the portal services only when the running broker still carries a
+/// different desktop or Wayland socket. The whole step stays silent when
+/// `ESWM_NO_SD_VARS` opted out of external session changes.
+pub fn reconcile_portal_broker(identity: &SessionIdentity) -> PortalReconcileAction {
+    let opted_out = std::env::var_os("ESWM_NO_SD_VARS").is_some();
+    let observed = if opted_out {
+        None
+    } else {
+        portal_broker_environment()
+    };
+    let action = portal_reconcile_action(identity, observed.as_ref(), opted_out);
+    match action {
+        PortalReconcileAction::OptedOut => {
+            tracing::debug!("ESWM_NO_SD_VARS set: skipping portal broker reconciliation")
+        }
+        PortalReconcileAction::BrokerUnavailable => {
+            tracing::debug!("portal broker environment unavailable; leaving portals alone")
+        }
+        PortalReconcileAction::Current => {
+            tracing::debug!("portal broker already carries the eswm identity")
+        }
+        PortalReconcileAction::Restart => {
+            // The broker had already photocopied another compositor's badge;
+            // a fresh process is the only way to change its costume.
+            tracing::warn!("portal broker carries a stale identity; restarting portal services");
+            for command in portal_restart_commands() {
+                run_optional(command, "stale portal broker restart");
+            }
+        }
+    }
+    action
 }
 
 /// Announce the identity to the user session and return the guard that undoes
