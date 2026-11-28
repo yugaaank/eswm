@@ -1,7 +1,7 @@
 spec: specs/epics/e12-distro-agnostic-packaging/e12s03-arch-build-docs.md
 story_id: e12s03
 title: 'Arch build and dependency documentation'
-status: pending
+status: completed
 bcps: 2
 tasks:
 - id: e12s03t1

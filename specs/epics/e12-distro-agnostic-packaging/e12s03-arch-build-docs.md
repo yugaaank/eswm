@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)  
 **bcps:** 2  
 **delta:** ADDED  
-**status:** pending
+**status:** completed
 
 ## 1. Summary
 
@@ -132,17 +132,26 @@ Feature: Arch build documentation
 
 | # | Check | Result |
 |---|---|---|
-| 1 | BUILDING.md lists Arch packages | PENDING |
-| 2 | Dependency probe is syntactically valid | PENDING |
-| 3 | Doc/CI drift test passes | PENDING |
-| 4 | CI workflow unchanged | PENDING |
+| 1 | BUILDING.md lists Arch packages | PASS |
+| 2 | Dependency probe is syntactically valid | PASS |
+| 3 | Dependency probe finds all seven modules | PASS |
+| 4 | Doc/CI drift test passes | PASS |
+| 5 | CI workflow unchanged | PASS |
+
+Verification 2026-11-29, all local and read-only. `BUILDING.md` lists the same
+16 Arch packages the CI workflow installs, plus the seven pkg-config modules and
+the `lua54` pin rationale. `bash -n scripts/check-build-deps.sh` passed and the
+probe reported `all 7 pkg-config modules found` with no writes or installs. Both
+packaging tests passed: `packaging_building_doc_lists_arch_packages` and
+`packaging_ci_arch_deps_match_docs`. `git diff main -- .github/workflows/ci.yml`
+was empty, so CI was not edited and no CI run or watch was performed.
 
 ## 19. Definition of done
 
-- [ ] Both RED tests land before their GREEN artifacts.
-- [ ] `BUILDING.md` and `scripts/check-build-deps.sh` exist.
-- [ ] No CI file change and no new crate.
-- [ ] Preflight and spec-lint are green.
+- [x] Both RED tests land before their GREEN artifacts.
+- [x] `BUILDING.md` and `scripts/check-build-deps.sh` exist.
+- [x] No CI file change and no new crate.
+- [x] Preflight and spec-lint are green.
 
 ## 20. References
 

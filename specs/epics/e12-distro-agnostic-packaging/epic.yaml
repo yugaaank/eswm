@@ -1,7 +1,7 @@
 id: e12
 slug: distro-agnostic-packaging
 title: "Distro-Agnostic Packaging — Foundation"
-status: pending
+status: completed
 wsjf_rank: 11
 bcps_total: 8
 core_value: |
@@ -23,4 +23,4 @@ stories:
     title: "Arch build and dependency documentation"
     bcps: 2
     delta: ADDED
-    status: pending
+    status: completed

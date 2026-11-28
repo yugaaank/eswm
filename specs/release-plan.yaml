@@ -111,7 +111,7 @@ epics:
     slug: distro-agnostic-packaging
     title: "Distro-Agnostic Packaging — Foundation"
     wsjf_rank: 11
-    status: planned
+    status: completed
     stories: []
     description: |
       Make eswm installable as a Wayland session on Arch with a canonical asset
