@@ -751,3 +751,32 @@ bug-2026-11-24-layer-input:
     /tmp/opencode/layer-input-preflight.log). Live DRM UAT: click a button on a
     bar/launcher layer and scroll it; both must reach the client.
   hardware_uat: pending_operator
+
+bug-2026-11-28t224500-portal-broker-env:
+  id: BUG-2026-11-28T224500-PORTAL-BROKER-ENV
+  title: File picker uses stale portal backend after SDDM switch
+  date: "2026-11-28T22:45:00+05:30"
+  severity: medium
+  priority: medium
+  status: open
+  reported_by: operator_observation
+  scope: session
+  security_impact: none
+  file: specs/bugs/BUG-2026-11-28T224500-PORTAL-BROKER-ENV.md
+  description: |
+    On a fresh SDDM switch into eswm, the portal broker was started before
+    eswm exported identity, so it kept Tacit:Hyprland / wayland-1 while the GTK
+    backend had eswm values. The picker was routed through the stale backend.
+  root_cause: |
+    xdg-desktop-portal reads XDG_CURRENT_DESKTOP once at startup to choose
+    backend config. Session startup activated it before eswm's export; a fresh
+    login alone does not guarantee correct ordering when the old session's
+    autostart starts portals early.
+  immediate_fix: |
+    systemctl --user restart xdg-desktop-portal.service xdg-desktop-portal-gtk.service
+    plus stopping the stale Tacit D-Bus backend. Operator confirmed picker works.
+  verify: |
+    cargo test portal_env; cargo test portal_reconcile; cargo clippy --all-targets;
+    cargo test; cargo build. Live SDDM UAT: broker env matches eswm before first
+    picker request, with and without ESWM_NO_SD_VARS=1.
+  hardware_uat: immediate_workaround_operator_confirmed
