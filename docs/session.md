@@ -103,8 +103,8 @@ the session identity cannot change a portal daemon already started by another
 compositor. This happens when the display manager activates the broker before
 eswm announces itself.
 
-After a successful session export, eswm checks the running broker's
-environment. If `XDG_CURRENT_DESKTOP` or `WAYLAND_DISPLAY` still names another
+When session export is enabled, eswm checks the running broker's environment.
+If `XDG_CURRENT_DESKTOP` or `WAYLAND_DISPLAY` still names another
 compositor, eswm restarts `xdg-desktop-portal.service` and
 `xdg-desktop-portal-gtk.service`. A broker that already says `eswm` is left
 alone, and an unreadable or absent broker is not guessed at. eswm does not

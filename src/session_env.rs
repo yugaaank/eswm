@@ -182,15 +182,22 @@ fn portal_broker_environment(identity: &SessionIdentity) -> Option<PortalBrokerE
 /// different desktop or Wayland socket. The whole step stays silent when
 /// `ESWM_NO_SD_VARS` opted out of external session changes.
 pub fn reconcile_portal_broker(identity: &SessionIdentity) -> PortalReconcileAction {
+    let action = portal_reconcile_decision(identity, portal_broker_environment);
+    apply_portal_reconcile_action(action);
+    action
+}
+
+fn portal_reconcile_decision<F>(identity: &SessionIdentity, observe: F) -> PortalReconcileAction
+where
+    F: FnOnce(&SessionIdentity) -> Option<PortalBrokerEnv>,
+{
     let opted_out = std::env::var_os("ESWM_NO_SD_VARS").is_some();
     let observed = if opted_out {
         None
     } else {
-        portal_broker_environment(identity)
+        observe(identity)
     };
-    let action = portal_reconcile_action(identity, observed.as_ref(), opted_out);
-    apply_portal_reconcile_action(action);
-    action
+    portal_reconcile_action(identity, observed.as_ref(), opted_out)
 }
 
 fn apply_portal_reconcile_action(action: PortalReconcileAction) {
@@ -769,12 +776,15 @@ mod tests {
         // SAFETY: SESSION_ENV_LOCK serialises env mutation across tests.
         unsafe { std::env::set_var("ESWM_NO_SD_VARS", "1") };
         let identity = super::SessionIdentity::new("eswm-test");
-        let action = super::reconcile_portal_broker(&identity);
-        assert_eq!(action, Action::OptedOut, "opt-out must not touch portals");
+        // The fake observer is a decoy door; opt-out must not even knock.
+        let action = super::portal_reconcile_decision(&identity, |_| {
+            Some(super::PortalBrokerEnv::from_pairs(&[]))
+        });
         match original {
             Some(value) => unsafe { std::env::set_var("ESWM_NO_SD_VARS", value) },
             None => unsafe { std::env::remove_var("ESWM_NO_SD_VARS") },
         }
+        assert_eq!(action, Action::OptedOut, "opt-out must not touch portals");
     }
 
     #[test]
