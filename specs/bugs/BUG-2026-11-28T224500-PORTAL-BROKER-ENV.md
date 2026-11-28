@@ -165,13 +165,15 @@ On branch `fix-portal-broker-env`:
 
 - Originally failing tests now pass: `cargo test portal_env`,
   `cargo test portal_reconcile`.
-- Full suite: `cargo test` — 354 passed, 0 failed.
+- Full suite: `cargo test` — 355 passed, 0 failed.
 - Lint/typecheck/build: `cargo clippy --all-targets`, `cargo build` — clean.
 - Spec gates: `python3 scripts/spec-lint.py`, YAML parse for `state.yaml` and
   `bugs/registry.yaml`, and `git diff --check` — clean.
-- Hardening: the broker snapshot keeps only the four identity keys, the
-  decision is pure, and `ESWM_NO_SD_VARS` is checked both in the caller and the
-  reconciler. All three behaviors have tests.
+- Hardening: the broker snapshot keeps only the keys published by
+  `SessionIdentity`, the decision is pure, the action application is a separate
+  function, and `ESWM_NO_SD_VARS` is checked both in the caller and the
+  reconciler. The top-level opt-out has its own test. Audit record:
+  `specs/verifications/AUDIT-PORTAL-BROKER-ENV.md` — PASS.
 - Defect-class sweep: eight production user-manager/D-Bus command sites
   reviewed; artifact at
   `specs/verifications/generalize-sweep-BUG-2026-11-28T224500-PORTAL-BROKER-ENV.json`

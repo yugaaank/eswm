@@ -135,7 +135,7 @@ pub fn portal_restart_commands() -> Vec<std::process::Command> {
         .collect()
 }
 
-fn parse_broker_environ(bytes: &[u8]) -> PortalBrokerEnv {
+fn parse_broker_environ(bytes: &[u8], identity: &SessionIdentity) -> PortalBrokerEnv {
     let mut values = BTreeMap::new();
     for entry in bytes.split(|byte| *byte == 0) {
         let Some(eq) = entry.iter().position(|byte| *byte == b'=') else {
@@ -144,12 +144,9 @@ fn parse_broker_environ(bytes: &[u8]) -> PortalBrokerEnv {
         let Ok(key) = std::str::from_utf8(&entry[..eq]) else {
             continue;
         };
-        // Only the four announced identity keys cross this boundary. The
-        // broker's other secrets are none of eswm's business.
-        if !matches!(
-            key,
-            "WAYLAND_DISPLAY" | "XDG_CURRENT_DESKTOP" | "XDG_SESSION_DESKTOP" | "XDG_SESSION_TYPE"
-        ) {
+        // Only the announced identity keys cross this boundary. The broker's
+        // other secrets are none of eswm's business.
+        if !identity.keys().any(|candidate| candidate == key) {
             continue;
         }
         values.insert(key.to_owned(), OsString::from_vec(entry[eq + 1..].to_vec()));
@@ -175,10 +172,10 @@ fn portal_broker_pid() -> Option<u32> {
     (pid > 0).then_some(pid)
 }
 
-fn portal_broker_environment() -> Option<PortalBrokerEnv> {
+fn portal_broker_environment(identity: &SessionIdentity) -> Option<PortalBrokerEnv> {
     let pid = portal_broker_pid()?;
     let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    Some(parse_broker_environ(&bytes))
+    Some(parse_broker_environ(&bytes, identity))
 }
 
 /// Restart the portal services only when the running broker still carries a
@@ -189,9 +186,14 @@ pub fn reconcile_portal_broker(identity: &SessionIdentity) -> PortalReconcileAct
     let observed = if opted_out {
         None
     } else {
-        portal_broker_environment()
+        portal_broker_environment(identity)
     };
     let action = portal_reconcile_action(identity, observed.as_ref(), opted_out);
+    apply_portal_reconcile_action(action);
+    action
+}
+
+fn apply_portal_reconcile_action(action: PortalReconcileAction) {
     match action {
         PortalReconcileAction::OptedOut => {
             tracing::debug!("ESWM_NO_SD_VARS set: skipping portal broker reconciliation")
@@ -211,7 +213,6 @@ pub fn reconcile_portal_broker(identity: &SessionIdentity) -> PortalReconcileAct
             }
         }
     }
-    action
 }
 
 /// Announce the identity to the user session and return the guard that undoes
@@ -760,6 +761,23 @@ mod tests {
     }
 
     #[test]
+    fn top_level_reconciliation_skips_under_opt_out() {
+        use super::PortalReconcileAction as Action;
+
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        let original = std::env::var_os("ESWM_NO_SD_VARS");
+        // SAFETY: SESSION_ENV_LOCK serialises env mutation across tests.
+        unsafe { std::env::set_var("ESWM_NO_SD_VARS", "1") };
+        let identity = super::SessionIdentity::new("eswm-test");
+        let action = super::reconcile_portal_broker(&identity);
+        assert_eq!(action, Action::OptedOut, "opt-out must not touch portals");
+        match original {
+            Some(value) => unsafe { std::env::set_var("ESWM_NO_SD_VARS", value) },
+            None => unsafe { std::env::remove_var("ESWM_NO_SD_VARS") },
+        }
+    }
+
+    #[test]
     fn portal_restart_commands_are_explicit_and_ordered() {
         let commands = super::portal_restart_commands();
         let units = ["xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service"];
@@ -778,7 +796,8 @@ mod tests {
     #[test]
     fn broker_environ_parse_keeps_only_portal_identity_keys() {
         let bytes = b"WAYLAND_DISPLAY=wayland-1\0XDG_CURRENT_DESKTOP=Tacit:Hyprland\0XDG_SESSION_TYPE=wayland\0SECRET=hunter2\0";
-        let parsed = super::parse_broker_environ(bytes);
+        let identity = super::SessionIdentity::new("eswm-test");
+        let parsed = super::parse_broker_environ(bytes, &identity);
         assert_eq!(
             parsed,
             super::PortalBrokerEnv::from_pairs(&[
