@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm tests::packaging_building_doc_lists_arch_packages
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: minor
     categories: [e12-distro-agnostic-packaging, docs, arch, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: cargo test --bin eswm tests::packaging_building_doc_lists_arch_packages
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: minor
     categories: [e12-distro-agnostic-packaging, docs, arch, tdd-green]
