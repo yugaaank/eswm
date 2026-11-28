@@ -3979,4 +3979,39 @@ mod tests {
         assert!(helper.contains("755"), "binary mode missing from layout");
         assert!(helper.contains("644"), "data mode missing from layout");
     }
+
+    #[test]
+    fn packaging_building_doc_lists_arch_packages() {
+        // CI already knows the answer; docs should not make players guess it.
+        let docs = include_str!("../BUILDING.md");
+        for package in [
+            "base-devel",
+            "git",
+            "rust",
+            "libdrm",
+            "pixman",
+            "mesa",
+            "wayland",
+            "wayland-protocols",
+            "libinput",
+            "libxcursor",
+            "libxkbcommon",
+            "pkgconf",
+            "lua54",
+            "seatd",
+            "python",
+            "python-yaml",
+        ] {
+            assert!(docs.contains(package), "BUILDING.md missing {package}");
+        }
+        for module in [
+            "libdrm", "gbm", "pixman-1", "libinput", "libseat", "xkbcommon", "lua54",
+        ] {
+            assert!(docs.contains(module), "BUILDING.md missing module {module}");
+        }
+        assert!(
+            docs.contains("cargo build --release"),
+            "BUILDING.md missing release build command"
+        );
+    }
 }
