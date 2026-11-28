@@ -89,6 +89,12 @@ impl PortalBrokerEnv {
             && self.matches_key("XDG_CURRENT_DESKTOP", identity.get("XDG_CURRENT_DESKTOP"))
     }
 
+    pub fn has_conflicting_identity(&self, identity: &SessionIdentity) -> bool {
+        ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"]
+            .iter()
+            .any(|key| self.values.contains_key(*key) && !self.matches_key(key, identity.get(key)))
+    }
+
     fn matches_key(&self, key: &str, expected: Option<&str>) -> bool {
         match (self.values.get(key), expected) {
             (Some(actual), Some(expected)) => actual == &OsString::from(expected),
@@ -117,8 +123,8 @@ pub fn portal_reconcile_action(
     }
     match observed {
         Some(env) if env.matches_identity(identity) => PortalReconcileAction::Current,
-        Some(_) => PortalReconcileAction::Restart,
-        None => PortalReconcileAction::BrokerUnavailable,
+        Some(env) if env.has_conflicting_identity(identity) => PortalReconcileAction::Restart,
+        _ => PortalReconcileAction::BrokerUnavailable,
     }
 }
 
@@ -182,12 +188,12 @@ fn portal_broker_environment(identity: &SessionIdentity) -> Option<PortalBrokerE
 /// different desktop or Wayland socket. The whole step stays silent when
 /// `ESWM_NO_SD_VARS` opted out of external session changes.
 pub fn reconcile_portal_broker(identity: &SessionIdentity) -> PortalReconcileAction {
-    let action = portal_reconcile_decision(identity, portal_broker_environment);
+    let action = decide_portal_reconciliation(identity, portal_broker_environment);
     apply_portal_reconcile_action(action);
     action
 }
 
-fn portal_reconcile_decision<F>(identity: &SessionIdentity, observe: F) -> PortalReconcileAction
+fn decide_portal_reconciliation<F>(identity: &SessionIdentity, observe: F) -> PortalReconcileAction
 where
     F: FnOnce(&SessionIdentity) -> Option<PortalBrokerEnv>,
 {
@@ -731,8 +737,8 @@ mod tests {
         ]);
         assert!(!wrong_desktop.matches_identity(&identity));
 
-        let unreadable = super::PortalBrokerEnv::from_pairs(&[]);
-        assert!(!unreadable.matches_identity(&identity));
+        let empty = super::PortalBrokerEnv::from_pairs(&[]);
+        assert!(!empty.matches_identity(&identity));
     }
 
     #[test]
@@ -748,6 +754,8 @@ mod tests {
             ("WAYLAND_DISPLAY", "wayland-1"),
             ("XDG_CURRENT_DESKTOP", "Tacit:Hyprland"),
         ]);
+        let empty = super::PortalBrokerEnv::from_pairs(&[]);
+        let half_stale = super::PortalBrokerEnv::from_pairs(&[("WAYLAND_DISPLAY", "wayland-1")]);
 
         assert_eq!(
             super::portal_reconcile_action(&identity, Some(&current), false),
@@ -756,6 +764,16 @@ mod tests {
         assert_eq!(
             super::portal_reconcile_action(&identity, Some(&stale), false),
             Action::Restart
+        );
+        assert_eq!(
+            super::portal_reconcile_action(&identity, Some(&half_stale), false),
+            Action::Restart,
+            "one contradicting identity key is enough to call the broker stale"
+        );
+        assert_eq!(
+            super::portal_reconcile_action(&identity, Some(&empty), false),
+            Action::BrokerUnavailable,
+            "an empty snapshot proves nothing, so it earns no restart"
         );
         assert_eq!(
             super::portal_reconcile_action(&identity, Some(&stale), true),
@@ -777,7 +795,7 @@ mod tests {
         unsafe { std::env::set_var("ESWM_NO_SD_VARS", "1") };
         let identity = super::SessionIdentity::new("eswm-test");
         // The fake observer is a decoy door; opt-out must not even knock.
-        let action = super::portal_reconcile_decision(&identity, |_| {
+        let action = super::decide_portal_reconciliation(&identity, |_| {
             Some(super::PortalBrokerEnv::from_pairs(&[]))
         });
         match original {

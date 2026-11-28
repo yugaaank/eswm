@@ -60,14 +60,18 @@
 
 ### Test Coverage
 
-- ✓ New public functions have tests: `PortalBrokerEnv::matches_identity`,
-  `portal_reconcile_action`, `portal_restart_commands`, and
-  `reconcile_portal_broker` (top-level opt-out).
+- ✓ New pure functions have tests: `PortalBrokerEnv::matches_identity`,
+  `PortalBrokerEnv::has_conflicting_identity`, `portal_reconcile_action`, and
+  `portal_restart_commands`.
+- ✓ The opt-out guard is tested through `decide_portal_reconciliation` with an
+  injected observer, so a guard regression fails without touching real
+  services.
+- ✓ `reconcile_portal_broker` and `apply_portal_reconcile_action` are not
+  unit-invoked because they can spawn `systemctl`; their decision inputs and
+  command shapes are covered directly, and live behavior is operator UAT.
 - ✓ Regression tests cover the observed stale values (`Tacit:Hyprland` /
-  `wayland-1`) and the known-good values (`eswm` / `eswm-test`).
-- ✓ `apply_portal_reconcile_action` is exercised through the public reconciler;
-  its `Restart` branch is deliberately not invoked in unit tests because that
-  would restart real user services.
+  `wayland-1`), a half-stale snapshot, an identity-free snapshot, and the
+  known-good values (`eswm` / `eswm-test`).
 - ✓ Tests are fast, isolated, repeatable and do not touch live portal units.
 
 ### SOLID and Heuristics

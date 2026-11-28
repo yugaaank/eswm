@@ -107,9 +107,9 @@ When session export is enabled, eswm checks the running broker's environment.
 If `XDG_CURRENT_DESKTOP` or `WAYLAND_DISPLAY` still names another
 compositor, eswm restarts `xdg-desktop-portal.service` and
 `xdg-desktop-portal-gtk.service`. A broker that already says `eswm` is left
-alone, and an unreadable or absent broker is not guessed at. eswm does not
-try to stop dynamic D-Bus backend units by name; the restarted broker chooses
-its backend from the fresh environment.
+alone, and an unreadable, absent or identity-free broker is not guessed at.
+eswm does not try to stop dynamic D-Bus backend units by name; the restarted
+broker chooses its backend from the fresh environment.
 
 A fresh login is still the cleanest portal check, and a separate dev user on a
 free VT gets its own systemd user manager and D-Bus session. To inspect the

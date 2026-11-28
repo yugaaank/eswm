@@ -141,7 +141,9 @@ On branch `fix-portal-broker-env`:
 - `PortalBrokerEnv::matches_identity` requires both `XDG_CURRENT_DESKTOP=eswm`
   and the eswm `WAYLAND_DISPLAY`.
 - `portal_reconcile_action` returns `OptedOut`, `BrokerUnavailable`, `Current`
-  or `Restart`. Only `Restart` runs commands.
+  or `Restart`. Only `Restart` runs commands. An empty or identity-free
+  snapshot is `BrokerUnavailable`; a restart needs a contradicting identity
+  key.
 - `reconcile_portal_broker` reads `MainPID` from
   `xdg-desktop-portal.service`, parses `/proc/<pid>/environ`, and restarts
   `xdg-desktop-portal.service` and `xdg-desktop-portal-gtk.service` through
