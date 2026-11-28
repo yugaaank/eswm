@@ -112,40 +112,62 @@ broker by checking its environment and restarting portal services only when the
 broker still carries a different desktop or Wayland socket. The whole step must
 be skipped by `ESWM_NO_SD_VARS`.
 
-1. **RED**: Add a testable pure predicate that decides whether a captured
-   portal-broker environment matches eswm's session identity (expected desktop
-   name and Wayland socket). It must reject `Tacit:Hyprland` / `wayland-1` and
-   accept `eswm` / `eswm-test`.
-   **GREEN**: Implement the predicate in a small session/portal helper module.
-   **verify**: `cargo test portal_env`.
+1. **[x] RED/GREEN**: A pure predicate decides whether a captured portal-broker
+   environment matches eswm's desktop name and Wayland socket. It rejects
+   `Tacit:Hyprland` / `wayland-1` and accepts `eswm` / `eswm-test`.
+   **verify**: `cargo test portal_env` passed; RED gate verified in isolation.
 
-2. **RED**: Add a test that the chosen remediation command is an explicit,
-   opt-out-guarded action and never runs when the broker already matches.
-   **GREEN**: Wire a reconciliation step that runs only after successful
-   identity export, logs what it did, and respects `ESWM_NO_SD_VARS`.
-   **verify**: `cargo test portal_reconcile`.
+2. **[x] RED/GREEN**: The remediation is an explicit, opt-out-guarded action
+   that never runs when the broker already matches or cannot be read. The step
+   is wired after identity export, logs what it did, and respects
+   `ESWM_NO_SD_VARS`.
+   **verify**: `cargo test portal_reconcile` passed; RED gate verified in
+   isolation.
 
-3. **RED**: Add a live UAT row for SDDM login with portal autostart: broker
-   env matches eswm before the first picker request.
-   **GREEN**: Operator confirms picker works without a manual restart.
-   **verify**: updated `specs/verifications/uat-2026-11-28-e11-phase0-live-drm.md`.
+3. **[~] RED**: A live UAT row for SDDM login with portal autostart now exists:
+   broker env matches eswm before the first picker request. **GREEN** remains
+   operator-only after installing the new build.
+   **verify**: `specs/verifications/uat-2026-11-28-e11-phase0-live-drm.md` rows
+   11-12.
 
-**REFACTOR**: Keep the reconciliation behind a small adapter so no
-distro-specific command leaks into the compositor core.
+**REFACTOR**: The reconciliation stays in `src/session_env.rs`, the existing
+external-environment adapter, so no distro-specific command leaks into the
+compositor core. No dynamic D-Bus backend unit is guessed or stopped.
+
+## Durable implementation (2026-11-28)
+
+On branch `fix-portal-broker-env`:
+
+- `PortalBrokerEnv::matches_identity` requires both `XDG_CURRENT_DESKTOP=eswm`
+  and the eswm `WAYLAND_DISPLAY`.
+- `portal_reconcile_action` returns `OptedOut`, `BrokerUnavailable`, `Current`
+  or `Restart`. Only `Restart` runs commands.
+- `reconcile_portal_broker` reads `MainPID` from
+  `xdg-desktop-portal.service`, parses `/proc/<pid>/environ`, and restarts
+  `xdg-desktop-portal.service` and `xdg-desktop-portal-gtk.service` through
+  `systemctl --user restart`. It never logs env values.
+- `src/udev.rs` calls the step only after `export_to_user_session` returns an
+  export scope; the opt-out returns no scope and the reconciler checks the
+  opt-out again defensively.
+- `docs/session.md` documents the new behavior and the operator-only broker
+  check.
 
 ## Acceptance Criteria
 
 - [x] Immediate workaround restores the picker; operator confirmed.
 - [x] Hyprland comparison recorded with source and wiki evidence.
-- [x] Durable remediation chosen by operator: startup reconciliation after identity export.
-- [ ] Broker environment matches eswm on a fresh SDDM login before first picker use.
-- [ ] `ESWM_NO_SD_VARS=1` still skips external changes.
-- [ ] All new tests pass and existing tests stay green.
+- [x] Durable remediation chosen by operator and implemented: startup reconciliation after identity export.
+- [ ] Broker environment matches eswm on a fresh SDDM login before first picker use (UAT row 11 pending operator; code path unit-covered).
+- [x] `ESWM_NO_SD_VARS=1` still skips external changes (unit-covered by `portal_reconcile_is_opt_out_guarded_and_restarts_only_stale`; live opt-out UAT rows 9 and 12 remain N_A).
+- [x] All new tests pass and existing tests stay green.
 
 ## Resolution
 
 Immediate workaround applied 2026-11-28: restarted `xdg-desktop-portal.service`
 and `xdg-desktop-portal-gtk.service`, stopped the stale Tacit D-Bus backend,
 and verified both portal processes carry eswm identity. Operator confirmed the
-file picker works again. Durable fix chosen: guarded startup reconciliation of
-a stale portal broker; implementation pending on `fix-portal-broker-env`.
+file picker works again. Durable fix implemented on `fix-portal-broker-env`:
+guarded startup reconciliation of a stale portal broker. Automated tests and
+local gates pass. The bug stays open until the operator installs the rebuilt
+binary, logs in through SDDM, and confirms UAT row 11 without a manual portal
+restart.

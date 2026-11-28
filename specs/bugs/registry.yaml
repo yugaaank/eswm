@@ -775,8 +775,14 @@ bug-2026-11-28t224500-portal-broker-env:
   immediate_fix: |
     systemctl --user restart xdg-desktop-portal.service xdg-desktop-portal-gtk.service
     plus stopping the stale Tacit D-Bus backend. Operator confirmed picker works.
+  durable_fix: |
+    Implemented on branch fix-portal-broker-env: after identity export, eswm reads
+    the broker's process environment and restarts the portal broker plus GTK
+    backend only when desktop or Wayland socket is stale. Opt-out and unreadable
+    brokers are skipped. No dynamic D-Bus backend unit name is guessed.
   verify: |
     cargo test portal_env; cargo test portal_reconcile; cargo clippy --all-targets;
     cargo test; cargo build. Live SDDM UAT: broker env matches eswm before first
-    picker request, with and without ESWM_NO_SD_VARS=1.
-  hardware_uat: immediate_workaround_operator_confirmed
+    picker request without a manual portal restart. Live opt-out startup stays N_A
+    per UAT rows 9 and 12; behavior is unit-covered.
+  hardware_uat: immediate_workaround_operator_confirmed; durable_fix_pending_operator

@@ -64,7 +64,8 @@ ESWM_NO_SD_VARS=1 eswm
 This is useful when another compositor owns the user session and you do not
 want eswm to change its variables. eswm still sets its own in-process identity
 so spawned children connect to the right socket; only the shared user
-environment is left alone.
+environment is left alone. The portal broker check is skipped too: eswm does
+not restart portal services under this opt-out.
 
 On a clean shutdown eswm restores the systemd user environment and clears the
 D-Bus activation entries it added, but only for values that still match its
@@ -94,21 +95,39 @@ Capture interfaces are intentionally absent from the config. A screen-share
 request gets no backend from eswm until a capture protocol exists in a later
 phase. Packaging of the config is handled separately from the compositor.
 
-## Fresh login for portals
+## Stale portal brokers
 
 Portal daemons are D-Bus-activated systemd user services. They read
 `XDG_CURRENT_DESKTOP` and `eswm-portals.conf` once, when they start. Exporting
 the session identity cannot change a portal daemon already started by another
-compositor. For a clean portal check, end all graphical sessions and log in
-again before starting eswm. A separate dev user on a free VT also works
-because it gets its own systemd user manager and D-Bus session.
+compositor. This happens when the display manager activates the broker before
+eswm announces itself.
+
+After a successful session export, eswm checks the running broker's
+environment. If `XDG_CURRENT_DESKTOP` or `WAYLAND_DISPLAY` still names another
+compositor, eswm restarts `xdg-desktop-portal.service` and
+`xdg-desktop-portal-gtk.service`. A broker that already says `eswm` is left
+alone, and an unreadable or absent broker is not guessed at. eswm does not
+try to stop dynamic D-Bus backend units by name; the restarted broker chooses
+its backend from the fresh environment.
+
+A fresh login is still the cleanest portal check, and a separate dev user on a
+free VT gets its own systemd user manager and D-Bus session. To inspect the
+broker by hand:
+
+```sh
+pid=$(systemctl --user show --property=MainPID --value xdg-desktop-portal.service)
+tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP)='
+```
 
 ## Verification from a live TTY
 
 1. Start eswm with session export enabled.
 2. Confirm the four variables with `systemctl --user show-environment`.
-3. Open a GTK or Qt application and trigger its file picker; it must stay in
-   the eswm session.
-4. Quit eswm cleanly and confirm only eswm-owned values were removed.
-5. Restart with `ESWM_NO_SD_VARS=1` and confirm eswm starts, logs a skip warning,
-   and leaves the user environment untouched.
+3. If a broker was already running, confirm its process environment now says
+   `XDG_CURRENT_DESKTOP=eswm` and `WAYLAND_DISPLAY=<eswm socket>`.
+4. Open a GTK or Qt application and trigger its file picker; it must stay in
+   the eswm session without a manual portal restart.
+5. Quit eswm cleanly and confirm only eswm-owned values were removed.
+6. Restart with `ESWM_NO_SD_VARS=1` and confirm eswm starts, logs a skip warning,
+   leaves the user environment untouched, and does not restart portals.

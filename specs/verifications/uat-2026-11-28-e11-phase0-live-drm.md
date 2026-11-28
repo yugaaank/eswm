@@ -73,6 +73,8 @@ change to `systemctl --user show-environment`.
 | 8 | Clean shutdown | Quit with Super+Alt+Backspace; only eswm-owned vars disappear | PASS (operator: pre-restore build showed no eswm vars after `Super+Alt+Backspace`; post-review build restored the external systemd/D-Bus values too, operator reported `its working i have confirmed`). |
 | 9 | Opt-out startup | `ESWM_NO_SD_VARS=1` starts, logs the skip warning, leaves env untouched | N_A — operator explicitly skipped; no PASS claimed |
 | 10 | Missing tool degradation | If a tool is unavailable, eswm still runs and logs a warning | N_A (both tools installed; no export warnings in log) |
+| 11 | Stale broker reconciliation on SDDM login | Broker env says eswm before first picker; no manual restart | PENDING_OPERATOR (new `fix-portal-broker-env` build not installed; predicate and decision are unit-covered) |
+| 12 | Opt-out portal skip | `ESWM_NO_SD_VARS=1` leaves broker and portal services untouched | N_A — live opt-out startup skipped in row 9; unit-covered by `portal_reconcile_is_opt_out_guarded_and_restarts_only_stale` |
 
 ## Finding 1 — stale portal daemons bypass eswm-portals.conf
 
@@ -155,6 +157,31 @@ a fresh user manager, and the file picker stays on eswm. No portal services
 were restarted by the agent, and no code changed for this check. The session
 file itself is only a launch entry; binary updates still need a rebuild,
 reinstall and fresh login.
+
+## Durable stale-broker reconciliation — live UAT pending
+
+Bug `BUG-2026-11-28T224500-PORTAL-BROKER-ENV` traced the SDDM picker failure to
+a broker that cached `XDG_CURRENT_DESKTOP=Tacit:Hyprland` and
+`WAYLAND_DISPLAY=wayland-1` before eswm exported its own identity. The operator
+chose startup reconciliation. After identity export, eswm reads the running
+broker's process environment and restarts the portal broker plus GTK backend
+only when that environment still names another desktop or socket. A broker that
+already matches eswm, an unreadable broker, and `ESWM_NO_SD_VARS=1` all skip
+the restart.
+
+Operator-only acceptance for row 11, after installing the new build and
+logging in through SDDM:
+
+```sh
+pid=$(systemctl --user show --property=MainPID --value xdg-desktop-portal.service)
+tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP)='
+```
+
+Expected: `WAYLAND_DISPLAY=<eswm socket>` and `XDG_CURRENT_DESKTOP=eswm` before
+the first file picker request. Then open a GTK file picker without restarting
+anything. Do not use the old manual restart command as the PASS proof: the
+compositor must perform the reconciliation itself. The agent does not start or
+quit eswm, grab the VT, or restart live portal services.
 
 ## Evidence to attach
 
