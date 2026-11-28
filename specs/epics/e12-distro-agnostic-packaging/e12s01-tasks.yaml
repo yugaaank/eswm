@@ -1,0 +1,24 @@
+spec: specs/epics/e12-distro-agnostic-packaging/e12s01-session-entry.md
+story_id: e12s01
+title: 'Display-manager session entry'
+status: pending
+bcps: 3
+tasks:
+- id: e12s01t1
+  description: 'Add resources/eswm.desktop with a Wayland session name, eswm Exec/TryExec, and DesktopNames=eswm; assert the shipped content in an inline test'
+  verify: cargo test --bin eswm packaging_desktop_entry_declares_wayland_session
+  risk: P2
+  security: low
+  status: failing
+  allure:
+    severity: normal
+    categories: [e12-distro-agnostic-packaging, session, unit]
+- id: e12s01t2
+  description: 'Record the operator-only SDDM check that the packaged session appears in the greeter and starts eswm without manual file copies'
+  verify: 'verify-script: specs/epics/e12-distro-agnostic-packaging/e12s01-session-entry.md'
+  risk: P2
+  security: low
+  status: failing
+  allure:
+    severity: normal
+    categories: [e12-distro-agnostic-packaging, session, uat, manual]

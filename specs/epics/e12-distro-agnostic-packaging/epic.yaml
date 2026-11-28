@@ -1,0 +1,26 @@
+id: e12
+slug: distro-agnostic-packaging
+title: "Distro-Agnostic Packaging — Foundation"
+status: pending
+wsjf_rank: 11
+bcps_total: 8
+core_value: |
+  Make eswm installable as a real Wayland session on Arch. Foundation replaces
+  manual file copies with a selectable session entry, one canonical asset layout
+  and trustworthy build docs while leaving compositor behavior unchanged.
+stories:
+  - id: e12s01
+    title: "Display-manager session entry"
+    bcps: 3
+    delta: ADDED
+    status: pending
+  - id: e12s02
+    title: "Canonical install layout and shipped assets"
+    bcps: 3
+    delta: ADDED
+    status: pending
+  - id: e12s03
+    title: "Arch build and dependency documentation"
+    bcps: 2
+    delta: ADDED
+    status: pending

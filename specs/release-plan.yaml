@@ -107,3 +107,14 @@ epics:
       Export eswm session identity to systemd/D-Bus and ship a portal config so
       file pickers stay in the eswm session. Phase 1-4 protocol and polish work
       from the proper-DE plan stays deferred. Deferred: distro packaging (e12).
+  - id: e12
+    slug: distro-agnostic-packaging
+    title: "Distro-Agnostic Packaging — Foundation"
+    wsjf_rank: 11
+    status: planned
+    stories: []
+    description: |
+      Make eswm installable as a Wayland session on Arch with a canonical asset
+      layout and build documentation. Foundation only: no new CI, no other
+      distro templates, no proper-DE Phase 1-4 work, and no release artifacts.
+      Deferred: Fedora/Debian/openSUSE/Nix, CI matrix, runtime adapters.

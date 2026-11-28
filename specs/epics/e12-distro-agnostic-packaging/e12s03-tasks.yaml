@@ -1,0 +1,33 @@
+spec: specs/epics/e12-distro-agnostic-packaging/e12s03-arch-build-docs.md
+story_id: e12s03
+title: 'Arch build and dependency documentation'
+status: pending
+bcps: 2
+tasks:
+- id: e12s03t1
+  description: 'Add BUILDING.md with canonical pkg-config modules, exact Arch package names, and a local build path; assert the doc names the current Arch CI package set'
+  verify: cargo test --bin eswm packaging_building_doc_lists_arch_packages
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: minor
+    categories: [e12-distro-agnostic-packaging, docs, arch]
+- id: e12s03t2
+  description: 'Add a dependency probe that checks required pkg-config modules and prints distro-neutral hints; no new Rust crate'
+  verify: bash -n scripts/check-build-deps.sh
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: minor
+    categories: [e12-distro-agnostic-packaging, docs, script]
+- id: e12s03t3
+  description: 'Assert the documented Arch dependency list matches the existing CI package list so the docs cannot drift without a test'
+  verify: cargo test --bin eswm packaging_ci_arch_deps_match_docs
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: minor
+    categories: [e12-distro-agnostic-packaging, docs, unit]

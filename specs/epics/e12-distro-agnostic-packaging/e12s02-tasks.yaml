@@ -1,0 +1,33 @@
+spec: specs/epics/e12-distro-agnostic-packaging/e12s02-install-layout.md
+story_id: e12s02
+title: 'Canonical install layout and shipped assets'
+status: pending
+bcps: 3
+tasks:
+- id: e12s02t1
+  description: 'Define one canonical install layout for binary, session entry, portal config, docs and license, and assert every shipped asset is declared'
+  verify: cargo test --bin eswm packaging_install_layout_declares_all_assets
+  risk: P2
+  security: low
+  status: failing
+  allure:
+    severity: normal
+    categories: [e12-distro-agnostic-packaging, install, unit]
+- id: e12s02t2
+  description: 'Add a DESTDIR-aware install helper that stages the declared assets without patching source; keep it shell-only and dependency-free'
+  verify: bash -n scripts/install-assets.sh
+  risk: P2
+  security: low
+  status: failing
+  allure:
+    severity: normal
+    categories: [e12-distro-agnostic-packaging, install, script]
+- id: e12s02t3
+  description: 'Record the packager dry-run proof that a staged install contains only the declared destinations and the portal config keeps GTK defaults'
+  verify: 'verify-script: specs/epics/e12-distro-agnostic-packaging/e12s02-install-layout.md'
+  risk: P2
+  security: low
+  status: failing
+  allure:
+    severity: normal
+    categories: [e12-distro-agnostic-packaging, install, uat, manual]
