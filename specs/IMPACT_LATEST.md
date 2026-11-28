@@ -1,63 +1,73 @@
-# Impact — e11s01 + e11s02 (Phase 0 session identity)
+# Impact — e12 Foundation packaging
 
 ## Target
 
-`src/main.rs` (compositor entry, `socket_name()`, `spawn_program()` and the
-spawn wrappers), `src/udev.rs` (`run_udev()` startup/shutdown), plus new
-`src/session_env.rs`, `resources/eswm-portals.conf` and `docs/session.md`.
-This supersedes the e09s04+e09s05 report, which stays in git history.
+Net-new: `resources/eswm.desktop`, `scripts/install-assets.sh`,
+`scripts/check-build-deps.sh`, `BUILDING.md`, plus a test-only
+`#[cfg(test)] mod packaging_tests` in `src/main.rs`.
+
+Read-only assets consumed by the new tests/helper:
+`resources/eswm-portals.conf`, `docs/session.md`, `.github/workflows/ci.yml`,
+`README.md`, `LICENSE`, `NOTICE`, and the built `target/release/eswm`.
+
+This supersedes the e11 impact report; that report stays in git history.
 
 ## Zoom-out
 
-- **`main.rs` spawn purpose:** launch keybind/Lua/terminal commands with eswm's
-  socket and desktop identity in their environment. **Callers:**
-  `lua_state.rs:777,790`, `udev.rs:1335`, `main.rs:1852,1881`, plus four inline
-  spawn tests. **Contracts:** `spawn_shell_command` uses `sh -c`,
-  `spawn_argv_command` does not; stdout/stderr go to the 0600 spawn log;
-  `WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP` are already set on children.
-- **`udev.rs` purpose:** own the only runtime path (DRM/libseat), the event loop
-  and socket lifecycle. **Callers:** `main.rs:1389` (`run_udev`). **Contracts:**
-  one seat grab before DRM access, no nested backend, sockets use
-  `socket_name()`, clean shutdown must release DRM master and TTY.
+- **`src/main.rs` test module** — purpose: host inline assertions over static
+  packaging assets because eswm is a bin crate and `tests/` is data-only
+  (ADR-0003). Callers: `cargo test` only. Contracts: no production code changes,
+  no new Rust crate dependency, no runtime path change.
+- **`resources/eswm-portals.conf`** — purpose: choose the GTK portal backend for
+  FileChooser/OpenURI/Settings. Callers: e11 inline test and manual install docs.
+  Contracts: `default=gtk`, no ScreenCast/Screenshot claim. e12 stages the file;
+  it does not edit the content.
+- **`docs/session.md`** — purpose: operator TTY/SDDM launch guide. Callers:
+  e11 inline doc test and operators. Contracts: names the four session variables,
+  the opt-out, and portal backend requirements. e12 stages the file unchanged.
+- **`.github/workflows/ci.yml`** — purpose: build/test/clippy in an Arch
+  container. Callers: GitHub Actions. Contracts: pinned package list including
+  `lua54` and `seatd`. e12 docs mirror that list; CI is not edited.
 
-## Dependents (7 direct call sites + entry point)
+## Dependents (0 production callers; 7 read-only assets)
 
-- `src/main.rs:1389` — calls `udev::run_udev()`.
-- `src/main.rs:1816,1827,1881` — `spawn_program` callers.
-- `src/lua_state.rs:777,790` — Lua `bind`/`bind_cmd` spawn wrappers.
-- `src/udev.rs:1335` — keybind command dispatch.
-- `src/udev.rs:414,691,765,772` — `new_state`/`socket_name` users during startup.
+- `resources/eswm-portals.conf` — staged by the install helper and asserted by
+  the e11 portal test.
+- `docs/session.md` — staged by the install helper and asserted by the e11 doc
+  test; its manual install snippet is the source of the packaged session entry.
+- `.github/workflows/ci.yml` — compared by a new drift test; unchanged.
+- `README.md`, `LICENSE`, `NOTICE` — staged as docs; unchanged.
+- `target/release/eswm` — staged as the binary; build path unchanged.
+- `config.example.lua` — not part of the canonical install layout; unchanged.
 
 ## Affected Stories
 
-- Story e11s01: session identity export with graceful degradation.
-- Story e11s02: portal selection config and TTY launch documentation.
-- Prior stories with preserved contracts: e07s01 (spawn/keybinds), e09s04
-  (Lua config), e09s05 (toplevel/rule metadata), e04 (security: no key content
-  on interfaces; sockets remain 0600).
+- e12s01 — display-manager session entry.
+- e12s02 — canonical install layout and shipped assets.
+- e12s03 — Arch build and dependency documentation.
+- Prior contracts preserved: e11s02 (portal config and session docs), e04
+  (no secrets or key data on shipped assets), e11 (DRM/libseat runtime only).
 
 ## Test Coverage
 
-- `src/main.rs::tests::spawn_shell_command_uses_configured_terminal_env` —
-  proves child env injection today.
-- `src/main.rs::tests::spawn_argv_command_executes_without_shell_wrapper` —
-  proves argv spawn stays shell-free.
-- `src/main.rs::tests::spawn_shell_command_writes_stdout_stderr_to_unified_spawn_log`
-  — proves spawn logging stays 0600.
-- Gap: no test covers session-scope env export, systemd/D-Bus command building,
-  opt-out, or shutdown restore. e11s01t1-t5 add those.
-- Gap: no test proves the shipped portal config or launch docs. e11s02t1-t2 add
-  inline assertions over `include_str!` content.
+- `src/main.rs::tests::portals_conf_defaults_to_gtk` — already covers portal
+  config content; reused as a contract guard.
+- `src/main.rs::tests::session_docs_cover_tty_launch` — already covers session
+  doc content; reused as a contract guard.
+- Gap: no test covers the session desktop entry. e12s01t1-t2 add one.
+- Gap: no test covers the canonical asset layout or install helper. e12s02t1-t2
+  add them.
+- Gap: no test ties `BUILDING.md` to the Arch CI package list. e12s03t1-t4 add
+  doc and drift assertions.
 
-## Risk: Medium
+## Risk: Low
 
-Seven call sites plus the entry point, but the change is additive: existing
-child env values stay the same, and external commands are optional and guarded.
-Main hazard is clobbering a shared user session environment, mitigated by
-ownership tracking, opt-out and warnings instead of failures.
+All production callers are unchanged; the new code is test-only plus two shell
+helpers. Existing assets are staged or read, never modified. The main hazard is
+documentation drift with CI, mitigated by an explicit drift test.
 
 ## Recommended action
 
-Proceed with Add tests first (TDD): all five e11s01 tasks start RED, and the
-systemd/D-Bus command builders stay pure data so no test needs a live bus. Live
-DRM UAT remains operator-only (ADR-0002).
+Proceed with Add tests first: every e12 task starts RED, then GREEN. No external
+package is proposed, so slopcheck is N/A. SDDM verification stays operator-only
+(ADR-0002); no CI run or CI watch is part of this plan.

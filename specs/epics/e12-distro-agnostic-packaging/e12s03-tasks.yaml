@@ -5,29 +5,38 @@ status: pending
 bcps: 2
 tasks:
 - id: e12s03t1
-  description: 'Add BUILDING.md with canonical pkg-config modules, exact Arch package names, and a local build path; assert the doc names the current Arch CI package set'
-  verify: cargo test --bin eswm packaging_building_doc_lists_arch_packages
+  description: 'RED: add an inline test requiring BUILDING.md to name the Arch packages from the existing CI workflow'
+  verify: cargo test --bin eswm tests::packaging_building_doc_lists_arch_packages
   risk: P3
   security: none
   status: failing
   allure:
     severity: minor
-    categories: [e12-distro-agnostic-packaging, docs, arch]
+    categories: [e12-distro-agnostic-packaging, docs, arch, tdd-red]
 - id: e12s03t2
-  description: 'Add a dependency probe that checks required pkg-config modules and prints distro-neutral hints; no new Rust crate'
-  verify: bash -n scripts/check-build-deps.sh
+  description: 'GREEN: add BUILDING.md with canonical pkg-config modules, exact Arch package names and local build commands'
+  verify: cargo test --bin eswm tests::packaging_building_doc_lists_arch_packages
   risk: P3
   security: none
   status: failing
   allure:
     severity: minor
-    categories: [e12-distro-agnostic-packaging, docs, script]
+    categories: [e12-distro-agnostic-packaging, docs, arch, tdd-green]
 - id: e12s03t3
-  description: 'Assert the documented Arch dependency list matches the existing CI package list so the docs cannot drift without a test'
-  verify: cargo test --bin eswm packaging_ci_arch_deps_match_docs
+  description: 'RED: add an inline drift test that compares documented Arch package names with the CI package list'
+  verify: cargo test --bin eswm tests::packaging_ci_arch_deps_match_docs
   risk: P3
   security: none
   status: failing
   allure:
     severity: minor
-    categories: [e12-distro-agnostic-packaging, docs, unit]
+    categories: [e12-distro-agnostic-packaging, docs, unit, tdd-red]
+- id: e12s03t4
+  description: 'GREEN: add scripts/check-build-deps.sh as a read-only pkg-config probe and make the drift test pass'
+  verify: 'cargo test --bin eswm tests::packaging_ci_arch_deps_match_docs && bash -n scripts/check-build-deps.sh'
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: minor
+    categories: [e12-distro-agnostic-packaging, docs, script, tdd-green]

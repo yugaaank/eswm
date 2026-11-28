@@ -5,29 +5,29 @@ status: pending
 bcps: 3
 tasks:
 - id: e12s02t1
-  description: 'Define one canonical install layout for binary, session entry, portal config, docs and license, and assert every shipped asset is declared'
-  verify: cargo test --bin eswm packaging_install_layout_declares_all_assets
-  risk: P2
+  description: 'RED: add an inline test requiring the layout to declare binary, desktop entry, portal config, docs and license/notice destinations'
+  verify: cargo test --bin eswm tests::packaging_install_layout_declares_all_assets
+  risk: P1
   security: low
   status: failing
   allure:
-    severity: normal
-    categories: [e12-distro-agnostic-packaging, install, unit]
+    severity: high
+    categories: [e12-distro-agnostic-packaging, install, unit, tdd-red]
 - id: e12s02t2
-  description: 'Add a DESTDIR-aware install helper that stages the declared assets without patching source; keep it shell-only and dependency-free'
-  verify: bash -n scripts/install-assets.sh
-  risk: P2
+  description: 'GREEN: add scripts/install-assets.sh and the shared layout declaration; honour DESTDIR, set binary and data modes, and keep the test green'
+  verify: 'cargo test --bin eswm tests::packaging_install_layout_declares_all_assets && bash -n scripts/install-assets.sh'
+  risk: P1
   security: low
   status: failing
   allure:
-    severity: normal
-    categories: [e12-distro-agnostic-packaging, install, script]
+    severity: high
+    categories: [e12-distro-agnostic-packaging, install, script, tdd-green]
 - id: e12s02t3
-  description: 'Record the packager dry-run proof that a staged install contains only the declared destinations and the portal config keeps GTK defaults'
+  description: 'Packager dry-run: stage a release build into a temporary DESTDIR, compare the tree with the declared layout, and record every row in the story file'
   verify: 'verify-script: specs/epics/e12-distro-agnostic-packaging/e12s02-install-layout.md'
-  risk: P2
+  risk: P1
   security: low
   status: failing
   allure:
-    severity: normal
+    severity: high
     categories: [e12-distro-agnostic-packaging, install, uat, manual]
