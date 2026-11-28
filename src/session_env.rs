@@ -540,4 +540,41 @@ mod tests {
         let command = std::process::Command::new("eswm-coverage-missing-tool");
         super::run_optional(command, "test missing tool");
     }
+
+    #[test]
+    fn portal_env_match_requires_eswm_desktop_and_socket() {
+        let identity = super::SessionIdentity::new("eswm-test");
+        let current = super::PortalBrokerEnv::from_pairs([
+            ("WAYLAND_DISPLAY", "eswm-test"),
+            ("XDG_CURRENT_DESKTOP", "eswm"),
+            ("XDG_SESSION_DESKTOP", "eswm"),
+            ("XDG_SESSION_TYPE", "wayland"),
+        ]);
+        assert!(current.matches_identity(&identity));
+
+        // The observed SDDM split brain: Tacit's badge, Hyprland's socket.
+        let stale = super::PortalBrokerEnv::from_pairs([
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("XDG_CURRENT_DESKTOP", "Tacit:Hyprland"),
+            ("XDG_SESSION_DESKTOP", "Tacit:Hyprland"),
+            ("XDG_SESSION_TYPE", "wayland"),
+        ]);
+        assert!(!stale.matches_identity(&identity));
+
+        // Half a match is still the wrong party.
+        let wrong_socket = super::PortalBrokerEnv::from_pairs([
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("XDG_CURRENT_DESKTOP", "eswm"),
+        ]);
+        assert!(!wrong_socket.matches_identity(&identity));
+
+        let wrong_desktop = super::PortalBrokerEnv::from_pairs([
+            ("WAYLAND_DISPLAY", "eswm-test"),
+            ("XDG_CURRENT_DESKTOP", "Hyprland"),
+        ]);
+        assert!(!wrong_desktop.matches_identity(&identity));
+
+        let unreadable = super::PortalBrokerEnv::from_pairs([]);
+        assert!(!unreadable.matches_identity(&identity));
+    }
 }
