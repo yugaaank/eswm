@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm tests::packaging_install_layout_declares_all_assets
   risk: P1
   security: low
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e12-distro-agnostic-packaging, install, unit, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::packaging_install_layout_declares_all_assets && bash -n scripts/install-assets.sh'
   risk: P1
   security: low
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e12-distro-agnostic-packaging, install, script, tdd-green]
