@@ -93,7 +93,7 @@ handoff:
     - specs/epics/e09-design-decisions/e09s03-ipc-protocol.md
     - specs/epics/e09-design-decisions/e09s03-tasks.yaml
     - specs/IMPACT_LATEST.md
-  next_skill: kickoff-branch
+  next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
   - story: e11
