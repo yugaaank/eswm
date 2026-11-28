@@ -64,9 +64,9 @@ The layout names every shipped asset and its destination: binary, desktop
 session entry, portal config, docs and license/notice.
 
 #### ADDED: Stage assets with a DESTDIR-aware helper
-`scripts/install-assets.sh` honours `DESTDIR`, creates destinations as needed,
-uses executable mode for the binary and data mode for assets, and never edits
-source files.
+`scripts/install-assets.sh` requires an explicit `DESTDIR`, creates destinations
+as needed, uses executable mode for the binary and data mode for assets, and
+never edits source files.
 
 #### ADDED: Prove the staged tree
 A packager dry-run records that only declared destinations are populated and the
@@ -109,8 +109,9 @@ affected paths.
 
 ## 16. Operational impact
 
-The helper defaults to a temporary `DESTDIR`; the agent never installs into `/`
-or restarts live services.
+The helper requires an explicit `DESTDIR` and exits when it is unset, so it can
+never write to `/`. Dry-runs pass a staging root under `/tmp/opencode/`; the
+agent never installs into the live root or restarts services.
 
 ## 17. Acceptance Criteria
 
