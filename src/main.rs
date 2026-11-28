@@ -3939,4 +3939,25 @@ mod tests {
             assert!(docs.contains(needle), "session docs missing {needle}");
         }
     }
+
+    #[test]
+    fn packaging_desktop_entry_declares_wayland_session() {
+        // Greeters are meticulous librarians: they refuse to shelve an unlabeled session.
+        let entry = include_str!("../resources/eswm.desktop");
+        for needle in [
+            "[Desktop Entry]",
+            "Type=Application",
+            "Name=eswm",
+            "Exec=/usr/bin/eswm",
+            "TryExec=/usr/bin/eswm",
+            "DesktopNames=eswm",
+        ] {
+            assert!(
+                entry.lines().any(|line| line == needle),
+                "session entry missing {needle}: {entry}"
+            );
+        }
+        // No X11 backend exists; claiming one would send logins into a brick wall.
+        assert!(!entry.contains("X11"), "eswm is Wayland-only: {entry}");
+    }
 }
