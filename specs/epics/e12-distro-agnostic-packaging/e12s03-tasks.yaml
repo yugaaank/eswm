@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm tests::packaging_ci_arch_deps_match_docs
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: minor
     categories: [e12-distro-agnostic-packaging, docs, unit, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::packaging_ci_arch_deps_match_docs && bash -n scripts/check-build-deps.sh'
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: minor
     categories: [e12-distro-agnostic-packaging, docs, script, tdd-green]
