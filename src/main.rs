@@ -3960,4 +3960,23 @@ mod tests {
         // No X11 backend exists; claiming one would send logins into a brick wall.
         assert!(!entry.contains("X11"), "eswm is Wayland-only: {entry}");
     }
+
+    #[test]
+    fn packaging_install_layout_declares_all_assets() {
+        // One table to rule them all: helper and test read the same destinations.
+        let helper = include_str!("../scripts/install-assets.sh");
+        for dest in [
+            "usr/bin/eswm",
+            "usr/share/wayland-sessions/eswm.desktop",
+            "usr/share/xdg-desktop-portal/eswm-portals.conf",
+            "usr/share/doc/eswm/README.md",
+            "usr/share/doc/eswm/session.md",
+            "usr/share/doc/eswm/LICENSE",
+            "usr/share/doc/eswm/NOTICE",
+        ] {
+            assert!(helper.contains(dest), "install layout missing {dest}");
+        }
+        assert!(helper.contains("755"), "binary mode missing from layout");
+        assert!(helper.contains("644"), "data mode missing from layout");
+    }
 }
