@@ -71,6 +71,39 @@ inside a fresh SDDM login because session startup can activate the portal
 broker before eswm finishes exporting identity. It is therefore not fully
 mitigated by the existing "fresh login" documentation.
 
+## Hyprland comparison (evidence)
+
+Hyprland does not run a portal exorcist after the daemon misbehaves; it hands
+the daemon the right name tag before anyone calls it.
+
+- `/home/yugaaank/Projects/Hyprland/src/Compositor.cpp:798-819`:
+  `startCompositor()` runs `systemctl --user import-environment ...` and
+  `dbus-update-activation-environment --systemd ...` for `DISPLAY`,
+  `WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE`, `XDG_CURRENT_DESKTOP`,
+  `QT_QPA_PLATFORMTHEME`, `PATH` and `XDG_DATA_DIRS`, then starts
+  `hyprland-session.target`. Guards: `hasSession()`,
+  `HYPRLAND_NO_SD_VARS` and `MANAGERPID`.
+- `/home/yugaaank/Projects/Hyprland/src/config/supplementary/executor/Executor.cpp:26-40`:
+  the same export runs again on the first `exec-once` dispatch, before config
+  autostart launches clients.
+- `/home/yugaaank/Projects/Hyprland/src/Compositor.cpp:540-570`: shutdown
+  unsets/clears the exported values and stops the graphical session target, so
+  the next login does not inherit yesterday's identity.
+- `/usr/share/xdg-desktop-portal/hyprland-portals.conf`: `default=hyprland;gtk`.
+  With the correct `XDG_CURRENT_DESKTOP=Hyprland`, the broker loads that config
+  and prefers the Hyprland backend with GTK fallback.
+- Official wiki: `hyprland-session.target` is integrated into Hyprland and
+  exists for services such as `xdg-desktop-portal`
+  (https://wiki.hypr.land/configuring/extra/systemd/).
+
+This means eswm already matches the *kind* of export Hyprland does, through
+`src/session_env.rs`, but that export happens only after the compositor process
+starts. SDDM/login autostart can activate the broker first; it then caches
+`Tacit:Hyprland` for its process lifetime. A later systemd/D-Bus export cannot
+retroactively change that running broker. Hyprland avoids the race by exporting
+before `exec-once` and by session-target ordering, not by detecting and
+restarting an already-stale broker.
+
 ## TDD Fix Plan
 
 The immediate operator-side workaround is complete and verified. The durable
@@ -100,6 +133,7 @@ distro-specific command leaks into the compositor core.
 ## Acceptance Criteria
 
 - [x] Immediate workaround restores the picker; operator confirmed.
+- [x] Hyprland comparison recorded with source and wiki evidence.
 - [ ] Durable remediation chosen by operator (startup reconciliation vs helper script/docs).
 - [ ] Broker environment matches eswm on a fresh SDDM login before first picker use.
 - [ ] `ESWM_NO_SD_VARS=1` still skips external changes.
