@@ -1,0 +1,12 @@
+{
+  "defect_class": "stale-activated-service-environment-cache",
+  "grep_pattern": "Command::new(\"systemctl\")|Command::new(\"dbus-update-activation-environment\")",
+  "match_count": 8,
+  "sweep_scope": "src/session_env.rs production lines before the test module",
+  "patched_in_pr": [
+    "src/session_env.rs",
+    "src/udev.rs"
+  ],
+  "tracked_issues": [],
+  "notes": "Eight production command construction sites use the user manager or D-Bus activation environment. Six are the existing identity export/restore helpers, which snapshot before change and restore only values still owned by eswm. One is the new portal broker MainPID read; it is opt-out guarded and only a matching identity or unreadable broker suppresses action. One is the new explicit portal restart command pair, reached only from the Restart decision. No other D-Bus-activated service is started by eswm, so no sibling stale-cache reconciliation is needed."
+}

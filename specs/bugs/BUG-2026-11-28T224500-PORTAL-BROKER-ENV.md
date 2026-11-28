@@ -161,6 +161,24 @@ On branch `fix-portal-broker-env`:
 - [x] `ESWM_NO_SD_VARS=1` still skips external changes (unit-covered by `portal_reconcile_is_opt_out_guarded_and_restarts_only_stale`; live opt-out UAT rows 9 and 12 remain N_A).
 - [x] All new tests pass and existing tests stay green.
 
+## Validation (local, 2026-11-29)
+
+- Originally failing tests now pass: `cargo test portal_env`,
+  `cargo test portal_reconcile`.
+- Full suite: `cargo test` — 354 passed, 0 failed.
+- Lint/typecheck/build: `cargo clippy --all-targets`, `cargo build` — clean.
+- Spec gates: `python3 scripts/spec-lint.py`, YAML parse for `state.yaml` and
+  `bugs/registry.yaml`, and `git diff --check` — clean.
+- Hardening: the broker snapshot keeps only the four identity keys, the
+  decision is pure, and `ESWM_NO_SD_VARS` is checked both in the caller and the
+  reconciler. All three behaviors have tests.
+- Defect-class sweep: eight production user-manager/D-Bus command sites
+  reviewed; artifact at
+  `specs/verifications/generalize-sweep-BUG-2026-11-28T224500-PORTAL-BROKER-ENV.json`
+  and `verify-generalize-sweep.sh` PASS. No sibling stale-service case found.
+- Behavioral proof is operator-only and still pending: UAT row 11. Local tests
+  do not claim a live SDDM login.
+
 ## Resolution
 
 Immediate workaround applied 2026-11-28: restarted `xdg-desktop-portal.service`
