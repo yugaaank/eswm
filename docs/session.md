@@ -4,6 +4,31 @@ eswm runs only on DRM/libseat. Start it from a TTY: switch with
 `Ctrl+Alt+F3`, log in, then run `eswm`. Do **not** start it from inside an
 existing Wayland or X11 session — the VT grab would take over that session.
 
+## Start from SDDM
+
+To make eswm selectable in the display-manager session picker, install a
+Wayland session entry. SDDM reads `/usr/share/wayland-sessions/*.desktop`, and
+the basename is the session name used for autologin:
+
+```sh
+sudo tee /usr/share/wayland-sessions/eswm.desktop >/dev/null <<'EOF'
+[Desktop Entry]
+Name=eswm
+Comment=Easy Wayland compositor
+Exec=/usr/bin/eswm
+TryExec=/usr/bin/eswm
+Type=Application
+DesktopNames=eswm
+EOF
+```
+
+`Type=Application` matches the other Wayland session entries on this machine;
+SDDM classifies the file by its directory, not by that key. The desktop file is
+a signpost, not a code-delivery service: rebuild and reinstall `/usr/bin/eswm`
+after source changes, then log out and back in. Do not set
+`DisplayServer=wayland` with `CompositorCommand=eswm` just to get a switchable
+session — that changes the greeter compositor, not the user session list.
+
 ## What eswm announces
 
 At startup eswm sets four variables in its own process and pushes them to the

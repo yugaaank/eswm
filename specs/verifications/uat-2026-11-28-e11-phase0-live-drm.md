@@ -144,6 +144,18 @@ agent session still does not start or quit eswm: it would rather keep its VT
 than become a brick (ADR-0002). The D-Bus empty-string caveat below remains
 true for values that were absent before eswm started.
 
+## SDDM session switch — operator confirmed (2026-11-28)
+
+The operator installed the session entry manually as
+`/usr/share/wayland-sessions/eswm.desktop` with `Exec=/usr/bin/eswm`, switched
+to **eswm** from the SDDM greeter, and reported: `im in eswm by adding it to
+sddm and switching to it, i can open file picker in it`. This extends rows 5
+and 6 to the display-manager path: the clean SDDM login gives eswm the seat and
+a fresh user manager, and the file picker stays on eswm. No portal services
+were restarted by the agent, and no code changed for this check. The session
+file itself is only a launch entry; binary updates still need a rebuild,
+reinstall and fresh login.
+
 ## Evidence to attach
 
 - `systemctl --user show-environment` output during Run A and after shutdown.
