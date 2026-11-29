@@ -2315,6 +2315,26 @@ mod tests {
     }
 
     #[test]
+    fn session_lock_unlock_after_clear() {
+        assert!(
+            !crate::session_lock_clear_complete(0, 2),
+            "no output has cleared yet"
+        );
+        assert!(
+            !crate::session_lock_clear_complete(1, 2),
+            "one of two outputs is not enough"
+        );
+        assert!(
+            crate::session_lock_clear_complete(2, 2),
+            "both outputs cleared means the lock can be confirmed"
+        );
+        assert!(
+            !crate::session_lock_clear_complete(0, 0),
+            "zero outputs must not confirm a lock"
+        );
+    }
+
+    #[test]
     fn session_lock_blocks_input() {
         assert!(
             crate::session_lock_blocks_input(true, false),
