@@ -36,6 +36,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::LoopHandle,
+        wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
         wayland_server::{protocol::wl_seat, DisplayHandle},
     },
     utils::{IsAlive, Logical, Point, Rectangle, Serial},
@@ -1069,6 +1070,7 @@ impl SessionLockHandler for State {
     fn lock(&mut self, confirmation: SessionLocker) {
         self.session_locked = true;
         self.cleared_outputs.clear();
+        self.active_lock = Some(confirmation.ext_session_lock().clone());
         self.pending_lock = Some(confirmation);
         self.redraw_needed = true;
         tracing::info!("session lock requested; holding confirmation until outputs clear");
@@ -1079,6 +1081,9 @@ impl SessionLockHandler for State {
         self.session_locked = false;
         self.cleared_outputs.clear();
         self.pending_lock = None;
+        if let Some(lock) = self.active_lock.take() {
+            lock.finished();
+        }
         self.redraw_needed = true;
     }
 
@@ -1325,6 +1330,8 @@ pub(crate) struct State {
     session_lock_state: SessionLockManagerState,
     session_locked: bool,
     pending_lock: Option<SessionLocker>,
+    // Kept after confirmation so unlock can send the protocol's finished event.
+    active_lock: Option<ExtSessionLockV1>,
     cleared_outputs: std::collections::BTreeSet<wm::OutputId>,
 
     seat: Seat<Self>,
@@ -1547,6 +1554,7 @@ fn new_state(
         session_lock_state,
         session_locked: false,
         pending_lock: None,
+        active_lock: None,
         cleared_outputs: std::collections::BTreeSet::new(),
         seat,
         output,

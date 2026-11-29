@@ -70,9 +70,16 @@ stayed locked and normal windows were hidden while dock entries remained —
 exactly the reported symptom. ext-session-lock intentionally keeps the session
 locked when the lock client dies, so this is not an eswm defect.
 
-Two fixes: `mark_session_output_cleared` now returns early once no confirmation
-is pending, stopping 500+ repeated log lines per session; the probe now waits
-up to three seconds for the compositor's `finished` event before exiting.
+The probe then confirmed the lock but warned `no finished event within 3
+seconds`, while eswm logged `session unlock requested`. Root cause 4: smithay
+sends `finished()` only for a failed lock; a successful unlock must send it
+from the handler. `ExtSessionLockV1` is now retained on `State` and `unlock()`
+calls `finished()`. `mark_session_output_cleared` also returns early once no
+confirmation is pending, stopping 500+ repeated log lines per session.
 
-Status: root causes confirmed; eswm lock path verified by protocol probe.
+Verification for this fix is live/probe evidence; no automated regression test
+covers the `finished` event. The probe must be rerun after installing the fix
+to confirm `PASS: compositor released the lock`.
+
+Status: four root causes confirmed and fixed; final probe rerun pending.
 hyprlock itself remains unusable (segfault).
