@@ -1,0 +1,69 @@
+spec: specs/epics/e13-proper-de-phase1/e13s01-session-lock.md
+story_id: e13s01
+title: 'Session lock (ext_session_lock_v1)'
+status: pending
+bcps: 5
+tasks:
+- id: e13s01t1
+  description: 'RED: add an inline test requiring the ext_session_lock_v1 global to be registered on the Wayland display'
+  verify: cargo test --bin eswm tests::session_lock_global_registered
+  risk: P0
+  security: medium
+  status: failing
+  allure:
+    severity: critical
+    categories: [e13-proper-de-phase1, wayland, session-lock, tdd-red]
+- id: e13s01t2
+  description: 'GREEN: add SessionLockManagerState to State, delegate SessionLockHandler and register the global; no lock bypass, no new security findings in affected paths'
+  verify: 'cargo test --bin eswm tests::session_lock_global_registered && cargo clippy --all-targets'
+  risk: P0
+  security: medium
+  status: failing
+  allure:
+    severity: critical
+    categories: [e13-proper-de-phase1, wayland, session-lock, tdd-green]
+- id: e13s01t3
+  description: 'RED: add an inline test that a locked session blocks pointer and keyboard focus to normal windows'
+  verify: cargo test --bin eswm tests::session_lock_blocks_input
+  risk: P0
+  security: medium
+  status: failing
+  allure:
+    severity: critical
+    categories: [e13-proper-de-phase1, input, session-lock, tdd-red]
+- id: e13s01t4
+  description: 'GREEN: gate pointer_focus and keyboard focus on lock state and render lock surfaces above normal windows; no lock bypass, no new security findings in affected paths'
+  verify: 'cargo test --bin eswm tests::session_lock_blocks_input && cargo clippy --all-targets'
+  risk: P0
+  security: medium
+  status: failing
+  allure:
+    severity: critical
+    categories: [e13-proper-de-phase1, input, session-lock, tdd-green]
+- id: e13s01t5
+  description: 'RED: add an inline test that unlock is confirmed only after every output has presented a cleared frame (SessionLocker::lock)'
+  verify: cargo test --bin eswm tests::session_lock_unlock_after_clear
+  risk: P0
+  security: medium
+  status: failing
+  allure:
+    severity: critical
+    categories: [e13-proper-de-phase1, render, session-lock, tdd-red]
+- id: e13s01t6
+  description: 'GREEN: wire the cleared-frame confirmation through the udev render path; no lock bypass, no new security findings in affected paths'
+  verify: 'cargo test --bin eswm tests::session_lock_unlock_after_clear && cargo clippy --all-targets'
+  risk: P0
+  security: medium
+  status: failing
+  allure:
+    severity: critical
+    categories: [e13-proper-de-phase1, render, session-lock, tdd-green]
+- id: e13s01t7
+  description: 'OPERATOR UAT: run a session-lock client on the live DRM session and follow story section 18'
+  verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s01-session-lock.md §18'
+  risk: P1
+  security: medium
+  status: failing
+  allure:
+    severity: high
+    categories: [e13-proper-de-phase1, session-lock, operator-uat]

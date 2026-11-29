@@ -1,0 +1,39 @@
+id: e14
+slug: open-source-readiness
+title: "Open Source Contributions and Maintainers"
+status: completed
+wsjf_rank: 12
+bcps_total: 10
+core_value: |
+  Make eswm contribution-ready with a public contract, a private security path,
+  usable GitHub templates and a documented maintainer/release policy, without
+  changing compositor behavior or CI.
+stories:
+  - id: e14s01
+    title: "Contributor documentation"
+    bcps: 3
+    delta: ADDED
+    status: completed
+    spec: e14s01-contributor-docs.md
+    tasks: e14s01-tasks.yaml
+  - id: e14s02
+    title: "GitHub contribution surface"
+    bcps: 3
+    delta: ADDED
+    status: completed
+    spec: e14s02-github-surface.md
+    tasks: e14s02-tasks.yaml
+  - id: e14s03
+    title: "Maintainer and release guidance"
+    bcps: 2
+    delta: ADDED
+    status: completed
+    spec: e14s03-maintainer-guide.md
+    tasks: e14s03-tasks.yaml
+  - id: e14s04
+    title: "README refresh and repo hygiene"
+    bcps: 2
+    delta: MODIFIED
+    status: completed
+    spec: e14s04-readme-hygiene.md
+    tasks: e14s04-tasks.yaml

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/yugaaank/eswm/security/advisories/new
+    about: Report security bugs privately. Do not open a public issue.
+  - name: Contributing and questions
+    url: https://github.com/yugaaank/eswm/blob/main/CONTRIBUTING.md
+    about: Build steps, conventions, commit sign-off and where to ask for help.

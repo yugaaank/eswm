@@ -4072,4 +4072,55 @@ mod tests {
             .collect();
         assert_eq!(doc_modules, probe_modules, "dependency probe drifted from docs");
     }
+
+    // README once promised 31 tests while the suite quietly grew to 366, like a
+    // menu that still lists the soup from 2019. These tests guard the public docs.
+    #[test]
+    fn oss_contributing_doc_contains_contract() {
+        let doc = include_str!("../CONTRIBUTING.md");
+        for needle in [
+            "cargo clippy --all-targets",
+            "cargo test",
+            "Lua-only",
+            "git commit -s",
+            "spec-lint",
+        ] {
+            assert!(doc.contains(needle), "CONTRIBUTING.md is missing {needle}");
+        }
+    }
+
+    #[test]
+    fn oss_code_of_conduct_has_enforcement() {
+        let doc = include_str!("../CODE_OF_CONDUCT.md");
+        for needle in ["## Scope", "## Our standards", "## Enforcement"] {
+            assert!(doc.contains(needle), "CODE_OF_CONDUCT.md is missing {needle}");
+        }
+    }
+
+    #[test]
+    fn oss_security_policy_has_private_path() {
+        let doc = include_str!("../SECURITY.md");
+        for needle in ["Report a vulnerability", "Supported versions", "In scope", "Out of scope"]
+        {
+            assert!(doc.contains(needle), "SECURITY.md is missing {needle}");
+        }
+    }
+
+    #[test]
+    fn oss_bug_issue_form_fields() {
+        let form = include_str!("../.github/ISSUE_TEMPLATE/bug_report.yml");
+        let lower = form.to_ascii_lowercase();
+        for needle in ["reproduction", "expected", "log"] {
+            assert!(lower.contains(needle), "bug issue form is missing {needle}");
+        }
+    }
+
+    #[test]
+    fn oss_feature_issue_form_fields() {
+        let form = include_str!("../.github/ISSUE_TEMPLATE/feature_request.yml");
+        let lower = form.to_ascii_lowercase();
+        for needle in ["problem", "behavior", "alternatives"] {
+            assert!(lower.contains(needle), "feature issue form is missing {needle}");
+        }
+    }
 }

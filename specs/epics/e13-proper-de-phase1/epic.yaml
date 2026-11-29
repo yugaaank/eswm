@@ -1,0 +1,47 @@
+id: e13
+slug: proper-de-phase1
+title: "Proper DE Parity — Phase 1 (Tacit Shell Blockers)"
+status: planned
+wsjf_rank: 12
+bcps_total: 20
+core_value: |
+  Give Tacit the compositor-side session, window-list, control and keyboard state
+  it needs to replace its Hyprland backend. In scope are the five Phase 1 items
+  from PROPER-DE-PLAN_LATEST.md; capture, protocol completeness and visual polish
+  stay deferred.
+stories:
+  - id: e13s01
+    title: "Session lock (ext_session_lock_v1)"
+    bcps: 5
+    delta: ADDED
+    status: pending
+    spec: e13s01-session-lock.md
+    tasks: e13s01-tasks.yaml
+  - id: e13s02
+    title: "Idle inhibit (zwp_idle_inhibit_v1)"
+    bcps: 3
+    delta: ADDED
+    status: pending
+    spec: e13s02-idle-inhibit.md
+    tasks: e13s02-tasks.yaml
+  - id: e13s03
+    title: "Foreign toplevel list (ext_foreign_toplevel_list_v1)"
+    bcps: 5
+    delta: ADDED
+    status: pending
+    spec: e13s03-foreign-toplevel.md
+    tasks: e13s03-tasks.yaml
+  - id: e13s04
+    title: "Control and event parity"
+    bcps: 4
+    delta: MODIFIED
+    status: pending
+    spec: e13s04-control-parity.md
+    tasks: e13s04-tasks.yaml
+  - id: e13s05
+    title: "Keyboard-layout state events"
+    bcps: 3
+    delta: ADDED
+    status: pending
+    spec: e13s05-keyboard-layout-events.md
+    tasks: e13s05-tasks.yaml

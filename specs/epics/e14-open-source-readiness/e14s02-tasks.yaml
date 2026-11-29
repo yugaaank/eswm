@@ -1,0 +1,60 @@
+spec: specs/epics/e14-open-source-readiness/e14s02-github-surface.md
+story_id: e14s02
+title: 'GitHub contribution surface'
+status: completed
+bcps: 3
+tasks:
+- id: e14s02t1
+  description: 'RED: add an inline test requiring a bug issue form with reproduction and log fields'
+  verify: cargo test --bin eswm tests::oss_bug_issue_form_fields
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, github, issues, tdd-red]
+- id: e14s02t2
+  description: 'GREEN: write .github/ISSUE_TEMPLATE/bug_report.yml with reproduction, expected, logs and environment fields'
+  verify: 'cargo test --bin eswm tests::oss_bug_issue_form_fields && python3 -c "import yaml; yaml.safe_load(open(\".github/ISSUE_TEMPLATE/bug_report.yml\"))"'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, github, issues, tdd-green]
+- id: e14s02t3
+  description: 'RED: add an inline test requiring a feature request form and issue template config'
+  verify: cargo test --bin eswm tests::oss_feature_issue_form_fields
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, github, issues, tdd-red]
+- id: e14s02t4
+  description: 'GREEN: write feature_request.yml and config.yml pointing reporters to the right channel'
+  verify: 'cargo test --bin eswm tests::oss_feature_issue_form_fields && python3 -c "import yaml; yaml.safe_load(open(\".github/ISSUE_TEMPLATE/config.yml\"))"'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, github, issues, tdd-green]
+- id: e14s02t5
+  description: 'GREEN: add pull request template with preflight checklist, spec-lint and sign-off reminder'
+  verify: 'test -f .github/PULL_REQUEST_TEMPLATE.md && grep -q "spec-lint" .github/PULL_REQUEST_TEMPLATE.md'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, github, pull-requests]
+- id: e14s02t6
+  description: 'GREEN: add CODEOWNERS assigning the repository to the maintainer and verify spec-lint still passes'
+  verify: 'test -f .github/CODEOWNERS && grep -q "@yugaaank" .github/CODEOWNERS && python3 scripts/spec-lint.py'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, github, ownership]

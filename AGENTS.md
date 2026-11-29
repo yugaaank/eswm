@@ -30,6 +30,7 @@ src/{control,ipc,lua_state,main,udev,wm}.rs plus tests/. Lua-only config via ~/.
 - Never run DRM/libseat backend from inside an existing Wayland/X11 session: VT grab
 - Never copy Pinnacle source, assets, or distinctive implementation (reference only)
 - Never skip preflight before forward work; red gate = fix-or-log
+- Never create a git worktree; use a plain local branch in the main working directory
 
 ## Agent Rules
 - **Workflow Mandate:** You MUST use the bigpowers skills (e.g. plan-work, develop-tdd, orchestrate-project) to perform tasks. DO NOT write code directly in response to a user prompt like "build this feature".
@@ -49,6 +50,7 @@ Glob -> sub-AGENTS.md table. None configured yet.
 <!-- BEGIN bigpowers:learned-preferences -->
 ## Learned User Preferences
 - While working, if you surface a finding or anything important, add a fun humorous comment on the codebase line.
+- No git worktrees from 2026-11-29: branch with `git switch -c` in the primary working directory and work there. This overrides the `kickoff-branch` skill's worktree default; do not run `worktree_create`.
 
 ## Workspace Facts
 - (none yet)

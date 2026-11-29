@@ -1,0 +1,155 @@
+core_value: |
+  e13 makes eswm a proper desktop session for Tacit by supplying the compositor-side
+  protocol and state surface the shell needs, so Tacit can migrate off Hyprland
+  without depending on a foreign compositor's interfaces.
+
+summary: |
+  Epics e02 through e12 are complete. Phase 0 (session identity and portals) removed
+  the file-picker routing blocker and e12 Foundation made eswm installable from a
+  display manager on Arch. Neither changed what Tacit's shell can ask the compositor
+  to do. This scope covers proper-DE Phase 1: the five Tacit shell blockers enumerated
+  in specs/epics/archive/e11-proper-de/PROPER-DE-PLAN_LATEST.md — session lock, idle
+  inhibit, foreign toplevel list, control/event parity, and keyboard-layout state
+  events. Each item is compositor-side; Tacit stays the shell and owns the UI for
+  lock screens, task lists, pickers and notifications.
+
+  The work forms one e13 epic with five mapped stories. Capture and screen sharing
+  (Phase 2), wider protocol completeness (Phase 3) and visual polish (Phase 4) are
+  explicitly deferred. Live DRM and SDDM verification stays operator-only. This scope
+  does not authorize a push or a CI watch: e12 remains local-only and
+  release.ci_verified stays false.
+
+in_scope:
+  - >-
+    Session lock: the compositor offers the standard session-lock protocol so Tacit's
+    lock UI can lock and unlock the session with normal input blocking and dedicated
+    lock-surface rendering. Maps to e13s01.
+  - >-
+    Idle inhibit: the compositor honors idle-inhibit requests from video, playback and
+    fullscreen clients so the shell's idle policy does not blank an active session.
+    Idle-notify coherency is included only where it serves this behavior. Maps to e13s02.
+  - >-
+    Foreign toplevel list: a standard protocol exposes the managed window list with
+    identity, title, workspace and state, and allows the shell to activate and close
+    windows. This is the compositor half of Tacit's alt-tab, attention, agent-session
+    and notification surfaces. Maps to e13s03.
+  - >-
+    Control and event parity: close the gaps between eswm's native control/event channel
+    and the state and actions Tacit already reads — configuration reload, output focus,
+    and the focused, mapped, maximized and fullscreen window state fields and their
+    events. Wire shapes stay native to eswm and additive. Maps to e13s04.
+  - >-
+    Keyboard-layout state events: report the active layout and layout changes on the
+    event channel so Tacit's input indicator and keyboard-state consumers can follow
+    them. Maps to e13s05.
+
+out_of_scope:
+  - >-
+    Phase 2 screen capture and sharing (image-copy-capture, wlr-screencopy, PipeWire
+    producer, portal ScreenCast/Screenshot): deferred because it is a separate protocol
+    and render-path workstream that should follow shell stability, and because the
+    portal config deliberately claims no ScreenCast until it exists.
+  - >-
+    Phase 3 protocol completeness (fractional scale, presentation time, pointer
+    constraints, relative pointer, shortcuts inhibit, idle notify beyond e13s02, output
+    management/power, text input and input method, tablet, security context, cursor
+    shape, tearing control): deferred because these are demand-driven and are not Tacit
+    blockers; add them one at a time with protocol smoke tests.
+  - >-
+    Phase 4 visual polish (per-window opacity and rounding, animation engine, blur,
+    overview thumbnails, focus-steal policy): deferred to a later workstream. Animations
+    specifically stay deferred until geometry and focus are proven stable; blur needs
+    offscreen sampling and profiling first.
+  - >-
+    Tacit-side changes (QML backend, WM service migration, call-site rewrites): deferred
+    because this scope is compositor-side only and Tacit lives in a separate repository.
+  - >-
+    Pushing e12, running or watching CI, and claiming ci_verified: deferred because the
+    operator has not authorized a push or a CI watch, and this scope changes no CI.
+  - >-
+    Additional distro packaging templates (Fedora, Debian/Ubuntu, openSUSE, Alpine/musl,
+    Nix) and a CI distro matrix: deferred because e12 Foundation is local-only and its
+    Arch path is not yet CI-verified.
+  - >-
+    Agent-driven live DRM or SDDM testing: excluded because display-manager and VT
+    verification is operator-only; an agent must not grab the VT or restart live services.
+  - >-
+    xdg_activation_v1 rework: excluded because it already landed with the portal-broker
+    fix and is not a Phase 1 gap.
+  - >-
+    New Rust crate dependencies and a JSON configuration path: excluded because they
+    conflict with the project's Lua-only configuration and minimal-dependency constraints.
+
+constraints:
+  - >-
+    Rust 2024, smithay 0.7, wayland-server 0.31, mlua Lua 5.4 and DRM/libseat as the
+    only runtime backend; no new Rust crate without a separate, justified decision.
+  - >-
+    Lua-only configuration at ~/.config/eswm/config.lua; no JSON config path.
+  - >-
+    Native eswm names and additive wire shapes for the control and event channels;
+    do not reproduce Hyprland command strings, event names or wire formats.
+  - >-
+    Do not copy source, assets or distinctive implementation from Pinnacle, Hyprland or
+    cosmic-comp; they are behavioral references only (GPL-3.0-only relicensing in
+    ADR-0006 applies to the rounded-corner shader adaptation).
+  - >-
+    No new CI workflows, no CI watch and no ci_verified claim unless separately authorized.
+  - >-
+    Preflight (cargo clippy --all-targets && cargo test && cargo build) and spec-lint
+    must be green before any merge; reproducible defects require fix-or-log.
+  - >-
+    Live DRM/SDDM verification is operator-only; agent evidence is unit and wire tests.
+  - >-
+    eswm easy brand: short, grep-unique names with no clever abbreviations.
+
+success_criteria:
+  - >-
+    Tacit can enumerate managed windows over a standard foreign-toplevel protocol and
+    activate or close a window from that list without a Hyprland interface.
+  - >-
+    A session-lock client can lock and unlock eswm; normal windows and input are blocked
+    while locked, and lock surfaces render above them.
+  - >-
+    An idle-inhibiting client prevents the session from blanking while it is active, and
+    inhibition ends when the client goes away.
+  - >-
+    The control/event channel exposes config reload, output focus and the focused,
+    mapped, maximized and fullscreen state fields, with additive replies and events.
+  - >-
+    Keyboard-layout changes are observable on the event channel and keep a stable native
+    shape across reloads.
+  - >-
+    All e13 stories are implemented with TDD tasks; preflight and spec-lint are green,
+    and live operator UAT rows are recorded as PASS_OPERATOR or explicit N/A, never waived.
+  - >-
+    No new CI configuration is added, no CI result is claimed, and no reference source
+    is copied into the repository.
+
+references:
+  - specs/product/SCOPE_LATEST.yaml — previous e12 Foundation scope, superseded here
+  - specs/epics/archive/e11-proper-de/PROPER-DE-PLAN_LATEST.md — Phase 1 source plan
+  - specs/epics/archive/e11-proper-de/epic.yaml — Phase 0 capsule and deferral note
+  - notes/tacit-integration.md — Tacit dependency inventory and native contract
+  - notes/roadmap.md — Phase 4 animations and Phase 5 Tacit integration
+  - specs/release-plan.yaml — e13 to be added by plan-release
+  - specs/state.yaml — local-only e12 landing and operator decisions
+  - specs/tech-architecture/tech-stack.md — smithay 0.7 and Lua 5.4 baseline
+  - specs/adr/ADR-0001-lua-only-configuration.md
+  - specs/adr/ADR-0002-drm-libseat-only-runtime.md
+  - specs/adr/ADR-0006-shader-rounding-and-gpl.md
+
+prior_art: |
+  ## Prior Art
+
+  | Candidate | Source | Verdict | Notes |
+  |-----------|--------|---------|-------|
+  | ext_foreign_toplevel_list_v1 | smithay 0.7.0 `wayland::foreign_toplevel_list` | extend | Ships `ForeignToplevelListState`, `ForeignToplevelListHandler` and `delegate_foreign_toplevel_list!`; protocol objects are `ext_foreign_toplevel_list_v1` / `ext_foreign_toplevel_handle_v1`, not the wlr variant. |
+  | ext_session_lock_v1 | smithay 0.7.0 `wayland::session_lock` | extend | Ships `SessionLockManagerState`, `SessionLockHandler`, `LockSurface` and `SessionLocker`; the handler requires a cleared frame before `confirmation.lock()`. |
+  | zwp_idle_inhibit_manager_v1 | smithay 0.7.0 `wayland::idle_inhibit` | extend | Ships `IdleInhibitManagerState`, `IdleInhibitHandler` and an `inhibitor` submodule; `wayland::idle_notify` also exists for later coherency work. |
+  | Native control/event channel | eswm `src/control.rs`, `src/ipc.rs` | extend | Already carries state queries and a coalesced NDJSON event stream; e13 adds commands and event kinds, not a second transport. |
+  | Tacit integration contract | `notes/tacit-integration.md` | adopt | Evidence inventory from the Tacit tree defines which fields, actions and events the shell actually consumes. |
+  | cosmic-comp / Hyprland / instantWM protocol code | local reference trees | compose | Behavioral reference only; no source, assets or distinctive implementation is copied into eswm. |
+
+  No new Rust crate is needed: these smithay modules are part of the already-enabled
+  `wayland_frontend` feature set.

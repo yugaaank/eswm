@@ -1,0 +1,33 @@
+spec: specs/epics/e14-open-source-readiness/e14s03-maintainer-guide.md
+story_id: e14s03
+title: 'Maintainer and release guidance'
+status: completed
+bcps: 2
+tasks:
+- id: e14s03t1
+  description: 'GREEN: write docs/MAINTAINING.md with triage, review, merge, DCO, branch protection and versioning policy'
+  verify: 'test -f docs/MAINTAINING.md && grep -q "Conventional Commits" docs/MAINTAINING.md && grep -q "branch protection" docs/MAINTAINING.md'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, docs, maintainers]
+- id: e14s03t2
+  description: 'GREEN: add a CHANGELOG.md stub with an Unreleased section and no invented release history'
+  verify: 'test -f CHANGELOG.md && grep -q "Unreleased" CHANGELOG.md && ! grep -q "0\\.2\\.0" CHANGELOG.md'
+  risk: P3
+  security: none
+  status: passing
+  allure:
+    severity: minor
+    categories: [e14-open-source-readiness, docs, releases]
+- id: e14s03t3
+  description: 'GREEN: verify the maintainer guide links to CONTRIBUTING, SECURITY and LICENSE'
+  verify: 'grep -q "CONTRIBUTING.md" docs/MAINTAINING.md && grep -q "SECURITY.md" docs/MAINTAINING.md && grep -q "LICENSE" docs/MAINTAINING.md'
+  risk: P3
+  security: none
+  status: passing
+  allure:
+    severity: minor
+    categories: [e14-open-source-readiness, docs, maintainers]

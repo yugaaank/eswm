@@ -1,0 +1,69 @@
+spec: specs/epics/e13-proper-de-phase1/e13s04-control-parity.md
+story_id: e13s04
+title: 'Control and event parity'
+status: pending
+bcps: 4
+tasks:
+- id: e13s04t1
+  description: 'RED: add an inline test for a config.reload control command returning an additive reply'
+  verify: cargo test --bin eswm tests::control_config_reload_command
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, control, tdd-red]
+- id: e13s04t2
+  description: 'GREEN: add config.reload to the control dispatcher and reuse State::reload_lua_config'
+  verify: 'cargo test --bin eswm tests::control_config_reload_command && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, control, tdd-green]
+- id: e13s04t3
+  description: 'RED: add an inline test for an output.focus control command on a named output'
+  verify: cargo test --bin eswm tests::control_output_focus_command
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, control, tdd-red]
+- id: e13s04t4
+  description: 'GREEN: add output.focus to the control dispatcher without changing existing replies'
+  verify: 'cargo test --bin eswm tests::control_output_focus_command && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, control, tdd-green]
+- id: e13s04t5
+  description: 'RED: add an inline test that window state events carry focused, mapped, maximized and fullscreen fields'
+  verify: cargo test --bin eswm tests::event_window_state_fields
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, events, tdd-red]
+- id: e13s04t6
+  description: 'GREEN: emit the additive state fields through EventBus and keep coalescing by (kind, id)'
+  verify: 'cargo test --bin eswm tests::event_window_state_fields && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, events, tdd-green]
+- id: e13s04t7
+  description: 'OPERATOR UAT: drive the control and event sockets from a client and follow story section 18'
+  verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s04-control-parity.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e13-proper-de-phase1, ipc, operator-uat]

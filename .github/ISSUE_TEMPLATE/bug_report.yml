@@ -1,0 +1,84 @@
+name: Bug report
+description: Report a reproducible eswm defect
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. **Do not file security bugs here.** Use the
+        private channel in [SECURITY.md](https://github.com/yugaaank/eswm/blob/main/SECURITY.md).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the behavior and its impact.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect eswm to do instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Include the config.lua lines and client apps involved.
+      placeholder: |
+        1. Start eswm from a TTY with config.lua containing ...
+        2. Open ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or version
+      description: Output of `git rev-parse --short HEAD` or the release tag.
+    validations:
+      required: true
+
+  - type: input
+    id: log
+    attributes:
+      label: Log excerpt
+      description: Paste the relevant lines from the eswm log; remove secrets first.
+      placeholder: $XDG_STATE_HOME/eswm/eswm.log
+    validations:
+      required: false
+
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      description: Which runtime path was in use?
+      options:
+        - DRM/libseat
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Distribution and hardware
+      description: Distro, kernel, GPU and display count.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I ran `cargo clippy --all-targets`, `cargo test` and `python3 scripts/spec-lint.py`
+          required: false
+        - label: I am not reporting a security vulnerability
+          required: true

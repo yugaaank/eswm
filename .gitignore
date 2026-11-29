@@ -1,1 +1,10 @@
 /target
+
+# Local reference trees and tool caches. These are not part of the eswm source
+# tree; keep them out of commits and out of `git status`.
+/HyDE/
+/Tsugumori/
+/analysis/
+/instantWM/
+/skills/
+/.blaze/

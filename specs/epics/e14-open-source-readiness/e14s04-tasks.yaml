@@ -1,0 +1,33 @@
+spec: specs/epics/e14-open-source-readiness/e14s04-readme-hygiene.md
+story_id: e14s04
+title: 'README refresh and repo hygiene'
+status: completed
+bcps: 2
+tasks:
+- id: e14s04t1
+  description: 'MODIFIED: replace stale README test counts, log paths and project status with current facts and contributor links'
+  verify: 'grep -q "366" README.md && ! grep -q "31/31" README.md && grep -q "CONTRIBUTING.md" README.md && grep -q "XDG_STATE_HOME" README.md'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, docs, readme]
+- id: e14s04t2
+  description: 'GREEN: add .gitignore entries for untracked local reference trees so git status stays clean of them'
+  verify: 'for d in HyDE Tsugumori analysis instantWM skills .blaze; do git check-ignore -q "$d/" || exit 1; done'
+  risk: P3
+  security: none
+  status: passing
+  allure:
+    severity: minor
+    categories: [e14-open-source-readiness, hygiene, gitignore]
+- id: e14s04t3
+  description: 'GREEN: confirm no tracked file was removed and preflight plus spec-lint stay green'
+  verify: 'test -z "$(git diff --diff-filter=D --name-only)" && cargo clippy --all-targets && cargo test && python3 scripts/spec-lint.py'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, hygiene, gates]

@@ -1,0 +1,64 @@
+story: e14
+epic: open-source-readiness
+date: "2026-11-29"
+verification: local-only
+ci_run: false
+ci_watch: false
+push: false
+summary: |
+  All 18 e14 tasks verified locally with their declared `verify:` commands.
+  Every command exited 0. Preflight and spec-lint stayed green. No CI was run
+  or watched, no push was made, and no tracked file was deleted.
+
+tasks:
+  - {id: e14s01t1, verify: PASS}
+  - {id: e14s01t2, verify: PASS}
+  - {id: e14s01t3, verify: PASS}
+  - {id: e14s01t4, verify: PASS}
+  - {id: e14s01t5, verify: PASS}
+  - {id: e14s01t6, verify: PASS}
+  - {id: e14s02t1, verify: PASS}
+  - {id: e14s02t2, verify: PASS}
+  - {id: e14s02t3, verify: PASS}
+  - {id: e14s02t4, verify: PASS}
+  - {id: e14s02t5, verify: PASS}
+  - {id: e14s02t6, verify: PASS}
+  - {id: e14s03t1, verify: PASS}
+  - {id: e14s03t2, verify: PASS}
+  - {id: e14s03t3, verify: PASS}
+  - {id: e14s04t1, verify: PASS}
+  - {id: e14s04t2, verify: PASS}
+  - {id: e14s04t3, verify: PASS}
+
+gates:
+  clippy_all_targets: PASS
+  cargo_test: "PASS - 366 passed, 0 failed"
+  cargo_build: PASS
+  spec_lint: "PASS - 39 task files, 13 epics"
+  yaml_parse: PASS
+  git_diff_check: PASS
+  tracked_deletions: none
+  ignored_reference_trees: [HyDE, Tsugumori, analysis, instantWM, skills, .blaze]
+
+created:
+  - CONTRIBUTING.md
+  - CODE_OF_CONDUCT.md
+  - SECURITY.md
+  - CHANGELOG.md
+  - .github/ISSUE_TEMPLATE/bug_report.yml
+  - .github/ISSUE_TEMPLATE/feature_request.yml
+  - .github/ISSUE_TEMPLATE/config.yml
+  - .github/PULL_REQUEST_TEMPLATE.md
+  - .github/CODEOWNERS
+  - docs/MAINTAINING.md
+  - specs/product/SCOPE-e13-2026-11-29.yaml
+  - specs/verifications/e14-verify.yaml
+
+modified:
+  - README.md
+  - .gitignore
+  - src/main.rs (five inline doc-content tests)
+  - specs/product/SCOPE_LATEST.yaml
+  - specs/release-plan.yaml
+  - specs/execution-status.yaml
+  - specs/state.yaml

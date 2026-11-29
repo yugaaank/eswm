@@ -118,3 +118,27 @@ epics:
       layout and build documentation. Foundation only: no new CI, no other
       distro templates, no proper-DE Phase 1-4 work, and no release artifacts.
       Deferred: Fedora/Debian/openSUSE/Nix, CI matrix, runtime adapters.
+  - id: e14
+    slug: open-source-readiness
+    title: "Open Source Contributions and Maintainers"
+    wsjf_rank: 12
+    status: completed
+    stories: []
+    description: |
+      Add the public-facing contributor and maintainer surface: CONTRIBUTING,
+      code of conduct, security policy, GitHub issue/PR templates, CODEOWNERS,
+      maintainer guide, changelog stub, README refresh and repo hygiene. No
+      compositor behavior, CI change or push in this scope. e13 proper-DE
+      Phase 1 follows this epic.
+  - id: e13
+    slug: proper-de-phase1
+    title: "Proper DE Parity — Phase 1 (Tacit Shell Blockers)"
+    wsjf_rank: 13
+    status: planned
+    stories: []
+    description: |
+      Add the compositor-side protocol and state surface Tacit's shell needs:
+      session lock, idle inhibit, foreign toplevel list, control/event parity
+      and keyboard-layout state events. Deferred: capture (Phase 2), protocol
+      completeness (Phase 3), visual polish (Phase 4), Tacit-side migration,
+      new CI and new Rust crates.

@@ -1,111 +1,126 @@
 core_value: |
-  e12 Foundation makes eswm installable as a real Wayland session on Arch, so
-  users and packagers stop relying on manual file copies and Tacit can boot
-  into eswm from a display manager.
+  e14 makes eswm safe and understandable to contribute to: a public-facing
+  contributor contract, vulnerability reporting path, review/ownership model
+  and accurate project documentation, so outside contributors can send useful
+  patches and maintainers can accept them consistently.
 
 summary: |
-  This scope covers the foundation of distro-agnostic packaging: one supported
-  Arch path, a display-manager session entry, and a documented install layout
-  for the binary, portal config, docs and license. It turns the manual steps
-  proven in e11 into repeatable packaging inputs without changing compositor
-  behavior or adding runtime integrations.
+  The repository already has GPL-3.0-only licensing with a NOTICE, a README,
+  BUILDING.md, an Arch CI workflow and agent conventions. It has no
+  CONTRIBUTING.md, code of conduct, security policy, GitHub issue/PR templates,
+  CODEOWNERS, maintainer guide or changelog. README still reports 31 tests and
+  /tmp log paths that no longer match the code. Several untracked reference
+  trees sit in the repository root and need to be ignored so clone hygiene is
+  predictable.
 
-  Arch is the only supported path in this scope because the existing CI
-  container and current development box already use it. No new CI jobs, distro
-  matrix, or packaging templates for other distributions are included. The
-  remaining tiers and templates in the distro plan stay deferred.
+  This scope covers those public-facing artifacts only. It does not change
+  compositor behavior, configuration, CI jobs, or the e13 proper-DE work. e13
+  stays planned and follows this epic; its scope is preserved at
+  specs/product/SCOPE-e13-2026-11-29.yaml.
 
-  Success means a packager can produce an install that exposes eswm in the
-  session picker and keeps the e11 portal identity behavior intact. Live
-  display-manager verification stays operator-only.
+  No external services are enabled by this scope: DCO enforcement, branch
+  protection and GitHub issue forms are documented and supplied as files, but
+  turning them on in the GitHub UI remains a maintainer action.
 
 in_scope:
   - >-
-    Display-manager session entry: eswm is discoverable and selectable as a
-    Wayland session after a packaged install. Maps to e12s01.
+    Contributor documentation: CONTRIBUTING.md with build/test/preflight steps,
+    Lua-only config rule, commit sign-off, PR flow and where to ask for help;
+    CODE_OF_CONDUCT.md and SECURITY.md with a private reporting path. Maps to e14s01.
   - >-
-    Canonical install layout and shipped assets: binary, portal config, docs
-    and license have one documented target layout that packagers can consume
-    without patching source. Maps to e12s02.
+    GitHub contribution surface: issue forms for bugs and feature requests,
+    a pull request template, issue-template config and CODEOWNERS. Maps to e14s02.
   - >-
-    Arch build and dependency documentation: one supported distro path with
-    canonical dependency names and a reproducible local build path. Maps to
-    e12s03.
+    Maintainer guidance and release record: docs/MAINTAINING.md with triage,
+    review, merge and versioning policy, plus a CHANGELOG.md stub. Maps to e14s03.
+  - >-
+    Public README refresh and repository hygiene: correct test counts, log paths,
+    project status and contributor links, plus .gitignore entries for untracked
+    local reference trees. Maps to e14s04.
 
 out_of_scope:
   - >-
-    Proper-DE Phase 1-4 parity work: deferred to e11 follow-ups; e11 stays
-    reserved for protocol and polish work.
+    Compositor behavior, Lua API changes and new Rust dependencies: deferred
+    because e14 is documentation and repository configuration only.
   - >-
-    New CI jobs, distro matrix changes, and CI watches: deferred because this
-    foundation uses the existing Arch CI as evidence and the operator has not
-    authorized new CI work. release.ci_verified stays false.
+    e13 proper-DE Phase 1 work: deferred until this setup lands; its scope is
+    snapshotted and the epic remains planned.
   - >-
-    Fedora, Debian/Ubuntu, openSUSE, Alpine/musl and Nix packaging templates:
-    deferred until the Arch path is proven.
+    Enabling GitHub features in the web UI (branch protection, DCO app, issue
+    forms as repository settings, labels): deferred because they are maintainer
+    actions outside the repository, not files that can be committed here.
   - >-
-    Runtime portability refactors such as new ESWM_NO_SYSTEMD or
-    ESWM_NO_DBUS_ENV switches and adapter modules: deferred because e11 already
-    degrades gracefully and this scope changes packaging only.
+    New CI jobs, CI watches and a CI claim: deferred because no CI authorization
+    was given and this scope changes no workflow.
   - >-
-    Versioned release tarballs, checksums and changelog automation: deferred
-    until a versioning and release policy is chosen.
+    Deleting or moving the untracked reference trees (HyDE, Tsugumori, analysis,
+    instantWM, skills): deferred because they may contain user work; the scope
+    only ignores them so they stay out of commits and clones.
   - >-
-    Manual live DRM/SDDM testing by an agent: excluded because display-manager
-    UAT is operator-only; the agent must not grab the VT or restart live
-    services.
+    Rewriting CONVENTIONS.md, ADRs or specs/ contracts: deferred because those
+    are internal agent/planning documents and are already accurate.
   - >-
-    Xwayland DISPLAY export and multi-compositor conflict arbitration: deferred
-    because Xwayland is absent and conflict arbitration needs a product
-    decision.
+    Releasing a version or publishing to crates.io: deferred until a versioning
+    policy is chosen and the operator authorizes a release.
 
 constraints:
   - >-
-    Arch is the only supported distro in this scope; other distros are named
-    only as deferrals.
+    GPL-3.0-only license and NOTICE stay unchanged; third-party attribution in
+    NOTICE must remain accurate.
   - >-
-    No new CI workflows, no CI watch, and release.ci_verified remains false
-    unless separately authorized.
+    No new Rust crate, no CI workflow change, no CI watch and no push are part
+    of this scope unless separately authorized.
   - >-
-    Rust 2024, smithay 0.7, wayland-server 0.31, mlua Lua 5.4 and DRM/libseat
-    only; no new Rust crate dependencies.
+    All planning stays in specs/; all public-facing docs go to the repository
+    root or .github/ and docs/ as appropriate.
   - >-
-    Lua-only configuration; no JSON config path.
+    Documentation must match current code: 366 unit tests, XDG state log paths,
+    Arch CI as the only supported build path, Lua-only configuration.
   - >-
-    Do not copy Pinnacle, Hyprland or cosmic-comp source, assets or distinctive
-    implementation; they are references only.
+    Do not copy GitHub templates or policy text verbatim from Pinnacle,
+    Hyprland or cosmic-comp; write original project-specific documents.
   - >-
-    Preflight (cargo clippy --all-targets && cargo test && cargo build) and
-    spec-lint must be green before any merge.
-  - >-
-    eswm easy brand: short, grep-unique names, no clever abbreviations.
+    Preflight and spec-lint stay green; every task has a runnable verify command.
 
 success_criteria:
   - >-
-    After a packaged Arch install, a display manager lists eswm as a Wayland
-    session and an operator can start it without manual file copies.
+    A new contributor can read CONTRIBUTING.md and submit a signed-off PR
+    without asking the maintainer for the build, test or commit conventions.
   - >-
-    The installed layout includes the binary, portal config, docs and license
-    at one documented set of destinations; a packager needs no source patch.
+    A security reporter has a private reporting path and knows what is in and
+    out of scope; CODE_OF_CONDUCT.md defines expected behavior and enforcement.
   - >-
-    The portal config shipped by packaging keeps default=gtk and does not claim
-    ScreenCast, preserving e11 behavior.
+    .github/ contains usable issue forms, a PR template and CODEOWNERS, and
+    maintainers have a written triage/review/merge/versioning policy.
   - >-
-    Arch dependency documentation matches a clean local build from the current
-    Arch CI package set.
+    README no longer claims stale test counts, log paths or project status,
+    and links to the new contributor and maintainer documents.
   - >-
-    All e12 Foundation stories are implemented with TDD tasks, spec-lint is
-    green, and preflight passes.
+    Untracked reference trees are ignored, `git status --short` shows no
+    unexpected untracked directories from those trees, and no tracked file is
+    deleted by this scope.
   - >-
-    No new CI configuration is added and no CI result is claimed in this scope.
+    All e14 tasks are implemented with runnable verifications; preflight and
+    spec-lint are green, with no CI run or push claimed.
 
 references:
-  - specs/tech-architecture/DISTRO-AGNOSTIC-PLAN_LATEST.md — source plan
-  - specs/release-plan.yaml — e12 to be added by plan-release
-  - specs/state.yaml — landing and handoff context
-  - specs/product/VISION_LATEST.yaml — north-star document
-  - docs/session.md — manual SDDM/TTY steps replaced by packaged assets
-  - resources/eswm-portals.conf — e11 portal config to ship
-  - .github/workflows/ci.yml — existing Arch evidence, not a new CI scope
-  - notes/roadmap.md — Phase 7 publishing goals
-  - specs/epics/archive/e11-proper-de/ — completed session identity work
+  - specs/product/SCOPE-e13-2026-11-29.yaml — previous scope, preserved
+  - specs/epics/e13-proper-de-phase1/ — planned next epic
+  - specs/release-plan.yaml — e14 to be added ahead of e13
+  - CONVENTIONS.md — internal rules that CONTRIBUTING.md summarizes for outsiders
+  - AGENTS.md — agent instructions, no-worktree rule
+  - LICENSE, NOTICE — license and third-party attribution
+  - README.md, BUILDING.md, docs/session.md — public docs to refresh or link
+  - .github/workflows/ci.yml — Arch CI as read-only evidence
+  - specs/state.yaml — planning and operator decisions
+
+prior_art: |
+  ## Prior Art
+
+  | Candidate | Source | Verdict | Notes |
+  |-----------|--------|---------|-------|
+  | Contributor Covenant | contributor-covenant.org | compose | Common code-of-conduct baseline; write project-specific enforcement contact instead of copying a full external policy tree. |
+  | GitHub issue forms | docs.github.com issue-form schema | adopt | YAML `form` files under `.github/ISSUE_TEMPLATE/`; config.yml controls contact links. |
+  | Conventional Commits | conventionalcommits.org | adopt | Already the project's commit-message convention in bigpowers skills; document it with `git commit -s` sign-off. |
+  | DCO | developercertificate.org | compose | Sign-off text is standard; enforcement is a maintainer-side GitHub app, not a repo file. |
+  | Keep a Changelog | keepachangelog.com | compose | Use an Unreleased section with Added/Changed/Fixed headings; no automation in this scope. |

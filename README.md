@@ -6,7 +6,7 @@ Requires a Rust toolchain.
 git clone https://github.com/yugaaank/eswm.git
 cd eswm
 cargo build
-cargo test        # 31/31 pass
+cargo test        # 366 tests pass
 ```
 
 ## Run locally
@@ -26,7 +26,7 @@ cargo test        # 31/31 pass
 
 eswm grabs the VT and takes over the display. Do not run it from a terminal inside an existing Wayland/X11 session.
 
-**Logs:** `/tmp/eswm.log` (info+), `/tmp/eswm-panic.log`, `/tmp/<name>-spawn.log` per spawned program.
+**Logs:** `$XDG_STATE_HOME/eswm/eswm.log` (info+, mode 0600), `eswm.log.old`, and `spawn.log` in the same directory. Override the base with `XDG_STATE_HOME`; the fallback is `~/.local/state`.
 Debug logging: `RUST_LOG=eswm=info ./target/debug/eswm`.
 
 **Config** (Lua-only, `~/.config/eswm/config.lua`):
@@ -51,7 +51,7 @@ No hardcoded keybinds; empty config = no keybinds. See `config.example.lua` for 
   ./target/debug/eswm
   ```
 - Socket: `$XDG_RUNTIME_DIR/eswm-<wayland-display>.sock` (default `eswm-test`).
-- Logs: `/tmp/eswm.log`, `/tmp/eswm-panic.log`.
+- Logs: `$XDG_STATE_HOME/eswm/eswm.log`, `spawn.log`.
 
 ## Configuration
 
@@ -153,21 +153,26 @@ Tiled windows are inset by `border_size` on all sides and by `titlebar_height` o
 
 ```
 cargo build
-cargo test        # 31/31 green (all unit tests)
+cargo clippy --all-targets
+cargo test          # 366 tests pass
+python3 scripts/spec-lint.py
 ```
+
+See [BUILDING.md](BUILDING.md) for the Arch dependency list and the read-only
+`scripts/check-build-deps.sh` probe.
 
 ## Testing
 
 ```
-cargo test          # 31/31 pass (all unit tests)
+cargo test          # 366 tests pass
 ```
 
-Unit tests live in `src/wm.rs` (tiler, floating, focus, fullscreen,
-workspace model) and `src/main.rs` (control-plane IPC commands). All tests
-run without a TTY or graphical session; no backend-dependent integration
-tests remain.
+Tests live inline in `src/*.rs` under `#[cfg(test)] mod tests`; `tests/` holds
+data fixtures only. All tests run without a TTY or graphical session. CI runs
+the same checks in an Arch container.
 
-Debug build output goes to `/tmp/eswm.log` (info+) and `/tmp/eswm-panic.log`.
+Logs go to `$XDG_STATE_HOME/eswm/eswm.log` (info+, mode 0600) with the previous
+run saved as `eswm.log.old`; spawned program output goes to `spawn.log` there.
 
 ## Development
 
@@ -224,11 +229,22 @@ Modifiers: `logo` (Super), `ctrl`, `alt`, `shift`. Keys: `return`, `q`, `f`,
 
 ## Status
 
-Phase 0: scope cleanup (drop Hyprland as a product requirement), native control
-socket, README + license. Then Phase 1: DRM reliability, core Wayland lifecycle,
-surface hit-test focus. See `notes/roadmap.md` and `notes/status.md`.
+eswm runs directly on DRM/libseat with tiling and floating windows, workspaces,
+Lua configuration, a native control socket and a native event stream. Session
+identity export and portal configuration keep GTK/Qt pickers in the eswm
+session. Arch packaging assets and build documentation are included. Current
+work is proper-DE protocol parity for Tacit. See `notes/roadmap.md` and
+`notes/status.md` for the longer plan.
 
-Open defect: none currently tracked.
+Known limitations: animations are not implemented, Xwayland is absent, and
+multi-monitor behavior is only exercised on hardware with more than one output.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build and PR steps,
+[SECURITY.md](SECURITY.md) for private vulnerability reporting,
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for participation rules, and
+[docs/MAINTAINING.md](docs/MAINTAINING.md) for maintainer policy.
 
 ## License
 

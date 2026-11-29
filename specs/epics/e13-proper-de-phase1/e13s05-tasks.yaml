@@ -1,0 +1,42 @@
+spec: specs/epics/e13-proper-de-phase1/e13s05-keyboard-layout-events.md
+story_id: e13s05
+title: 'Keyboard-layout state events'
+status: pending
+bcps: 3
+tasks:
+- id: e13s05t1
+  description: 'RED: add an inline test that a keyboard layout change queues one event with the active layout name'
+  verify: cargo test --bin eswm tests::event_keyboard_layout_changed
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e13-proper-de-phase1, ipc, events, keyboard, tdd-red]
+- id: e13s05t2
+  description: 'GREEN: add the layout event kind and emit it from the existing keymap change path'
+  verify: 'cargo test --bin eswm tests::event_keyboard_layout_changed && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e13-proper-de-phase1, ipc, events, keyboard, tdd-green]
+- id: e13s05t3
+  description: 'GREEN: update the flat-name roundtrip test for the new kind (17 to 18) and confirm the layout event survives config reload'
+  verify: 'cargo test --bin eswm tests::event_model_names_are_flat_and_roundtrip && cargo test --bin eswm tests::event_keyboard_layout_changed'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e13-proper-de-phase1, ipc, events, keyboard, tdd-green]
+- id: e13s05t4
+  description: 'OPERATOR UAT: switch layouts on the live DRM session and follow story section 18'
+  verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s05-keyboard-layout-events.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e13-proper-de-phase1, events, keyboard, operator-uat]

@@ -1,0 +1,60 @@
+spec: specs/epics/e14-open-source-readiness/e14s01-contributor-docs.md
+story_id: e14s01
+title: 'Contributor documentation'
+status: completed
+bcps: 3
+tasks:
+- id: e14s01t1
+  description: 'RED: add an inline test requiring CONTRIBUTING.md to name preflight, Lua-only config and git commit -s sign-off'
+  verify: cargo test --bin eswm tests::oss_contributing_doc_contains_contract
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, docs, contributors, tdd-red]
+- id: e14s01t2
+  description: 'GREEN: write CONTRIBUTING.md with build/test/preflight, Lua-only config, sign-off and PR flow'
+  verify: 'cargo test --bin eswm tests::oss_contributing_doc_contains_contract && test -f CONTRIBUTING.md'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, docs, contributors, tdd-green]
+- id: e14s01t3
+  description: 'RED: add an inline test requiring CODE_OF_CONDUCT.md to have scope, standards and enforcement contact'
+  verify: cargo test --bin eswm tests::oss_code_of_conduct_has_enforcement
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, docs, conduct, tdd-red]
+- id: e14s01t4
+  description: 'GREEN: write CODE_OF_CONDUCT.md with scope, standards, enforcement contact and attribution'
+  verify: 'cargo test --bin eswm tests::oss_code_of_conduct_has_enforcement && test -f CODE_OF_CONDUCT.md'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e14-open-source-readiness, docs, conduct, tdd-green]
+- id: e14s01t5
+  description: 'RED: add an inline test requiring SECURITY.md to offer a private report path and in/out scope'
+  verify: cargo test --bin eswm tests::oss_security_policy_has_private_path
+  risk: P1
+  security: low
+  status: passing
+  allure:
+    severity: high
+    categories: [e14-open-source-readiness, docs, security, tdd-red]
+- id: e14s01t6
+  description: 'GREEN: write SECURITY.md with GitHub Security Advisory reporting, supported versions and scope; no new security findings in affected paths'
+  verify: 'cargo test --bin eswm tests::oss_security_policy_has_private_path && test -f SECURITY.md'
+  risk: P1
+  security: low
+  status: passing
+  allure:
+    severity: high
+    categories: [e14-open-source-readiness, docs, security, tdd-green]
