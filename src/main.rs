@@ -1083,6 +1083,9 @@ impl SessionLockHandler for State {
         self.pending_lock = None;
         if let Some(lock) = self.active_lock.take() {
             lock.finished();
+            tracing::info!("session lock finished event sent");
+        } else {
+            tracing::warn!("session unlock without an active lock object");
         }
         self.redraw_needed = true;
     }
