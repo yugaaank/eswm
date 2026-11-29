@@ -5,20 +5,20 @@ status: pending
 bcps: 5
 tasks:
 - id: e13s01t1
-  description: 'RED: add an inline test requiring the ext_session_lock_v1 global to be registered on the Wayland display'
+  description: 'RED: add an inline test requiring the ext_session_lock_manager_v1 global to be registered on the Wayland display'
   verify: cargo test --bin eswm tests::session_lock_global_registered
   risk: P0
   security: medium
-  status: failing
+  status: passing
   allure:
     severity: critical
     categories: [e13-proper-de-phase1, wayland, session-lock, tdd-red]
 - id: e13s01t2
-  description: 'GREEN: add SessionLockManagerState to State, delegate SessionLockHandler and register the global; no lock bypass, no new security findings in affected paths'
+  description: 'GREEN: add SessionLockManagerState to State, delegate SessionLockHandler and register the ext_session_lock_manager_v1 global; no lock bypass, no new security findings in affected paths'
   verify: 'cargo test --bin eswm tests::session_lock_global_registered && cargo clippy --all-targets'
   risk: P0
   security: medium
-  status: failing
+  status: passing
   allure:
     severity: critical
     categories: [e13-proper-de-phase1, wayland, session-lock, tdd-green]

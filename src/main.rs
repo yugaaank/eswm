@@ -28,8 +28,9 @@ use serde_json::json;
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_compositor, delegate_data_device, delegate_ext_data_control, delegate_layer_shell,
-    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
-    delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_session_lock,
+    delegate_shm, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
+    delegate_xdg_shell,
     desktop::{layer_map_for_output, WindowSurfaceType},
     input::{Seat, SeatHandler, SeatState},
     output::{Mode, Output, PhysicalProperties, Subpixel},
@@ -60,6 +61,7 @@ use smithay::{
             PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
             XdgShellState, XdgToplevelSurfaceData,
         },
+        session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shm::{ShmHandler, ShmState},
         viewporter::ViewporterState,
         xdg_activation::{
@@ -1022,6 +1024,23 @@ impl XdgActivationHandler for State {
     }
 }
 
+impl SessionLockHandler for State {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.session_lock_state
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        // e13s01 only advertises the global. Dropping the confirmation tells
+        // the client the lock did not take effect; e13s01t5/t6 add the real
+        // cleared-frame confirmation path.
+        drop(confirmation);
+    }
+
+    fn unlock(&mut self) {}
+
+    fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {}
+}
+
 impl DataDeviceHandler for State {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device_state
@@ -1258,6 +1277,9 @@ pub(crate) struct State {
     // yelling "Unable to mint xdg activation token" into the void like a
     // vending machine that ate the coin and forgot to dispense the snack.
     activation_state: XdgActivationState,
+    // e13s01: owns the ext_session_lock_v1 global. Lock behavior is filled in
+    // by later tasks; this task only makes the global reachable by clients.
+    session_lock_state: SessionLockManagerState,
 
     seat: Seat<Self>,
     #[allow(dead_code)] // owns the wl_output global's backing data
@@ -1420,6 +1442,7 @@ fn new_state(
     // Advertises xdg_activation_v1; without it launchers log "Unable to mint
     // xdg activation token" for every app they start.
     let activation_state = XdgActivationState::new::<State>(dh);
+    let session_lock_state = SessionLockManagerState::new::<State, _>(dh, |_| true);
 
     // Tests fabricate one 1280x800 virtual output. The DRM backend attaches real
     // outputs per connector instead (and does not call this with true).
@@ -1475,6 +1498,7 @@ fn new_state(
         primary_selection_state,
         data_control_state,
         activation_state,
+        session_lock_state,
         seat,
         output,
         wm,
@@ -1919,6 +1943,9 @@ impl ClientData for ClientState {
 // Macros used to delegate protocol handling to types in the app state.
 delegate_xdg_shell!(State);
 delegate_xdg_activation!(State);
+// The protocol is ext_session_lock_v1 but the global answers to
+// ext_session_lock_manager_v1 — names are like cats that way.
+delegate_session_lock!(State);
 delegate_xdg_decoration!(State);
 delegate_layer_shell!(State);
 delegate_output!(State);
@@ -2306,8 +2333,11 @@ mod tests {
         let mut probe = RegistryProbe::default();
         let _ = queue.dispatch_pending(&mut probe);
         assert!(
-            probe.interfaces.iter().any(|name| name == "ext_session_lock_v1"),
-            "client must see ext_session_lock_v1 (saw {:?})",
+            probe
+                .interfaces
+                .iter()
+                .any(|name| name == "ext_session_lock_manager_v1"),
+            "client must see ext_session_lock_manager_v1 (saw {:?})",
             probe.interfaces
         );
     }
