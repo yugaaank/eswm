@@ -578,7 +578,7 @@ impl State {
     /// Called once a frame with no normal client content has been queued for an
     /// output. Only after all outputs report clear may the lock be confirmed.
     pub(crate) fn mark_session_output_cleared(&mut self, output_name: &str) {
-        if !self.session_locked {
+        if !self.session_locked || self.pending_lock.is_none() {
             return;
         }
         let Some(id) = self.wm.output_id_by_name(output_name) else {

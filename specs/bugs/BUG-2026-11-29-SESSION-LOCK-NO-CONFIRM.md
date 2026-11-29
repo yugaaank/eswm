@@ -63,5 +63,16 @@ A protocol-only probe at `/tmp/opencode/lockprobe/target/debug/lockprobe` sends
 `unlock_and_destroy` so it cannot leave the session locked. Running it against
 eswm will decide whether the compositor side works.
 
-Status: three client-side blockers identified; compositor-side verdict pending
-the probe run.
+The probe run confirmed the compositor side: `COMPOSITOR CONFIRMED LOCK`,
+`PASS: session lock accepted by compositor`. It then exited immediately after
+`sent unlock_and_destroy`, before eswm dispatched that request, so the session
+stayed locked and normal windows were hidden while dock entries remained —
+exactly the reported symptom. ext-session-lock intentionally keeps the session
+locked when the lock client dies, so this is not an eswm defect.
+
+Two fixes: `mark_session_output_cleared` now returns early once no confirmation
+is pending, stopping 500+ repeated log lines per session; the probe now waits
+up to three seconds for the compositor's `finished` event before exiting.
+
+Status: root causes confirmed; eswm lock path verified by protocol probe.
+hyprlock itself remains unusable (segfault).
