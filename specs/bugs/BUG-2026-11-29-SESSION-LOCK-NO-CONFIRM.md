@@ -32,7 +32,17 @@ confirmation logs. Decision points are `SessionLockHandler::lock`,
 
 ## 4. Verify
 
-Instrument the three decision points, rebuild, and rerun UAT. Record which
-log lines appear and close this section with the single confirmed cause.
+Instrumented binary was installed and the log was fresh, but no session-lock
+lines appeared. Hypothesis 1 confirmed: the client never sent a request.
 
-Status: pending operator run with instrumented binary.
+Running the configured command directly showed:
+`hyprlock --immediate --verbose` → `Failed parsing argument --immediate,
+value --verbose is not an int`. `--immediate` is deprecated and consumes the
+next token as an integer, so hyprlock exited before connecting. Correct form
+is `hyprlock --grace 0 --verbose`, which connects normally.
+
+Fix applied to `~/.config/eswm/config.lua` on the operator's machine; no eswm
+source change is needed for this cause. The UAT must be rerun to see whether a
+second cause appears behind it.
+
+Status: root cause 1 confirmed and fixed; UAT rerun pending.

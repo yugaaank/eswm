@@ -9,8 +9,10 @@ Never mark a row PASS without observing it.
 
 1. Build and install the branch binary: `cargo build --release`.
 2. Start eswm on a spare VT: `Ctrl+Alt+F3`, log in, run `./target/release/eswm`.
-3. Have a session-lock client ready (for example a minimal `ext_session_lock_v1`
-   client, or the lock UI of a shell that speaks the protocol).
+3. Have a session-lock client ready. With hyprlock, the correct command is
+   `hyprlock --grace 0 --verbose`. Do **not** use `--immediate --verbose`:
+   deprecated `--immediate` consumes `--verbose` as an integer and hyprlock
+   exits before connecting.
 
 ## Rows
 
