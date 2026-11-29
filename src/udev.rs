@@ -1649,6 +1649,10 @@ fn layer_root_for_surface(
 fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surface::WlSurface, Point<f64, Logical>)> {
     use smithay::wayland::selection::primary_selection::set_primary_focus;
 
+    if crate::session_lock_blocks_input(state.session_locked, false) {
+        return None;
+    }
+
     let focus = (|| {
         // Popup grab takes priority: route pointer input to the grabbed popup only
         // while the pointer is over it. Outside the popup we return None so the
@@ -1818,6 +1822,14 @@ pub fn apply_titlebar_action(state: &mut State, id: wm::WindowId, button: wm::Ti
 
 /// Send wl_keyboard leave/enter for `id`; None => just leave.
 pub fn keyboard_focus_set(state: &mut State, id: Option<wm::WindowId>) {
+    if crate::session_lock_blocks_input(state.session_locked, false) {
+        let keyboard = state.seat.get_keyboard().unwrap();
+        keyboard.set_focus(state, None, SCOUNTER.next_serial());
+        if let Some(udev) = state.udev.as_mut() {
+            udev.keyboard_focus = None;
+        }
+        return;
+    }
     let changed = state
         .udev
         .as_ref()

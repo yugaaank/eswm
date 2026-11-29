@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm tests::session_lock_blocks_input
   risk: P0
   security: medium
-  status: failing
+  status: passing
   allure:
     severity: critical
     categories: [e13-proper-de-phase1, input, session-lock, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::session_lock_blocks_input && cargo clippy --all-targets'
   risk: P0
   security: medium
-  status: failing
+  status: passing
   allure:
     severity: critical
     categories: [e13-proper-de-phase1, input, session-lock, tdd-green]

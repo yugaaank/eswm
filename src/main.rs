@@ -995,6 +995,14 @@ fn activation_token_is_fresh(age: Duration) -> bool {
     age <= Duration::from_secs(10)
 }
 
+/// e13s01: while locked, only lock surfaces may receive input. Keeping this a
+/// pure predicate lets both the pointer and keyboard paths agree on one rule.
+/// The test shares this name, so it calls home via `crate::` — even Rust
+/// functions need a surname when their namesake is in the same room.
+fn session_lock_blocks_input(locked: bool, is_lock_surface: bool) -> bool {
+    locked && !is_lock_surface
+}
+
 impl XdgActivationHandler for State {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.activation_state
@@ -1030,13 +1038,15 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        // e13s01 only advertises the global. Dropping the confirmation tells
-        // the client the lock did not take effect; e13s01t5/t6 add the real
-        // cleared-frame confirmation path.
-        drop(confirmation);
+        // e13s01t5/t6 move this confirmation behind a cleared frame. For now
+        // the session locks immediately and normal input stops at once.
+        self.session_locked = true;
+        confirmation.lock();
     }
 
-    fn unlock(&mut self) {}
+    fn unlock(&mut self) {
+        self.session_locked = false;
+    }
 
     fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {}
 }
@@ -1277,9 +1287,9 @@ pub(crate) struct State {
     // yelling "Unable to mint xdg activation token" into the void like a
     // vending machine that ate the coin and forgot to dispense the snack.
     activation_state: XdgActivationState,
-    // e13s01: owns the ext_session_lock_v1 global. Lock behavior is filled in
-    // by later tasks; this task only makes the global reachable by clients.
+    // e13s01: owns the ext_session_lock_v1 global and the current lock state.
     session_lock_state: SessionLockManagerState,
+    session_locked: bool,
 
     seat: Seat<Self>,
     #[allow(dead_code)] // owns the wl_output global's backing data
@@ -1499,6 +1509,7 @@ fn new_state(
         data_control_state,
         activation_state,
         session_lock_state,
+        session_locked: false,
         seat,
         output,
         wm,
@@ -2306,15 +2317,15 @@ mod tests {
     #[test]
     fn session_lock_blocks_input() {
         assert!(
-            session_lock_blocks_input(true, false),
+            crate::session_lock_blocks_input(true, false),
             "normal windows must not receive input while locked"
         );
         assert!(
-            !session_lock_blocks_input(true, true),
+            !crate::session_lock_blocks_input(true, true),
             "lock surfaces must still receive input while locked"
         );
         assert!(
-            !session_lock_blocks_input(false, false),
+            !crate::session_lock_blocks_input(false, false),
             "unlocked sessions must keep normal input"
         );
     }
