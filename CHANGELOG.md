@@ -13,7 +13,9 @@ Keep a Changelog, and this project is pre-1.0.
 
 ### Changed
 
-- README now reports current test counts, log paths and project status.
+- README now has a project heading, requirements section, current test counts,
+  log paths and project status.
+- Public description now names Arch Linux instead of Tacit.
 
 ### Fixed
 

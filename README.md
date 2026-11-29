@@ -1,3 +1,18 @@
+# eswm
+
+A standalone Wayland compositor and window manager for Arch Linux. It runs on
+DRM/libseat, uses Lua configuration, and provides tiling and floating windows.
+
+## Requirements
+
+- Arch Linux with a working DRM/libseat session (logind or seatd).
+- A Rust toolchain (2024 edition) and the system packages listed in
+  [BUILDING.md](BUILDING.md).
+- A DRM-capable GPU and a TTY you can switch to. Running under an existing
+  Wayland or X11 session is not supported.
+- Lua 5.4 for the config file at `~/.config/eswm/config.lua`.
+- Optional: SDDM or another display manager for the session entry.
+
 ## Setup
 
 Requires a Rust toolchain.
@@ -233,7 +248,7 @@ eswm runs directly on DRM/libseat with tiling and floating windows, workspaces,
 Lua configuration, a native control socket and a native event stream. Session
 identity export and portal configuration keep GTK/Qt pickers in the eswm
 session. Arch packaging assets and build documentation are included. Current
-work is proper-DE protocol parity for Tacit. See `notes/roadmap.md` and
+work is proper-DE protocol parity. See `notes/roadmap.md` and
 `notes/status.md` for the longer plan.
 
 Known limitations: animations are not implemented, Xwayland is absent, and

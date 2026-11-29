@@ -1,6 +1,6 @@
 # Contributing to eswm
 
-Thanks for helping. eswm is a standalone Wayland compositor built to run Tacit;
+Thanks for helping. eswm is a standalone Wayland compositor for Arch Linux;
 it is not a Hyprland compatibility layer. Patches should serve that goal.
 
 ## Before you start
