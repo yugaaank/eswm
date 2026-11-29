@@ -42,7 +42,18 @@ next token as an integer, so hyprlock exited before connecting. Correct form
 is `hyprlock --grace 0 --verbose`, which connects normally.
 
 Fix applied to `~/.config/eswm/config.lua` on the operator's machine; no eswm
-source change is needed for this cause. The UAT must be rerun to see whether a
-second cause appears behind it.
+source change is needed for this cause.
 
-Status: root cause 1 confirmed and fixed; UAT rerun pending.
+A second run with the corrected keybind still produced no lock lines.
+`~/.local/state/eswm/spawn.log` showed repeated
+`Config path error: Could not find config` from hyprlock, so it exited before
+connecting. A minimal `~/.config/hypr/hyprlock.conf` was added with a plain
+black background and an input field, avoiding screenshot/screencopy features
+eswm does not provide. Parsing was verified with a deliberately absent
+Wayland display: hyprlock now reaches the connection step and reports only
+"Couldn't connect to a wayland compositor".
+
+Root cause 1 and 2 are confirmed client-side blockers; neither required an
+eswm source change. The UAT must be rerun to see whether a third cause appears.
+
+Status: client blockers fixed; UAT rerun pending.

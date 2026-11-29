@@ -12,7 +12,9 @@ Never mark a row PASS without observing it.
 3. Have a session-lock client ready. With hyprlock, the correct command is
    `hyprlock --grace 0 --verbose`. Do **not** use `--immediate --verbose`:
    deprecated `--immediate` consumes `--verbose` as an integer and hyprlock
-   exits before connecting.
+   exits before connecting. hyprlock also needs a `hyprlock.conf`; a minimal
+   one is at `~/.config/hypr/hyprlock.conf` with a plain colour background so
+   it does not ask eswm for screencopy.
 
 ## Rows
 
