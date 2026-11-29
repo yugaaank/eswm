@@ -1,7 +1,7 @@
 id: e13
 slug: proper-de-phase1
 title: "Proper DE Parity — Phase 1 (Tacit Shell Blockers)"
-status: planned
+status: in_progress
 wsjf_rank: 12
 bcps_total: 20
 core_value: |
@@ -14,7 +14,7 @@ stories:
     title: "Session lock (ext_session_lock_v1)"
     bcps: 5
     delta: ADDED
-    status: pending
+    status: in_progress
     spec: e13s01-session-lock.md
     tasks: e13s01-tasks.yaml
   - id: e13s02

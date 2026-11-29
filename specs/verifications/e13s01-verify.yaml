@@ -1,0 +1,42 @@
+story: e13s01
+epic: e13-proper-de-phase1
+date: "2026-11-29"
+agent_verification: local-only
+operator_uat: pending
+ci_run: false
+ci_watch: false
+push: false
+summary: |
+  Six of seven e13s01 tasks are verified locally: all six verify commands exit
+  0. The seventh task is operator-only live DRM UAT and is not claimed by the
+  agent. Checklist: specs/verifications/uat-2026-11-29-e13s01-session-lock.md.
+
+tasks:
+  - {id: e13s01t1, verify: PASS}
+  - {id: e13s01t2, verify: PASS}
+  - {id: e13s01t3, verify: PASS}
+  - {id: e13s01t4, verify: PASS}
+  - {id: e13s01t5, verify: PASS}
+  - {id: e13s01t6, verify: PASS}
+  - {id: e13s01t7, verify: PENDING_OPERATOR}
+
+gates:
+  clippy_all_targets: PASS
+  cargo_test: "PASS - 369 passed, 0 failed"
+  cargo_build: PASS
+  spec_lint: "PASS - 39 task files, 13 epics"
+  git_diff_check: PASS
+
+uat_rows:
+  - {id: 1, check: "lock client binds ext_session_lock_manager_v1", status: pending_operator}
+  - {id: 2, check: "client pixels hidden after lock", status: pending_operator}
+  - {id: 3, check: "confirmation only after all outputs cleared", status: pending_operator}
+  - {id: 4, check: "pointer blocked while locked", status: pending_operator}
+  - {id: 5, check: "keyboard blocked while locked", status: pending_operator}
+  - {id: 6, check: "unlock restores windows and focus", status: pending_operator}
+  - {id: 7, check: "clean shutdown log", status: pending_operator}
+
+notes:
+  - "Lock surfaces are not rendered yet; a blank screen while locked is the expected safe interim state."
+  - "Multi-output confirmation needs hardware with more than one output; otherwise record the extra-output part as explicit N/A."
+  - "No CI run, no CI watch and no push were made for this story."

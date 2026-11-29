@@ -102,6 +102,10 @@ handoff:
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
   - story: e13s01
+    note: "E13S01 CODE COMPLETE 2026-11-29: all six local tasks pass (global registration, input gating, cleared-frame confirmation). RED/GREEN pairs: 1f4f9ea/95d2356, 10ebbf3/3c5d370, acf41d9/62fefc5. Lock surfaces are intentionally not rendered yet; a locked session shows a blank screen and blocks pointer/keyboard input until later proper-DE work. 369 tests + clippy --all-targets + build + spec-lint green. Task e13s01t7 is operator-only live DRM UAT and stays PENDING_OPERATOR with a checklist at specs/verifications/uat-2026-11-29-e13s01-session-lock.md and evidence at specs/verifications/e13s01-verify.yaml; no PASS claimed by the agent. Story and epic marked in_progress. Branch e13-proper-de-phase1 is local-only; nothing pushed."
+    verified_by: agent
+    added: "specs/verifications/uat-2026-11-29-e13s01-session-lock.md, specs/verifications/e13s01-verify.yaml"
+  - story: e13s01
     note: "E13 KICKOFF 2026-11-29: created plain local branch e13-proper-de-phase1 from main e18ea89 with `git switch -c` (no worktree, per operator rule), acquired the e13s01 lock in specs/agent-locks.yaml, and set active_story_id to e13s01. Preflight green on main before branching: clippy --all-targets, 366 tests, build, spec-lint (39 task files, 13 epics), git diff --check. The earlier docs commit and GitHub description change are pushed; origin/main matches main. Next: develop-tdd from e13s01t1 (RED: session_lock_global_registered)."
     verified_by: operator_decision
     added: "branch e13-proper-de-phase1, specs/agent-locks.yaml"
