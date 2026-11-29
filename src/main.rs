@@ -586,6 +586,10 @@ impl State {
         };
         self.cleared_outputs.insert(id);
         let expected = self.wm.outputs().count();
+        tracing::info!(
+            "session output {output_name} cleared ({}/{expected})",
+            self.cleared_outputs.len()
+        );
         if session_lock_clear_complete(self.cleared_outputs.len(), expected)
             && let Some(confirmation) = self.pending_lock.take()
         {
@@ -1067,9 +1071,11 @@ impl SessionLockHandler for State {
         self.cleared_outputs.clear();
         self.pending_lock = Some(confirmation);
         self.redraw_needed = true;
+        tracing::info!("session lock requested; holding confirmation until outputs clear");
     }
 
     fn unlock(&mut self) {
+        tracing::info!("session unlock requested");
         self.session_locked = false;
         self.cleared_outputs.clear();
         self.pending_lock = None;
