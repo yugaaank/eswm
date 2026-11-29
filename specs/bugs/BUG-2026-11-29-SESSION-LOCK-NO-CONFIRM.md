@@ -53,7 +53,15 @@ eswm does not provide. Parsing was verified with a deliberately absent
 Wayland display: hyprlock now reaches the connection step and reports only
 "Couldn't connect to a wayland compositor".
 
-Root cause 1 and 2 are confirmed client-side blockers; neither required an
-eswm source change. The UAT must be rerun to see whether a third cause appears.
+A third run bound `ext_session_lock_manager_v1`, logged "Running on eswm",
+then crashed inside hyprlock with SIGSEGV. coredumpctl backtrace has no
+symbols; addr2line resolves only a C++ `std::any` template, so the crash is in
+the client, not a Wayland protocol error from eswm.
 
-Status: client blockers fixed; UAT rerun pending.
+A protocol-only probe at `/tmp/opencode/lockprobe/target/debug/lockprobe` sends
+`ext_session_lock_manager_v1.lock`, waits for `locked`, then immediately sends
+`unlock_and_destroy` so it cannot leave the session locked. Running it against
+eswm will decide whether the compositor side works.
+
+Status: three client-side blockers identified; compositor-side verdict pending
+the probe run.
