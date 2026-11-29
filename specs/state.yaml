@@ -1,6 +1,6 @@
 active_flow: release
 active_epic_id: e13
-active_story_id: null
+active_story_id: e13s01
 active_bug_id: null
 release:
   target_version: null
@@ -98,9 +98,13 @@ handoff:
     - specs/epics/e09-design-decisions/e09s03-ipc-protocol.md
     - specs/epics/e09-design-decisions/e09s03-tasks.yaml
     - specs/IMPACT_LATEST.md
-  next_skill: kickoff-branch (plain branch only, no worktree)
+  next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e13s01
+    note: "E13 KICKOFF 2026-11-29: created plain local branch e13-proper-de-phase1 from main e18ea89 with `git switch -c` (no worktree, per operator rule), acquired the e13s01 lock in specs/agent-locks.yaml, and set active_story_id to e13s01. Preflight green on main before branching: clippy --all-targets, 366 tests, build, spec-lint (39 task files, 13 epics), git diff --check. The earlier docs commit and GitHub description change are pushed; origin/main matches main. Next: develop-tdd from e13s01t1 (RED: session_lock_global_registered)."
+    verified_by: operator_decision
+    added: "branch e13-proper-de-phase1, specs/agent-locks.yaml"
   - story: push
     note: "PUSH COMPLETE 2026-11-29: operator authorised commit and push. Local main moved 1c5db91..5f44dfd (20 commits, including the portal-broker fix, e12 Foundation, e14 open-source setup and e13 planning) and origin/main now matches. CI was intentionally not polled; release.ci_verified stays false. Working tree clean. No worktree or extra branch was created."
     verified_by: operator_decision
