@@ -575,6 +575,25 @@ pub(crate) fn queue_ready(state: &mut State) {
 }
 
 impl State {
+    /// Called once a frame with no normal client content has been queued for an
+    /// output. Only after all outputs report clear may the lock be confirmed.
+    pub(crate) fn mark_session_output_cleared(&mut self, output_name: &str) {
+        if !self.session_locked {
+            return;
+        }
+        let Some(id) = self.wm.output_id_by_name(output_name) else {
+            return;
+        };
+        self.cleared_outputs.insert(id);
+        let expected = self.wm.outputs().count();
+        if session_lock_clear_complete(self.cleared_outputs.len(), expected)
+            && let Some(confirmation) = self.pending_lock.take()
+        {
+            confirmation.lock();
+            tracing::info!("session lock confirmed after all outputs cleared");
+        }
+    }
+
     /// Both `es.config.reload()` and the compat socket reload land here. A
     /// failed Lua file restores binds, hooks, rules and config values before
     /// the caller emits the legacy reload signal.
@@ -1003,6 +1022,12 @@ fn session_lock_blocks_input(locked: bool, is_lock_surface: bool) -> bool {
     locked && !is_lock_surface
 }
 
+/// e13s01t5: the lock client is told the session is locked only once every
+/// output has drawn a frame with normal client content hidden.
+fn session_lock_clear_complete(cleared: usize, expected: usize) -> bool {
+    expected > 0 && cleared >= expected
+}
+
 impl XdgActivationHandler for State {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.activation_state
@@ -1038,14 +1063,17 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        // e13s01t5/t6 move this confirmation behind a cleared frame. For now
-        // the session locks immediately and normal input stops at once.
         self.session_locked = true;
-        confirmation.lock();
+        self.cleared_outputs.clear();
+        self.pending_lock = Some(confirmation);
+        self.redraw_needed = true;
     }
 
     fn unlock(&mut self) {
         self.session_locked = false;
+        self.cleared_outputs.clear();
+        self.pending_lock = None;
+        self.redraw_needed = true;
     }
 
     fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {}
@@ -1290,6 +1318,8 @@ pub(crate) struct State {
     // e13s01: owns the ext_session_lock_v1 global and the current lock state.
     session_lock_state: SessionLockManagerState,
     session_locked: bool,
+    pending_lock: Option<SessionLocker>,
+    cleared_outputs: std::collections::BTreeSet<wm::OutputId>,
 
     seat: Seat<Self>,
     #[allow(dead_code)] // owns the wl_output global's backing data
@@ -1510,6 +1540,8 @@ fn new_state(
         activation_state,
         session_lock_state,
         session_locked: false,
+        pending_lock: None,
+        cleared_outputs: std::collections::BTreeSet::new(),
         seat,
         output,
         wm,

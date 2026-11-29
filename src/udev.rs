@@ -3183,7 +3183,13 @@ impl State {
         let render_started = Instant::now();
         // Real tiling (M5): placement logic lives in placed_windows, shared with the
         // test fixtures. (The winit loop it once shared with has sailed away.)
-        let placed = crate::placed_windows(self);
+        let mut placed = crate::placed_windows(self);
+        if self.session_locked {
+            // A lock must never leave a client's last frame on screen. Lock
+            // surfaces are drawn by a later story; until then the frame is
+            // intentionally blank underneath the lock.
+            placed.clear();
+        }
         // e05s04t3: collect surfaces that will be drawn this frame, so frame
         // callbacks go only to drawn surfaces (not hidden workspaces).
         let drawn_surfaces: Vec<&WlSurface> = placed.iter().map(|(s, _, _, _, _, _, _)| s).collect();
@@ -4166,6 +4172,10 @@ impl State {
                 u.stats.queue_err += 1;
             }
             render_stats_tick(u);
+        }
+        // An accepted empty frame is clear too: no client pixels were painted.
+        if queued_ok {
+            self.mark_session_output_cleared(&output.name());
         }
 
         queued_ok
