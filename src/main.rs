@@ -2304,6 +2304,22 @@ mod tests {
     }
 
     #[test]
+    fn session_lock_blocks_input() {
+        assert!(
+            session_lock_blocks_input(true, false),
+            "normal windows must not receive input while locked"
+        );
+        assert!(
+            !session_lock_blocks_input(true, true),
+            "lock surfaces must still receive input while locked"
+        );
+        assert!(
+            !session_lock_blocks_input(false, false),
+            "unlocked sessions must keep normal input"
+        );
+    }
+
+    #[test]
     fn session_lock_global_registered() {
         use std::os::unix::net::UnixStream;
         let mut display: Display<State> = Display::new().expect("create test display");
