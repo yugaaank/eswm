@@ -2276,6 +2276,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn session_lock_global_registered() {
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let dispatched = display.dispatch_clients(&mut state).unwrap_or(0);
+            let _ = display.flush_clients();
+            if dispatched == 0 {
+                break;
+            }
+        }
+        if let Some(guard) = conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let mut probe = RegistryProbe::default();
+        let _ = queue.dispatch_pending(&mut probe);
+        assert!(
+            probe.interfaces.iter().any(|name| name == "ext_session_lock_v1"),
+            "client must see ext_session_lock_v1 (saw {:?})",
+            probe.interfaces
+        );
+    }
+
     // The launcher warning is about minting, so prove a real client gets
     // token.done from the global — not just that the interface is listed.
     #[test]
