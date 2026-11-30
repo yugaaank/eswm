@@ -617,35 +617,95 @@ pub enum TitlebarButton {
     Minimize,
 }
 
-/// Resolve which titlebar button (if any) sits at screen-x `x`.
+/// Padding (logical px) between a titlebar button and the strip edges. Icons
+/// used to sit 1px from the top/bottom and 4px from the right, which read as
+/// "clipped" rather than "placed".
+pub const TITLEBAR_BUTTON_PADDING: u32 = 2;
+
+/// Gap (logical px) between adjacent titlebar buttons.
+pub const TITLEBAR_BUTTON_GAP: u32 = 3;
+
+/// Button rects for one titlebar, in logical pixels.
 ///
-/// Returns `None` when `x` is outside the titlebar strip or in the free
-/// titlebar area left of the buttons (used for drag-to-move on floating
-/// windows). Button layout mirrors the renderer: right-aligned at
-/// `rect.x + rect.width`, each button `titlebar_height - 2` wide with a 4px gap.
-pub fn titlebar_button_at(rect: Rect, titlebar_height: u32, x: f64) -> Option<TitlebarButton> {
-    let right = rect.x as f64 + rect.width as f64;
-    if x < rect.x as f64 || x >= right {
-        return None;
+/// Rendering, hover and hit testing all read this one derivation, so the
+/// highlight a user sees is exactly the target their click lands on. Before
+/// this, the renderer and the hit test each did their own arithmetic and the
+/// only thing keeping them honest was a comment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TitlebarButtons {
+    pub minimize: Rect,
+    pub maximize: Rect,
+    pub close: Rect,
+}
+
+impl TitlebarButtons {
+    /// `(button, rect)` in draw order: close (rightmost) first.
+    pub fn iter(&self) -> [(TitlebarButton, Rect); 3] {
+        [
+            (TitlebarButton::Close, self.close),
+            (TitlebarButton::Maximize, self.maximize),
+            (TitlebarButton::Minimize, self.minimize),
+        ]
     }
-    let tb = titlebar_height as f64;
-    let btn_size = (tb - 2.0).max(0.0);
-    if btn_size <= 0.0 {
-        return None;
+
+    pub fn rect(&self, button: TitlebarButton) -> Rect {
+        match button {
+            TitlebarButton::Close => self.close,
+            TitlebarButton::Maximize => self.maximize,
+            TitlebarButton::Minimize => self.minimize,
+        }
     }
-    let btn_gap = 4.0;
-    let offset_from_right = right - x;
-    let slot = btn_size + btn_gap;
-    if offset_from_right < slot {
-        Some(TitlebarButton::Close)
-    } else if offset_from_right < 2.0 * slot {
-        Some(TitlebarButton::Maximize)
-    } else if offset_from_right < 3.0 * slot {
-        Some(TitlebarButton::Minimize)
-    } else {
-        None
+
+    /// The button containing `point`, if any. Gaps and padding are dead space,
+    /// which is the point: hover and click agree, and neither fires on the
+    /// breathing room around an icon.
+    pub fn at(&self, point: (f64, f64)) -> Option<TitlebarButton> {
+        self.iter()
+            .into_iter()
+            .find(|(_, rect)| crate::rect_contains(*rect, point.0, point.1))
+            .map(|(button, _)| button)
     }
 }
+
+/// Resolve the button geometry for a titlebar, or `None` when the strip is too
+/// short to hold a padded button.
+pub fn titlebar_buttons(rect: Rect, titlebar_height: u32) -> Option<TitlebarButtons> {
+    let pad = TITLEBAR_BUTTON_PADDING;
+    let size = titlebar_height.checked_sub(2 * pad)?;
+    if size == 0 {
+        return None;
+    }
+    let gap = TITLEBAR_BUTTON_GAP;
+    let y = rect.y - titlebar_height as i32 + pad as i32;
+    let right = rect.x + rect.width as i32;
+    let close_x = right - pad as i32 - size as i32;
+    let maximize_x = close_x - gap as i32 - size as i32;
+    let minimize_x = maximize_x - gap as i32 - size as i32;
+    let button = |x: i32| Rect {
+        x,
+        y,
+        width: size,
+        height: size,
+    };
+    Some(TitlebarButtons {
+        minimize: button(minimize_x),
+        maximize: button(maximize_x),
+        close: button(close_x),
+    })
+}
+
+/// Resolve which titlebar button (if any) sits under `point` (logical px).
+///
+/// Returns `None` outside the buttons: the free titlebar area is the
+/// drag-to-move zone for floating windows.
+pub fn titlebar_button_at_point(
+    rect: Rect,
+    titlebar_height: u32,
+    point: (f64, f64),
+) -> Option<TitlebarButton> {
+    titlebar_buttons(rect, titlebar_height)?.at(point)
+}
+
 
 /// Which frame edge a resize drag grabbed (e10s01). One enum drives hit
 /// testing, rect math, cursor choice and their tests, so none can drift.
@@ -2726,7 +2786,7 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at};
+    use super::{Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at};
     use crate::control::EventKind;
     use serde_json::{json, Value};
     use std::time::Duration;
@@ -3605,29 +3665,76 @@ mod tests {
 
     #[test]
     fn titlebar_button_at_maps_close_maximize_minimize() {
-        // 100px-wide window at x=50, 30px titlebar -> btn_size 28, gap 4, slot 32.
+        // 100px-wide window at x=50, 30px titlebar, 2px padding and 3px gap:
+        // button size 26. Close [122, 148), maximize [93, 119), minimize [64, 90).
         let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
         let right = 150.0;
-        // Close occupies [118, 150), maximize [86, 118), minimize [54, 86).
+        let mid = |x: f64| (x, 85.0);
         assert_eq!(
-            titlebar_button_at(rect, 30, right - 1.0),
+            titlebar_button_at_point(rect, 30, mid(right - 4.0)),
             Some(TitlebarButton::Close)
         );
         assert_eq!(
-            titlebar_button_at(rect, 30, right - 33.0),
+            titlebar_button_at_point(rect, 30, mid(right - 33.0)),
             Some(TitlebarButton::Maximize)
         );
         assert_eq!(
-            titlebar_button_at(rect, 30, right - 65.0),
+            titlebar_button_at_point(rect, 30, mid(right - 65.0)),
             Some(TitlebarButton::Minimize)
         );
+        // Padding is dead space: 2px from the right edge is no longer Close.
+        assert_eq!(titlebar_button_at_point(rect, 30, mid(right - 2.0)), None);
         // Left of the buttons: free titlebar area (drag zone), not a button.
-        assert_eq!(titlebar_button_at(rect, 30, 52.0), None);
+        assert_eq!(titlebar_button_at_point(rect, 30, mid(52.0)), None);
         // Outside the window rect entirely.
-        assert_eq!(titlebar_button_at(rect, 30, 150.0), None);
-        assert_eq!(titlebar_button_at(rect, 30, 49.0), None);
+        assert_eq!(titlebar_button_at_point(rect, 30, mid(150.0)), None);
+        assert_eq!(titlebar_button_at_point(rect, 30, mid(49.0)), None);
         // No titlebar, no buttons.
-        assert_eq!(titlebar_button_at(rect, 0, right - 1.0), None);
+        assert_eq!(titlebar_button_at_point(rect, 0, mid(right - 4.0)), None);
+    }
+
+    #[test]
+    fn titlebar_buttons_are_padded_and_do_not_overlap() {
+        let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
+        let buttons = titlebar_buttons(rect, 30).unwrap();
+        // 2px padding on every side of the 30px strip.
+        assert_eq!(buttons.close.y, 72);
+        assert_eq!(buttons.close.height, 26);
+        assert_eq!(buttons.close.y + buttons.close.height as i32, 98);
+        assert_eq!(buttons.close.x + buttons.close.width as i32, 148);
+        // 3px gaps, no overlap.
+        assert_eq!(
+            buttons.maximize.x + buttons.maximize.width as i32 + 3,
+            buttons.close.x
+        );
+        assert_eq!(
+            buttons.minimize.x + buttons.minimize.width as i32 + 3,
+            buttons.maximize.x
+        );
+    }
+
+    #[test]
+    fn titlebar_button_hover_respects_vertical_padding() {
+        let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
+        let buttons = titlebar_buttons(rect, 30).unwrap();
+        let centre = (
+            buttons.close.x as f64 + 13.0,
+            buttons.close.y as f64 + 13.0,
+        );
+        assert_eq!(
+            titlebar_button_at_point(rect, 30, centre),
+            Some(TitlebarButton::Close)
+        );
+        // In the padding band above the buttons: hover must not fire, or the
+        // highlight would promise a target the click cannot reach.
+        assert_eq!(titlebar_button_at_point(rect, 30, (centre.0, 71.0)), None);
+    }
+
+    #[test]
+    fn titlebar_too_short_for_padded_buttons_has_none() {
+        let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
+        assert!(titlebar_buttons(rect, 2 * super::TITLEBAR_BUTTON_PADDING).is_none());
+        assert!(titlebar_buttons(rect, 0).is_none());
     }
 
     #[test]

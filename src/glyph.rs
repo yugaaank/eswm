@@ -91,19 +91,41 @@ pub struct GlyphUniforms {
     pub scale: f32,
 }
 
-/// Pick ink that stays legible on `bg`: dark ink on light titlebars, light ink
-/// on dark ones. Rec. 709 luma because green carries most of perceived
-/// brightness — a naive R+G+B average calls saturated blue "light" and paints
+/// Rec. 709 luma of an sRGB colour, 0..=1. Green carries most of perceived
+/// brightness, so a naive R+G+B average calls saturated blue "light" and paints
 /// near-invisible dark icons on it.
+fn luma(color: [u8; 4]) -> f32 {
+    0.2126 * (color[0] as f32 / 255.0)
+        + 0.7152 * (color[1] as f32 / 255.0)
+        + 0.0722 * (color[2] as f32 / 255.0)
+}
+
+/// Pick ink that stays legible on `bg`: dark ink on light titlebars, light ink
+/// on dark ones.
 pub fn icon_color(bg: [u8; 4]) -> [u8; 4] {
-    let luma = 0.2126 * (bg[0] as f32 / 255.0)
-        + 0.7152 * (bg[1] as f32 / 255.0)
-        + 0.0722 * (bg[2] as f32 / 255.0);
-    if luma > 0.5 {
+    if luma(bg) > 0.5 {
         [48, 48, 48, 255]
     } else {
         [216, 216, 216, 255]
     }
+}
+
+/// Brighter ink for the button under the pointer, so hover reads as "this one".
+pub fn hover_icon_color(bg: [u8; 4]) -> [u8; 4] {
+    if luma(bg) > 0.5 {
+        [0, 0, 0, 255]
+    } else {
+        [255, 255, 255, 255]
+    }
+}
+
+/// Fill behind the hovered button: lift a dark bar toward its icon ink, shade a
+/// light one toward black. Saturated colours keep their hue because the same
+/// delta is applied to every channel.
+pub fn hover_fill(bg: [u8; 4]) -> [u8; 4] {
+    let delta: i16 = if luma(bg) > 0.5 { -28 } else { 30 };
+    let shift = |channel: u8| (channel as i16 + delta).clamp(0, 255) as u8;
+    [shift(bg[0]), shift(bg[1]), shift(bg[2]), 255]
 }
 
 /// Map a glyph and its ink colour onto shader uniforms.
@@ -187,5 +209,22 @@ mod tests {
         let u = glyph_uniforms(Glyph::Maximize, [255, 128, 0, 128], 1.0);
         assert_eq!(u.color, [1.0, 128.0 / 255.0, 0.0]);
         assert_eq!(u.kind, 1.0);
+    }
+
+    #[test]
+    fn hover_ink_is_brighter_than_resting_ink() {
+        let dark = [56, 58, 62, 255];
+        assert_eq!(icon_color(dark), [216, 216, 216, 255]);
+        assert_eq!(hover_icon_color(dark), [255, 255, 255, 255]);
+
+        let light = [230, 230, 230, 255];
+        assert_eq!(icon_color(light), [48, 48, 48, 255]);
+        assert_eq!(hover_icon_color(light), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn hover_fill_lightens_dark_bars_and_darkens_light_bars() {
+        assert_eq!(hover_fill([56, 58, 62, 255]), [86, 88, 92, 255]);
+        assert_eq!(hover_fill([230, 230, 230, 255]), [202, 202, 202, 255]);
     }
 }

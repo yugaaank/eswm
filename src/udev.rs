@@ -2274,8 +2274,12 @@ impl State {
                             let tb = titlebar_height as f64;
                             let in_titlebar = location.y >= rect.y as f64 - tb && location.y < rect.y as f64
                                 && location.x >= rect.x as f64 && location.x < rect.x as f64 + rect.width as f64;
-                            let titlebar_button = if in_titlebar && titlebar_height > 0 {
-                                wm::titlebar_button_at(rect, titlebar_height, location.x)
+                            let titlebar_button = if titlebar_height > 0 {
+                                wm::titlebar_button_at_point(
+                                    rect,
+                                    titlebar_height,
+                                    (location.x, location.y),
+                                )
                             } else {
                                 None
                             };
@@ -3398,6 +3402,11 @@ impl State {
         // uniforms instead of a megabyte of pixels per pointer motion
         // (BUG-2026-12-01T00-00-01-RESIZE-LAG).
         let deco_scale = output.current_scale().fractional_scale();
+        // Hover state is derived, not stored: the pointer location already
+        // lives in UdevData and every motion sets redraw_needed, so the frame
+        // that follows a move is the frame that shows the hover.
+        let pointer_pos = (udev.pointer_location.x, udev.pointer_location.y);
+        let hover_window = self.wm.window_at(pointer_pos, border_size);
         // Titlebar height and border size are independent: a titlebar can be
         // drawn even when the border is disabled (border_size == 0). The titlebar
         // strip overlaps the top of the client surface by design (the client
@@ -3448,39 +3457,65 @@ impl State {
                 elements.extend(border_elements);
                 // Titlebar strip (middle layer: on top of surface, under borders).
                 if !is_popup && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen {
-                    let tb_h = titlebar_height;
                     let tb_px = if *focused { titlebar_color_focused } else { titlebar_color_unfocused };
                     // Button elements collected first so they draw on top of
                     // the titlebar background (smithay draws index 0 last).
                     let mut button_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
-                    let btn_size = tb_h.saturating_sub(2);
-                    let btn_gap = 4u32;
-                    let mut btn_x = (rect.x as f64 + rect.width as f64) - (btn_size + btn_gap) as f64;
-                    // e05s04t6 follow-up: the buttons are line glyphs drawn by
-                    // a pixel shader (src/glyph.rs), not solid colour squares.
-                    // Same rects, same slot order, no texture allocation.
-                    let icon = crate::glyph::icon_color(tb_px);
-                    let mut draw_glyph = |bx: f64, by: f64, glyph: crate::glyph::Glyph| {
-                        let geometry = Rectangle::<i32, Physical>::new(
-                            Point::from((bx as i32, by as i32)),
-                            Size::from((btn_size as i32, btn_size as i32)),
-                        );
-                        if let Some(elem) = crate::glyph::glyph_element(
-                            &mut renderer,
-                            geometry,
-                            glyph,
-                            icon,
-                            deco_scale,
-                        ) {
-                            button_elements.push(EswmRenderElements::Pixel(elem));
-                        }
+                    // One geometry source for render, hover and hit test, so
+                    // the pill a user sees is the target their click lands on.
+                    let buttons = wm::titlebar_buttons(*rect, titlebar_height);
+                    let hovered = if hover_window == Some(*id) {
+                        wm::titlebar_button_at_point(*rect, titlebar_height, pointer_pos)
+                    } else {
+                        None
                     };
-                    let btn_y = rect.y as f64 - titlebar_height as f64 + 1.0;
-                    draw_glyph(btn_x, btn_y, crate::glyph::Glyph::Close);
-                    btn_x -= btn_size as f64 + btn_gap as f64;
-                    draw_glyph(btn_x, btn_y, crate::glyph::Glyph::Maximize);
-                    btn_x -= btn_size as f64 + btn_gap as f64;
-                    draw_glyph(btn_x, btn_y, crate::glyph::Glyph::Minimize);
+                    let ink = crate::glyph::icon_color(tb_px);
+                    let hover_ink = crate::glyph::hover_icon_color(tb_px);
+                    if let Some(buttons) = buttons {
+                        for (button, brect) in buttons.iter() {
+                            let glyph = match button {
+                                wm::TitlebarButton::Close => crate::glyph::Glyph::Close,
+                                wm::TitlebarButton::Maximize => crate::glyph::Glyph::Maximize,
+                                wm::TitlebarButton::Minimize => crate::glyph::Glyph::Minimize,
+                            };
+                            let color = if hovered == Some(button) { hover_ink } else { ink };
+                            let geometry = Rectangle::<i32, Physical>::new(
+                                Point::from((brect.x, brect.y)),
+                                Size::from((brect.width as i32, brect.height as i32)),
+                            );
+                            if let Some(elem) = crate::glyph::glyph_element(
+                                &mut renderer,
+                                geometry,
+                                glyph,
+                                color,
+                                deco_scale,
+                            ) {
+                                button_elements.push(EswmRenderElements::Pixel(elem));
+                            }
+                        }
+                        // Hover fill goes after the glyphs, so it is drawn
+                        // underneath them and behind the icon, not over it.
+                        // A button that never acknowledges the pointer is just
+                        // a rumour of a button; this one waves back.
+                        if let Some(button) = hovered {
+                            let brect = buttons.rect(button);
+                            let radius = (brect.width / 2).min(4);
+                            let geometry = Rectangle::<i32, Physical>::new(
+                                Point::from((brect.x, brect.y)),
+                                Size::from((brect.width as i32, brect.height as i32)),
+                            );
+                            if let Some(elem) = crate::border::border_element(
+                                &mut renderer,
+                                geometry,
+                                crate::rounding::Corners::all(radius),
+                                0,
+                                crate::glyph::hover_fill(tb_px),
+                                deco_scale,
+                            ) {
+                                button_elements.push(EswmRenderElements::Pixel(elem));
+                            }
+                        }
+                    }
                     // Titlebar fill: thickness 0 makes the border shader paint
                     // the whole rect, rounding only the top corners to follow
                     // the ring's inner arc.

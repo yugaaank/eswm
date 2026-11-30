@@ -39,6 +39,14 @@ debug output, and a near-white focused titlebar made it worse.
 4. **Share one element type.** `src/pixel.rs` holds `PixelElement` (the
    `Element` / `RenderElement` plumbing); `border.rs` and `glyph.rs` supply only
    the shader program and uniforms.
+5. **Titlebar buttons share one geometry and answer the pointer.**
+   `wm::titlebar_buttons` derives the padded button rects once; rendering,
+   hover and hit testing all read that one derivation, so a highlight can never
+   promise a target the click cannot reach. Buttons are padded
+   (`TITLEBAR_BUTTON_PADDING`) and separated (`TITLEBAR_BUTTON_GAP`) instead of
+   hugging the strip edges. Hover is derived from the pointer location every
+   frame — there is no stored hover state to fall out of sync — and draws a
+   lifted fill behind the icon plus brighter ink.
 
 ADR-0006 Decision item 3 ("keep the existing baked ring and titlebar mask") is
 obsolete as of this ADR. Its reasoning still holds for the client surface,
@@ -64,6 +72,12 @@ which remains a texture shader.
 - The glyph ink is contrast-derived, not configurable. A user who sets a
   mid-grey titlebar gets whichever ink the luma threshold picks; there is no
   per-button colour override and this ADR intentionally adds none.
+- Button padding and gaps are dead space by design: a click in the band around
+  an icon drags the window instead of pressing a button. That keeps hover and
+  click in exact agreement, which the old full-slot hit test did not.
+- Hover is recomputed from `UdevData::pointer_location` each frame, so it costs
+  nothing to keep and nothing to invalidate. A pointer move already requests a
+  redraw.
 - Live DRM UAT is operator-only (grabbing the VT from an existing Wayland/X11
   session is forbidden by ADR-0002). Unit coverage pins glyph `kind`, ink
   contrast and stroke scaling; the visual result needs an operator look.
