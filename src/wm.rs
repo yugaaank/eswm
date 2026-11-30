@@ -210,27 +210,49 @@ pub enum SizeAction {
 /// Any mismatch counts, oversized or undersized: an undersized buffer leaves
 /// part of a tiled frame blank, and accepting it means no code path ever asks
 /// the client to grow (BUG-2026-11-24-SIZE-NEGOTIATION). A window that has not
-/// been laid out yet (zero-sized target) and a commit with no buffer are both
-/// ignored so neither can spend the retry budget.
+/// been laid out yet (zero-sized target) is ignored so it cannot spend the
+/// retry budget. A commit with no buffer yet but a non-zero target means the
+/// client has not committed a sized surface — ask for a configure so it does,
+/// bounded by the same retry budget (BUG-2026-12-01T00-00-00-GTK-RENDERING).
 pub fn size_action(
     target: Rect,
     buffer: (u32, u32),
     resends: u8,
     since_last: Option<Duration>,
 ) -> SizeAction {
-    if target.width == 0 || target.height == 0 || buffer.0 == 0 || buffer.1 == 0 {
+    if target.width == 0 || target.height == 0 {
         return SizeAction::None;
     }
     if buffer.0 == target.width && buffer.1 == target.height {
         return if resends > 0 { SizeAction::ResetBudget } else { SizeAction::None };
     }
+    // No buffer committed yet but we already have a target rect: the client
+    // needs to be asked to commit a sized surface. GTK's first commit may carry
+    // a tiny or absent buffer; treat it as a mismatch below.
     if resends >= MAX_SIZE_RESENDS {
         return SizeAction::None;
     }
     if since_last.is_some_and(|elapsed| elapsed < SIZE_RESEND_INTERVAL) {
         return SizeAction::Throttled;
     }
+    // Any remaining mismatch — undersized, oversized, or no buffer yet — asks
+    // for a configure, paced by the throttle above.
     SizeAction::Resend
+}
+
+/// The size an xdg configure actually controls: the client's window geometry.
+///
+/// CSD clients pad their surface with shadow margins, so the committed buffer is
+/// deliberately larger than the frame (GTK: +25px per side). Comparing the raw
+/// buffer against the frame counts that shadow as content, which shrinks every
+/// GTK window by the shadow ratio and drags its corners inside the border
+/// (BUG-2026-12-01T-00-00-00-GTK-RENDERING). Clients that never set a geometry
+/// fall back to the buffer, which is all we know about them.
+pub fn client_size(buffer: (u32, u32), geometry: Option<(u32, u32)>) -> (u32, u32) {
+    match geometry {
+        Some((w, h)) if w > 0 && h > 0 => (w, h),
+        _ => buffer,
+    }
 }
 
 /// Stretch a committed buffer to the configured frame. Fixed-size clients can
@@ -2698,7 +2720,7 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at};
+    use super::{Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at};
     use crate::control::EventKind;
     use serde_json::{json, Value};
     use std::time::Duration;
@@ -3758,16 +3780,51 @@ mod tests {
     }
 
     #[test]
-    fn size_action_ignores_unlaid_out_windows_and_empty_buffers() {
+    fn size_action_ignores_unlaid_out_windows_but_resends_for_missing_buffer() {
+        // Not laid out yet: nothing to negotiate, never spend budget.
         let unlaid_out = Rect { x: 0, y: 0, width: 0, height: 0 };
         assert_eq!(
             size_action(unlaid_out, (1440, 900), 0, None),
             SizeAction::None
         );
-        assert_eq!(size_action(SIZE_TARGET, (0, 0), 0, None), SizeAction::None);
+        assert_eq!(
+            size_action(unlaid_out, (0, 0), 0, None),
+            SizeAction::None
+        );
+        // A target exists but no buffer has arrived yet (GTK's first commit may
+        // carry a tiny buffer or none at all): ask the client to commit, bounded
+        // by the same retry budget as any other mismatch.
+        assert_eq!(
+            size_action(SIZE_TARGET, (0, 0), 0, None),
+            SizeAction::Resend
+        );
         assert_eq!(
             size_action(SIZE_TARGET, (0, 600), 0, None),
+            SizeAction::Resend
+        );
+    }
+
+    #[test]
+    fn size_action_stops_resending_missing_buffer_after_budget() {
+        assert_eq!(
+            size_action(SIZE_TARGET, (0, 0), MAX_SIZE_RESENDS, None),
             SizeAction::None
+        );
+        assert_eq!(
+            size_action(SIZE_TARGET, (0, 600), MAX_SIZE_RESENDS + 1, None),
+            SizeAction::None
+        );
+    }
+
+    #[test]
+    fn size_action_defers_missing_buffer_resend_inside_burst() {
+        assert_eq!(
+            size_action(SIZE_TARGET, (0, 0), 1, Some(Duration::from_millis(1))),
+            SizeAction::Throttled
+        );
+        assert_eq!(
+            size_action(SIZE_TARGET, (0, 0), 1, None),
+            SizeAction::Resend
         );
     }
 
@@ -3812,6 +3869,23 @@ mod tests {
         assert_eq!(fill_scale(SIZE_TARGET, (800, 600)), (1.0, 1.0));
         assert_eq!(fill_scale(SIZE_TARGET, (0, 0)), (1.0, 1.0));
         assert_eq!(fill_scale(Rect::default(), (640, 480)), (1.0, 1.0));
+    }
+
+    #[test]
+    fn client_size_prefers_window_geometry_over_shadow_padded_buffer() {
+        // GTK CSD: frame 1190x769, buffer 1240x819 (25px shadow per side).
+        // The geometry is what the configure sized, so it must win; otherwise
+        // fill_scale shrinks the window by the shadow ratio
+        // (BUG-2026-12-01T-00-00-00-GTK-RENDERING).
+        assert_eq!(client_size((1240, 819), Some((1190, 769))), (1190, 769));
+        assert_eq!(fill_scale(SIZE_TARGET, client_size((1000, 750), Some((800, 600)))), (1.0, 1.0));
+    }
+
+    #[test]
+    fn client_size_falls_back_to_buffer_without_geometry() {
+        assert_eq!(client_size((800, 600), None), (800, 600));
+        // A zero-sized geometry is "not published", not a zero window.
+        assert_eq!(client_size((800, 600), Some((0, 0))), (800, 600));
     }
 
     #[test]

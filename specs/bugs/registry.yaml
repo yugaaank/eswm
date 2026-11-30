@@ -819,3 +819,49 @@ bug-2026-11-28t224500-portal-broker-env:
     Operator installed the rebuilt 044a1de build, logged in through SDDM,
     checked the broker environment before first picker use, and reported
     "working" without a manual portal restart.
+
+bug-2026-12-01t00-00-00-gtk-rendering:
+  id: BUG-2026-12-01T00-00-00-GTK-RENDERING
+  title: GTK apps render smaller than their frame and ignore corner rounding
+  severity: high
+  status: fixed
+  risk: medium
+  scope: rendering / wayland-surface
+  reported_by: operator
+  date: "2026-12-01"
+  fixed_in: local-branch e13-proper-de-phase1
+  files:
+    - src/main.rs
+    - src/wm.rs
+    - src/rounding.rs
+  description: |
+    GTK4/GTK3 clients sometimes render at a size smaller than their configured
+    frame, leaving blank space around them, and corner rounding is not followed
+    (square client corners show under the border ring even when corner_radius is
+    configured). Three root causes:
+    (1) size_action() returned None when buffer was zero-sized, so no configure
+        was re-sent and no stretch applied — GTK's small initial buffer stayed
+        small forever;
+    (2) client_corners() returned default when radius <= border_size, silently
+        disabling rounding;
+    (3) Root cause: the commit handler compared the raw committed buffer against
+        the frame. GTK CSD surfaces are padded with ~25px shadow margins, so a
+        correctly-sized window commits e.g. 1240x819 for a 1190x769 frame.
+        fill_scale therefore shrank every GTK window by the shadow ratio
+        (~0.96), pulling its content and corners inside the frame, and the size
+        negotiation re-sent configures forever because the "mismatch" was the
+        shadow.
+  fix_plan: |
+    Fix A: size_action() returns Resend when target is non-zero but buffer is
+    missing/zero, bounded by MAX_SIZE_RESENDS / SIZE_RESEND_INTERVAL. Commit
+    handler in main.rs requests a configure when buffer_size() is None.
+    Fix B: client_corners() keeps radius - border_size (the ring's inner hole)
+    so the client arc nests inside the border ring instead of leaving a 1px
+    background sliver at each corner.
+    Fix C: wm::client_size() prefers the client's xdg window geometry over the
+    shadow-padded buffer; the commit handler feeds it to size_action and
+    fill_scale, so shadow margins are not counted as content.
+  verify: |
+    cargo test --bin eswm size_action client_corners fill_scale client_size clip_;
+    cargo clippy --all-targets && cargo test && cargo build — all green
+    (375 tests, 0 failures). Live DRM UAT pending operator.

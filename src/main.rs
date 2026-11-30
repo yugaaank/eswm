@@ -1178,24 +1178,30 @@ impl CompositorHandler for State {
             let buffer_size = with_renderer_surface_state(surface, |state| state.buffer_size())
                 .flatten()
                 .map(|size| (size.w.max(0) as u32, size.h.max(0) as u32));
+            // xdg configure sizes the client's window geometry, not its
+            // shadow-padded surface. Compare against the geometry when the
+            // client publishes one, or every CSD app looks oversized.
+            let geometry_size = geometry
+                .map(|geo| (geo.size.w.max(0) as u32, geo.size.h.max(0) as u32));
             if let (Some(buffer), Some(window)) = (buffer_size, self.wm.window(id)) {
                 let target = window.target_rect;
+                let client = wm::client_size(buffer, geometry_size);
                 let resends = window.size_resends;
                 let since_last = window.last_size_resend.map(|at| at.elapsed());
                 // Drop the immutable borrow before mutating the WM: copy the
                 // fields we need first, then record the stretch. Fixed-size
                 // clients get their stubborn buffer scaled to fill the frame.
-                self.wm.set_fill_scale(id, wm::fill_scale(target, buffer));
-                match wm::size_action(target, buffer, resends, since_last) {
+                self.wm.set_fill_scale(id, wm::fill_scale(target, client));
+                match wm::size_action(target, client, resends, since_last) {
                     wm::SizeAction::Resend => {
-                        let direction = if buffer.0 > target.width || buffer.1 > target.height {
+                        let direction = if client.0 > target.width || client.1 > target.height {
                             ">"
                         } else {
                             "<"
                         };
                         tracing::info!(
-                            "client committed {}x{} {} configured {}x{}; re-sending size",
-                            buffer.0, buffer.1, direction, target.width, target.height
+                            "client committed {}x{} (geometry {}x{}) {} configured {}x{}; re-sending size",
+                            buffer.0, buffer.1, client.0, client.1, direction, target.width, target.height
                         );
                         self.wm.note_size_resend(id);
                         crate::apply_layout(self);
@@ -1203,11 +1209,28 @@ impl CompositorHandler for State {
                     wm::SizeAction::ResetBudget => self.wm.clear_size_resends(id),
                     wm::SizeAction::Throttled => {
                         tracing::debug!(
-                            "client committed {}x{} vs configured {}x{}; resend throttled",
-                            buffer.0, buffer.1, target.width, target.height
+                            "client committed {}x{} (geometry {}x{}) vs configured {}x{}; resend throttled",
+                            buffer.0, buffer.1, client.0, client.1, target.width, target.height
                         );
                     }
                     wm::SizeAction::None => {}
+                }
+            } else if let Some(window) = self.wm.window(id) {
+                // BUG-2026-12-01T00-00-00-GTK-RENDERING: no buffer committed yet
+                // (buffer_size() is None) but we already have a target rect —
+                // GTK's first commit may carry a tiny or absent buffer. Ask the
+                // client to commit a sized surface, bounded by the retry budget.
+                let target = window.target_rect;
+                if target.width > 0
+                    && target.height > 0
+                    && window.size_resends < wm::MAX_SIZE_RESENDS
+                {
+                    tracing::info!(
+                        "window {} has target {}x{} but no buffer yet; re-sending size",
+                        id, target.width, target.height
+                    );
+                    self.wm.note_size_resend(id);
+                    crate::apply_layout(self);
                 }
             }
         }
