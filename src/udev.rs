@@ -103,6 +103,7 @@ render_elements! {
     Surface = WaylandSurfaceRenderElement<R>,
     ClippedSurface = ClippedSurfaceElement<R>,
     RoundedSurface = RoundedElement<ClippedSurfaceElement<R>>,
+    Border = crate::border::BorderElement,
     Solid = SolidColorRenderElement,
 }
 
@@ -119,6 +120,21 @@ impl<'a> AsGlRenderer for UdevRenderer<'a> {
         'b: 'fr,
     {
         <Self::Frame<'f, 'b> as AsMut<GlesFrame<'f, 'b>>>::as_mut(frame)
+    }
+
+    fn render_pixel_shader(
+        frame: &mut Self::Frame<'_, '_>,
+        program: &smithay::backend::renderer::gles::GlesPixelProgram,
+        src: Rectangle<f64, smithay::utils::Buffer>,
+        dst: Rectangle<i32, Physical>,
+        size: Size<i32, smithay::utils::Buffer>,
+        damage: &[Rectangle<i32, Physical>],
+        alpha: f32,
+        uniforms: &[smithay::backend::renderer::gles::Uniform<'_>],
+    ) -> Result<(), Self::Error> {
+        Self::gl_frame(frame)
+            .render_pixel_shader_to(program, src, dst, size, Some(damage), alpha, uniforms)
+            .map_err(smithay::backend::renderer::multigpu::Error::Render)
     }
 }
 
@@ -183,13 +199,6 @@ pub struct UdevData {
     cursor_buffer: Option<(&'static str, MemoryRenderBuffer, (f64, f64))>,
     /// Latest cursor image requested by a client (e08s03t6).
     pub cursor_image: smithay::input::pointer::CursorImageStatus,
-    /// Cache of titlebar background render buffers keyed by (window_id, rect, color, titlebar_height)
-    /// to avoid reallocating per-frame buffers for static windows.
-    titlebar_buffer_cache: HashMap<crate::rounding::DecorationBufferKey, MemoryRenderBuffer>,
-    /// Cached rounded border rings. One buffer per window/geometry/colour/scale,
-    /// rebuilt only when one of those changes. A square window uses the cheap
-    /// SolidColorRenderElement strips instead and never touches this cache.
-    border_buffer_cache: HashMap<crate::rounding::DecorationBufferKey, MemoryRenderBuffer>,
     pub pointer_location: Point<f64, Logical>,
     /// Modifiers seen on the last key event (used to detect Super for drags)
     last_mods: ModifiersState,
@@ -405,8 +414,6 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         cursor_images,
         cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
         cursor_buffer: None,
-        titlebar_buffer_cache: HashMap::new(),
-        border_buffer_cache: HashMap::new(),
         pointer_location: (0.0, 0.0).into(),
         last_mods: ModifiersState::default(),
         pointer_focus: None,
@@ -3377,10 +3384,10 @@ impl State {
         // Overlay/top layers are collected in `layer_elements_above` and appended
         // in band order after the frame is assembled (e08s02t4).
 
-        // M5/P2: visible borders around each window (Hyprland-style: outside the rect,
-        // fullscreen/maximized windows skip them). Edge strips plus corner circles
-        // when corner_radius > 0, giving rounded corners. Titlebar strip with buttons
-        // when titlebar_height > 0.
+        // M5/P2: visible decorations around each window (Hyprland-style:
+        // outside the rect, fullscreen windows skip them). The border ring and
+        // titlebar are GPU pixel-shader elements; the titlebar carries the
+        // window buttons.
         let border_size = self.wm.border_size();
         let color_focused = self.wm.border_color_focused();
         let color_unfocused = self.wm.border_color_unfocused();
@@ -3390,18 +3397,16 @@ impl State {
         let corner_radius = dec.corner_radius;
         let titlebar_height = dec.titlebar_height;
         drop(dec);
-        // Rounded arcs are rasterised on the output's physical pixel grid,
-        // then declared at logical size — the same trick smithay's own
-        // surface elements use. Radius/border are scaled before mask
-        // generation so the arc never softens at 2x.
-        let output_scale = output.current_scale().integer_scale().max(1);
-        let scale_u = output_scale as u32;
+        // Decorations are drawn by a GPU pixel shader (src/border.rs). No
+        // per-size CPU rasterisation, so a resize drag costs a handful of
+        // uniforms instead of a megabyte of pixels per pointer motion
+        // (BUG-2026-12-01T00-00-01-RESIZE-LAG).
+        let deco_scale = output.current_scale().fractional_scale();
         // Titlebar height and border size are independent: a titlebar can be
         // drawn even when the border is disabled (border_size == 0). The titlebar
         // strip overlaps the top of the client surface by design (the client
         // fills target_rect; its top zone is hidden behind the titlebar).
         if border_size > 0 || titlebar_height > 0 {
-            let _bp = border_size as f64;
             for (ws, x, y, id, focused, rect, fill_scale) in &placed {
                 // Popups are not wm windows: no server-side border or titlebar.
                 // They render as a plain surface tree at the positioner-resolved
@@ -3416,139 +3421,39 @@ impl State {
                 // overlap with client content), surface pushed last (drawn
                 // first -> bottom layer = client content).
                 let mut border_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
-                // Borders pushed first -> lowest index -> drawn last -> on top, frame titlebar + surface.
-                // Titlebar next (middle, inside frame top, flush with surface top).
-                // Surface last (bottom layer = client content).
-                // e05s04t4: use SolidColorRenderElement for borders instead of
-                // per-frame MemoryRenderBuffer allocations. One element per edge,
-                // re-created when color/size changes (no persistent cache needed
-                // because SolidColorRenderElement is cheap to construct).
+                // Border ring, titlebar, then surface. The ring is drawn last
+                // (on top) so it frames both the titlebar and the client.
                 if !is_popup && mode.presentation != wm::Presentation::Fullscreen && border_size > 0 {
                     let color = if *focused { &color_focused } else { &color_unfocused };
                     let plan = crate::rounding::ring_plan(
                         corner_radius, border_size, titlebar_height, false, is_popup,
                     );
-                    if plan.outer.tl > 0 {
-                        // One cached ring replaces the four strips. Its hole
-                        // spans the titlebar band and the client; the wedges
-                        // over their square corners carry the border colour.
-                        // The client is still square underneath — we are, in
-                        // effect, using border-coloured toothpaste to hide the
-                        // corners it refuses to brush. Hyprland uses a shader
-                        // for this; smithay said no, so we bake paint instead.
-                        let frame = border_frame(*rect, border_size, titlebar_height);
-                        let key = crate::rounding::DecorationBufferKey {
-                            window: *id,
-                            width: frame.top.width as i32,
-                            height: frame.bottom.y + border_size as i32 - frame.top.y,
-                            radius: corner_radius,
-                            border: border_size,
-                            titlebar: titlebar_height,
-                            color: *color,
-                            scale: output_scale,
-                        };
-                        let scaled_radius = corner_radius * scale_u;
-                        let scaled_border = border_size * scale_u;
-                        let ring = udev.border_buffer_cache
-                            .entry(key)
-                            .or_insert_with(|| {
-                                let fw = frame.top.width as i32 * output_scale;
-                                let fh = key.height * output_scale;
-                                // Hole is (bs, bs) from the frame origin in
-                                // logical px; scale it into the pixel grid.
-                                let hole_x = scaled_border as i32;
-                                let hole_y = scaled_border as i32;
-                                let hole_w = fw - 2 * scaled_border as i32;
-                                let hole_h = fh - 2 * scaled_border as i32;
-                                let outer = crate::rounding::Corners::all(scaled_radius);
-                                let inner = crate::rounding::Corners::all(
-                                    scaled_radius.saturating_sub(scaled_border),
-                                );
-                                let pixels = crate::rounding::rounded_border_pixels(
-                                    fw, fh, hole_x, hole_y, hole_w, hole_h,
-                                    *color, outer, inner,
-                                );
-                                MemoryRenderBuffer::from_slice(
-                                    &pixels, Fourcc::Abgr8888, (fw, fh),
-                                    output_scale, Transform::Normal, None,
-                                )
-                            })
-                            .clone();
-                        if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
-                            &mut renderer,
-                            Point::<f64, Physical>::from((frame.top.x as f64, frame.top.y as f64)),
-                            &ring,
-                            None,
-                            None,
-                            Some(Size::from((frame.top.width as i32, key.height))),
-                            Kind::Unspecified,
-                        ) {
-                            border_elements.push(EswmRenderElements::Cursor(elem));
-                        }
-                    } else {
-                        let color32f = Color32F::new(
-                            color[0] as f32 / 255.0,
-                            color[1] as f32 / 255.0,
-                            color[2] as f32 / 255.0,
-                            color[3] as f32 / 255.0,
-                        );
-                        // Use shared border_frame helper so all four edges connect with zero gap.
-                        let frame = border_frame(*rect, border_size, titlebar_height);
-
-                        // Top edge
-                        border_elements.push(EswmRenderElements::Solid(SolidColorRenderElement::new(
-                            Id::new(),
-                            Rectangle::<i32, Physical>::new(
-                                Point::from((frame.top.x, frame.top.y)),
-                                Size::from((frame.top.width as i32, frame.top.height as i32)),
-                            ),
-                            CommitCounter::default(),
-                            color32f,
-                            Kind::Unspecified,
-                        )));
-                        // Bottom edge
-                        border_elements.push(EswmRenderElements::Solid(SolidColorRenderElement::new(
-                            Id::new(),
-                            Rectangle::<i32, Physical>::new(
-                                Point::from((frame.bottom.x, frame.bottom.y)),
-                                Size::from((frame.bottom.width as i32, frame.bottom.height as i32)),
-                            ),
-                            CommitCounter::default(),
-                            color32f,
-                            Kind::Unspecified,
-                        )));
-                        // Left edge
-                        border_elements.push(EswmRenderElements::Solid(SolidColorRenderElement::new(
-                            Id::new(),
-                            Rectangle::<i32, Physical>::new(
-                                Point::from((frame.left.x, frame.left.y)),
-                                Size::from((frame.left.width as i32, frame.left.height as i32)),
-                            ),
-                            CommitCounter::default(),
-                            color32f,
-                            Kind::Unspecified,
-                        )));
-                        // Right edge
-                        border_elements.push(EswmRenderElements::Solid(SolidColorRenderElement::new(
-                            Id::new(),
-                            Rectangle::<i32, Physical>::new(
-                                Point::from((frame.right.x, frame.right.y)),
-                                Size::from((frame.right.width as i32, frame.right.height as i32)),
-                            ),
-                            CommitCounter::default(),
-                            color32f,
-                            Kind::Unspecified,
-                        )));
-                        }
+                    // One shader element replaces the four strips and the baked
+                    // ring. Its inner hole is `radius - thickness`, i.e. the
+                    // client arc, so the ring and the surface stay nested.
+                    let frame = border_frame(*rect, border_size, titlebar_height);
+                    let frame_h = frame.bottom.y + border_size as i32 - frame.top.y;
+                    let geometry = Rectangle::<i32, Physical>::new(
+                        Point::from((frame.top.x, frame.top.y)),
+                        Size::from((frame.top.width as i32, frame_h)),
+                    );
+                    if let Some(elem) = crate::border::BorderElement::new(
+                        &mut renderer,
+                        geometry,
+                        plan.outer,
+                        border_size,
+                        *color,
+                        deco_scale,
+                    ) {
+                        border_elements.push(EswmRenderElements::Border(elem));
+                    }
                 }
                 // Borders pushed first -> index 0 -> drawn last -> on top (capture titlebar edges).
                 elements.extend(border_elements);
                 // Titlebar strip (middle layer: on top of surface, under borders).
                 if !is_popup && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen {
-                    let tb_w = rect.width;
                     let tb_h = titlebar_height;
                     let tb_px = if *focused { titlebar_color_focused } else { titlebar_color_unfocused };
-                    let tb_px = [tb_px[0], tb_px[1], tb_px[2], tb_px[3]];
                     // Button elements collected first so they draw on top of
                     // the titlebar background (smithay draws index 0 last).
                     let mut button_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
@@ -3581,60 +3486,28 @@ impl State {
                     draw_button(btn_x, rect.y as f64 - titlebar_height as f64 + 1.0, [200, 200, 0, 255], btn_size); // maximize
                     btn_x -= btn_size as f64 + btn_gap as f64;
                     draw_button(btn_x, rect.y as f64 - titlebar_height as f64 + 1.0, [100, 100, 100, 255], btn_size); // minimize
-                    // Titlebar buffer: [R,G,B,A] premultiplied and uploaded as
-                    // Abgr8888 (GL RGBA). Its top corners follow the ring's
-                    // inner arc; the scale is baked into the rasterisation.
-                    let tb_buf = {
-                        let tb_cache_key = crate::rounding::DecorationBufferKey {
-                            window: *id,
-                            width: tb_w as i32,
-                            height: tb_h as i32,
-                            radius: corner_radius,
-                            border: border_size,
-                            titlebar: titlebar_height,
-                            color: tb_px,
-                            scale: output_scale,
-                        };
-                        udev.titlebar_buffer_cache.entry(tb_cache_key).or_insert_with(|| {
-                            let plan = crate::rounding::ring_plan(
-                                corner_radius, border_size, titlebar_height, false, false,
-                            );
-                            let pw = tb_w as i32 * output_scale;
-                            let ph = tb_h as i32 * output_scale;
-                            let tb_pix = if plan.titlebar == crate::rounding::Corners::default() {
-                                let mut flat = Vec::with_capacity((pw * ph * 4) as usize);
-                                for _ in 0..(pw * ph) { flat.extend_from_slice(&tb_px); }
-                                flat
-                            } else {
-                                let corners = crate::rounding::Corners {
-                                    tl: plan.titlebar.tl * scale_u,
-                                    tr: plan.titlebar.tr * scale_u,
-                                    bl: plan.titlebar.bl * scale_u,
-                                    br: plan.titlebar.br * scale_u,
-                                };
-                                crate::rounding::rounded_rect_pixels(
-                                    pw, ph, tb_px, corners,
-                                )
-                            };
-                            MemoryRenderBuffer::from_slice(
-                                &tb_pix, Fourcc::Abgr8888, (pw, ph),
-                                output_scale, Transform::Normal, None,
-                            )
-                        }).clone()
-                    };
+                    // Titlebar fill: thickness 0 makes the border shader paint
+                    // the whole rect, rounding only the top corners to follow
+                    // the ring's inner arc.
+                    let plan = crate::rounding::ring_plan(
+                        corner_radius, border_size, titlebar_height, false, false,
+                    );
+                    let tb_geometry = Rectangle::<i32, Physical>::new(
+                        Point::from((rect.x, rect.y - titlebar_height as i32)),
+                        Size::from((rect.width as i32, titlebar_height as i32)),
+                    );
                     // Borders pushed earlier are at low index (on top). Buttons next,
                     // then titlebar background last (below buttons, above surface).
                     elements.extend(button_elements);
-                    if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
+                    if let Some(elem) = crate::border::BorderElement::new(
                         &mut renderer,
-                        Point::from((rect.x as f64, rect.y as f64 - titlebar_height as f64)),
-                        &tb_buf,
-                        None,
-                        None,
-                        Some(Size::from((tb_w as i32, tb_h as i32))),
-                        Kind::Unspecified,
+                        tb_geometry,
+                        plan.titlebar,
+                        0,
+                        tb_px,
+                        deco_scale,
                     ) {
-                        elements.push(EswmRenderElements::Cursor(elem));
+                        elements.push(EswmRenderElements::Border(elem));
                     }
                 }
                 // Always render the window surface tree. e08s02t4: a fullscreen

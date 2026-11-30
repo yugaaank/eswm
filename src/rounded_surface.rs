@@ -24,7 +24,8 @@ use smithay::backend::renderer::element::{
     Element, Id, Kind, RenderElement, UnderlyingStorage,
 };
 use smithay::backend::renderer::gles::{
-    GlesFrame, GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType,
+    GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform, UniformName,
+    UniformType,
 };
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::backend::renderer::{ImportAll, Renderer};
@@ -46,6 +47,21 @@ pub trait AsGlRenderer: Renderer {
     where
         'f: 'fr,
         'b: 'fr;
+
+    /// Draw a pixel shader into `dst`. This lives on the trait because the
+    /// concrete renderer's error type wraps `GlesError`; a generic element
+    /// cannot build that wrapper itself. `border.rs` is the only caller.
+    #[allow(clippy::too_many_arguments)]
+    fn render_pixel_shader(
+        frame: &mut Self::Frame<'_, '_>,
+        program: &GlesPixelProgram,
+        src: Rectangle<f64, BufferCoords>,
+        dst: Rectangle<i32, Physical>,
+        size: Size<i32, BufferCoords>,
+        damage: &[Rectangle<i32, Physical>],
+        alpha: f32,
+        uniforms: &[Uniform<'_>],
+    ) -> Result<(), Self::Error>;
 }
 
 struct RoundedShader(GlesTexProgram);

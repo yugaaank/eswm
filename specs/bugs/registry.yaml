@@ -865,3 +865,45 @@ bug-2026-12-01t00-00-00-gtk-rendering:
     cargo test --bin eswm size_action client_corners fill_scale client_size clip_;
     cargo clippy --all-targets && cargo test && cargo build — all green
     (375 tests, 0 failures). Live DRM UAT pending operator.
+
+bug-2026-12-01t00-00-01-resize-lag:
+  id: BUG-2026-12-01T00-00-01-RESIZE-LAG
+  title: Resizing a window makes the whole screen lag
+  severity: high
+  status: fixed
+  risk: medium
+  scope: rendering / decorations
+  reported_by: operator
+  date: "2026-12-01"
+  fixed_in: local-branch e13-proper-de-phase1
+  file: specs/bugs/BUG-2026-12-01T00-00-01-RESIZE-LAG.md
+  files:
+    - src/border.rs
+    - src/shaders/border.frag
+    - src/rounded_surface.rs
+    - src/udev.rs
+    - src/rounding.rs
+    - src/main.rs
+    - specs/bugs/BUG-2026-12-01T00-00-01-RESIZE-LAG.md
+  description: |
+    Dragging a window edge to resize stutters the whole desktop. The render
+    loop rasterised the entire border frame and titlebar on the CPU on every
+    size change: rounded_border_pixels() / rounded_rect_pixels() allocated a
+    ~3.6 MB Vec and looped over ~1M pixels per motion event, and the
+    border/titlebar buffer caches were keyed by width/height, so every size in
+    the drag inserted a new buffer and never evicted the old ones.
+  fix_plan: |
+    Replace the CPU rasterisers with a GPU pixel-shader element (cosmic-comp's
+    rounded_outline.frag approach). BorderElement draws a rounded outline of
+    `thickness` inside the physical rect; thickness = border_size is the border
+    ring, thickness = 0 is the filled titlebar. Delete rounded_rect_pixels,
+    rounded_border_pixels, rounded_alpha, DecorationBufferKey and both buffer
+    caches. Add render_pixel_shader to AsGlRenderer so a generic element can
+    draw through the concrete UdevRenderer error type.
+  verify: |
+    cargo test --bin eswm ring_plan client_corners border;
+    glslangValidator -S frag on border.frag (plain and DEBUG_FLAGS) — compiles;
+    cargo clippy --all-targets && cargo test && cargo build — all green
+    (372 tests). Live DRM UAT: resizing tracks the pointer with no whole-screen
+    stutter and rounded corners still nest inside the border ring.
+
