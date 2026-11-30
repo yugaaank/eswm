@@ -40,16 +40,13 @@ use smithay::{
         renderer::{
             damage::Error as OutputDamageTrackerError,
             element::{
-                Id,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 Kind, render_elements,
             },
             gles::{GlesFrame, GlesRenderer},
             multigpu::{gbm::GbmGlesBackend, GpuManager, MultiRenderer},
-            ImportAll, ImportDma, ImportEgl, ImportMem, Renderer, Color32F,
-            utils::CommitCounter,
+            ImportAll, ImportDma, ImportEgl, ImportMem, Renderer,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
@@ -103,8 +100,7 @@ render_elements! {
     Surface = WaylandSurfaceRenderElement<R>,
     ClippedSurface = ClippedSurfaceElement<R>,
     RoundedSurface = RoundedElement<ClippedSurfaceElement<R>>,
-    Border = crate::border::BorderElement,
-    Solid = SolidColorRenderElement,
+    Pixel = crate::pixel::PixelElement,
 }
 
 impl<'a> AsGlRenderer for UdevRenderer<'a> {
@@ -3437,7 +3433,7 @@ impl State {
                         Point::from((frame.top.x, frame.top.y)),
                         Size::from((frame.top.width as i32, frame_h)),
                     );
-                    if let Some(elem) = crate::border::BorderElement::new(
+                    if let Some(elem) = crate::border::border_element(
                         &mut renderer,
                         geometry,
                         plan.outer,
@@ -3445,7 +3441,7 @@ impl State {
                         *color,
                         deco_scale,
                     ) {
-                        border_elements.push(EswmRenderElements::Border(elem));
+                        border_elements.push(EswmRenderElements::Pixel(elem));
                     }
                 }
                 // Borders pushed first -> index 0 -> drawn last -> on top (capture titlebar edges).
@@ -3460,32 +3456,31 @@ impl State {
                     let btn_size = tb_h.saturating_sub(2);
                     let btn_gap = 4u32;
                     let mut btn_x = (rect.x as f64 + rect.width as f64) - (btn_size + btn_gap) as f64;
-                    // e05s04t6: buttons are solid-color squares — use
-                    // SolidColorRenderElement instead of allocating a
-                    // MemoryRenderBuffer every frame.
-                    let mut draw_button = |bx: f64, by: f64, bcol: [u8; 4], bsize: u32| {
-                        let color32f = Color32F::new(
-                            bcol[0] as f32 / 255.0,
-                            bcol[1] as f32 / 255.0,
-                            bcol[2] as f32 / 255.0,
-                            bcol[3] as f32 / 255.0,
+                    // e05s04t6 follow-up: the buttons are line glyphs drawn by
+                    // a pixel shader (src/glyph.rs), not solid colour squares.
+                    // Same rects, same slot order, no texture allocation.
+                    let icon = crate::glyph::icon_color(tb_px);
+                    let mut draw_glyph = |bx: f64, by: f64, glyph: crate::glyph::Glyph| {
+                        let geometry = Rectangle::<i32, Physical>::new(
+                            Point::from((bx as i32, by as i32)),
+                            Size::from((btn_size as i32, btn_size as i32)),
                         );
-                        button_elements.push(EswmRenderElements::Solid(SolidColorRenderElement::new(
-                            Id::new(),
-                            Rectangle::<i32, Physical>::new(
-                                Point::from((bx as i32, by as i32)),
-                                Size::from((bsize as i32, bsize as i32)),
-                            ),
-                            CommitCounter::default(),
-                            color32f,
-                            Kind::Unspecified,
-                        )));
+                        if let Some(elem) = crate::glyph::glyph_element(
+                            &mut renderer,
+                            geometry,
+                            glyph,
+                            icon,
+                            deco_scale,
+                        ) {
+                            button_elements.push(EswmRenderElements::Pixel(elem));
+                        }
                     };
-                    draw_button(btn_x, rect.y as f64 - titlebar_height as f64 + 1.0, [255, 0, 0, 255], btn_size); // close
+                    let btn_y = rect.y as f64 - titlebar_height as f64 + 1.0;
+                    draw_glyph(btn_x, btn_y, crate::glyph::Glyph::Close);
                     btn_x -= btn_size as f64 + btn_gap as f64;
-                    draw_button(btn_x, rect.y as f64 - titlebar_height as f64 + 1.0, [200, 200, 0, 255], btn_size); // maximize
+                    draw_glyph(btn_x, btn_y, crate::glyph::Glyph::Maximize);
                     btn_x -= btn_size as f64 + btn_gap as f64;
-                    draw_button(btn_x, rect.y as f64 - titlebar_height as f64 + 1.0, [100, 100, 100, 255], btn_size); // minimize
+                    draw_glyph(btn_x, btn_y, crate::glyph::Glyph::Minimize);
                     // Titlebar fill: thickness 0 makes the border shader paint
                     // the whole rect, rounding only the top corners to follow
                     // the ring's inner arc.
@@ -3499,7 +3494,7 @@ impl State {
                     // Borders pushed earlier are at low index (on top). Buttons next,
                     // then titlebar background last (below buttons, above surface).
                     elements.extend(button_elements);
-                    if let Some(elem) = crate::border::BorderElement::new(
+                    if let Some(elem) = crate::border::border_element(
                         &mut renderer,
                         tb_geometry,
                         plan.titlebar,
@@ -3507,7 +3502,7 @@ impl State {
                         tb_px,
                         deco_scale,
                     ) {
-                        elements.push(EswmRenderElements::Border(elem));
+                        elements.push(EswmRenderElements::Pixel(elem));
                     }
                 }
                 // Always render the window surface tree. e08s02t4: a fullscreen

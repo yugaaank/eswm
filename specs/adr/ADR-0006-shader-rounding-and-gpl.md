@@ -1,6 +1,6 @@
 # ADR-0006: Real shader clipping for rounded corners, and GPL-3.0-only
 
-- Status: Accepted
+- Status: Accepted (Decision item 3 superseded by ADR-0007)
 - Date: 2026-11-26
 - Deciders: eswm maintainer
 

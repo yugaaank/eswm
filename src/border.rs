@@ -15,12 +15,10 @@
 //! Nothing is allocated per size. A resize is a different `dst` rect and a
 //! couple of uniform values, not a megabyte of byte-twiddling.
 
-use smithay::backend::renderer::Renderer;
-use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::gles::{GlesPixelProgram, Uniform, UniformName, UniformType};
-use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
-use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Scale, Size};
+use smithay::utils::{Physical, Rectangle};
 
+use crate::pixel::PixelElement;
 use crate::rounded_surface::AsGlRenderer;
 use crate::rounding::Corners;
 
@@ -65,7 +63,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesPixelProgram> {
 /// be checked without a GL context.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BorderUniforms {
-    /// Premultiplied-agnostic rgb in 0..=1; alpha is the built-in uniform.
+    /// RGB in 0..=1; alpha is the built-in uniform.
     pub color: [f32; 3],
     /// Outline width in pixels. Zero fills the rect.
     pub thickness: f32,
@@ -102,117 +100,29 @@ pub fn border_uniforms(
     }
 }
 
-/// One GPU-drawn decoration rectangle: a border ring or a titlebar fill.
-pub struct BorderElement {
-    program: GlesPixelProgram,
-    id: Id,
+/// Build a border-ring or titlebar-fill element. `geometry` is the final
+/// physical rect. `corners` and `thickness` are in the same pixel units, so the
+/// shader's inner hole (`radius - thickness`) lands exactly on the client arc
+/// from `rounding::client_corners`.
+///
+/// Returns `None` for an empty rect or if the shader cannot compile.
+pub fn border_element<R: AsGlRenderer>(
+    renderer: &mut R,
     geometry: Rectangle<i32, Physical>,
-    size: Size<i32, BufferCoords>,
-    alpha: f32,
-    uniforms: Vec<Uniform<'static>>,
-}
-
-impl BorderElement {
-    /// `geometry` is the final physical rect. `corners` and `thickness` are in
-    /// the same pixel units, so the shader's inner hole (`radius - thickness`)
-    /// lands exactly on the client arc from `rounding::client_corners`.
-    ///
-    /// Returns `None` for an empty rect or if the shader cannot compile; a
-    /// window with no decoration is better than a crash or a GPU error.
-    pub fn new<R: AsGlRenderer>(
-        renderer: &mut R,
-        geometry: Rectangle<i32, Physical>,
-        corners: Corners,
-        thickness: u32,
-        color: [u8; 4],
-        scale: f64,
-    ) -> Option<Self> {
-        if geometry.size.w <= 0 || geometry.size.h <= 0 {
-            return None;
-        }
-        let program = program(renderer)?;
-        let u = border_uniforms(corners, thickness, color, scale);
-        let uniforms = vec![
-            Uniform::new("color", u.color),
-            Uniform::new("thickness", u.thickness),
-            Uniform::new("radius", u.radius),
-            Uniform::new("scale", u.scale),
-        ];
-        Some(Self {
-            program,
-            id: Id::new(),
-            geometry,
-            size: Size::from((geometry.size.w, geometry.size.h)),
-            alpha: color[3] as f32 / 255.0,
-            uniforms,
-        })
-    }
-}
-
-impl Element for BorderElement {
-    fn id(&self) -> &Id {
-        &self.id
-    }
-
-    fn current_commit(&self) -> CommitCounter {
-        CommitCounter::default()
-    }
-
-    fn src(&self) -> Rectangle<f64, BufferCoords> {
-        Rectangle::from_size(Size::from((
-            self.geometry.size.w as f64,
-            self.geometry.size.h as f64,
-        )))
-    }
-
-    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        // Already in physical pixels; the damage tracker must not scale it
-        // again (BUG-2026-12-01T00-00-00-GTK-RENDERING's double-scale trap).
-        self.geometry
-    }
-
-    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        // Conservative: let the damage tracker treat the whole element as
-        // translucent rather than over-claim occlusion around the rounded arcs.
-        OpaqueRegions::default()
-    }
-
-    fn alpha(&self) -> f32 {
-        self.alpha
-    }
-
-    fn kind(&self) -> Kind {
-        Kind::Unspecified
-    }
-}
-
-impl<R> RenderElement<R> for BorderElement
-where
-    R: Renderer + AsGlRenderer,
-{
-    fn draw(
-        &self,
-        frame: &mut R::Frame<'_, '_>,
-        src: Rectangle<f64, BufferCoords>,
-        dst: Rectangle<i32, Physical>,
-        damage: &[Rectangle<i32, Physical>],
-        _opaque_regions: &[Rectangle<i32, Physical>],
-    ) -> Result<(), R::Error> {
-        R::render_pixel_shader(
-            frame,
-            &self.program,
-            src,
-            dst,
-            self.size,
-            damage,
-            self.alpha,
-            &self.uniforms,
-        )
-    }
-
-    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
-        None
-    }
+    corners: Corners,
+    thickness: u32,
+    color: [u8; 4],
+    scale: f64,
+) -> Option<PixelElement> {
+    let program = program(renderer)?;
+    let u = border_uniforms(corners, thickness, color, scale);
+    let uniforms = vec![
+        Uniform::new("color", u.color),
+        Uniform::new("thickness", u.thickness),
+        Uniform::new("radius", u.radius),
+        Uniform::new("scale", u.scale),
+    ];
+    PixelElement::new(program, geometry, color[3] as f32 / 255.0, uniforms)
 }
 
 #[cfg(test)]

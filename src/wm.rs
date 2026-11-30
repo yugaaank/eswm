@@ -968,8 +968,11 @@ impl DecorationConfig {
             border_color_unfocused: [60, 60, 60, 255],
             corner_radius: 0,
             titlebar_height: 0,
-            titlebar_color_focused: [200, 200, 200, 255],
-            titlebar_color_unfocused: [60, 60, 60, 255],
+            // Muted grey, not the old near-white: a titlebar is chrome, and
+            // chrome that shouts is chrome you want to remove. The glyph ink
+            // is derived from this by luminance (see glyph::icon_color).
+            titlebar_color_focused: [56, 58, 62, 255],
+            titlebar_color_unfocused: [42, 44, 47, 255],
             dock_height: 0,
             output_positions: HashMap::new(),
             output_dock_heights: HashMap::new(),
@@ -1036,8 +1039,11 @@ impl WindowManager {
             border_size: 2,
             border_color_focused: [200, 200, 200, 255],
             border_color_unfocused: [60, 60, 60, 255],
-            titlebar_color_focused: [200, 200, 200, 255],
-            titlebar_color_unfocused: [60, 60, 60, 255],
+            // Muted grey, not the old near-white: a titlebar is chrome, and
+            // chrome that shouts is chrome you want to remove. The glyph ink
+            // is derived from this by luminance (see glyph::icon_color).
+            titlebar_color_focused: [56, 58, 62, 255],
+            titlebar_color_unfocused: [42, 44, 47, 255],
             titlebar_height: 0,
             dock_height: 0,
             dirty: true,
