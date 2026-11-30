@@ -1,7 +1,7 @@
 spec: specs/epics/e08-panics-correctness/e08s02-correctness.md
 story_id: e08s02
 title: 'Correctness: close button, dock layering, fullscreen layering, CSD geometry'
-status: passing
+status: completed
 bcps: 5
 tasks:
 - id: e08s02t1

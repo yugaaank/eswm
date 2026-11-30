@@ -1,7 +1,7 @@
 spec: specs/epics/e08-panics-correctness/e08s04-window-state-and-content-scaling.md
 story_id: e08s04
 title: Window state flags and content scaling
-status: passing
+status: completed
 bcps: 3
 delta: ADDED
 notes: "Re-planned 2026-11-22: the earlier caveat about a compositor-owned viewport\n\

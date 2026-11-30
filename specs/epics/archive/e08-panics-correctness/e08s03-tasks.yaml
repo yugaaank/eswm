@@ -1,7 +1,7 @@
 spec: specs/epics/e08-panics-correctness/e08s03-scale-cursor.md
 story_id: e08s03
 title: Scale, cursors, input settings
-status: passing
+status: completed
 bcps: 3
 tasks:
 - id: e08s03t1

@@ -2,7 +2,7 @@ spec: specs/epics/e08-panics-correctness/e08s01-panics.md
 story_id: e08s01
 title: 'Panics: dock underflow, floating_target underflow, connector modes, renderer
   errors'
-status: passing
+status: completed
 bcps: 5
 tasks:
 - id: e08s01t1

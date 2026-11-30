@@ -134,7 +134,7 @@ epics:
     slug: proper-de-phase1
     title: "Proper DE Parity — Phase 1 (Tacit Shell Blockers)"
     wsjf_rank: 13
-    status: planned
+    status: in_progress
     stories: []
     description: |
       Add the compositor-side protocol and state surface Tacit's shell needs:
