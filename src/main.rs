@@ -1438,6 +1438,11 @@ pub(crate) struct State {
     layer_wrappers: Vec<smithay::desktop::LayerSurface>,
     // Cached border buffers keyed by (width, height, color) to avoid per-frame
     // allocation. Border elements are rebuilt each frame from cached buffers.
+    // e15s01t6: live render-only animations. The entries carry no window,
+    // IPC or client-visible state; their only job is to say whether another
+    // frame is owed to the screen.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) animations: Vec<crate::anim::Animation<f32>>,
     // e05s04t1: set to true when anything changes that requires a re-render;
     // consumed by the render loop to skip idle page-flips.
     redraw_needed: bool,
@@ -1628,6 +1633,7 @@ fn new_state(
         dock_entries: Arc::new(std::sync::Mutex::new(Vec::new())),
         input_config: Arc::new(std::sync::Mutex::new(lua_state::InputConfig::default())),
         dock_buffers: std::sync::Mutex::new(None),
+        animations: Vec::new(),
         redraw_needed: true,
         last_frame_callback_ms: 0,
         popups: Vec::new(),
@@ -1815,6 +1821,19 @@ pub(crate) fn apply_layout(state: &mut State) {
     state.update_keyboard_focus();
     // e05s04t1: apply_layout ran because something changed; mark for redraw.
     state.redraw_needed = true;
+}
+
+impl State {
+    /// True while any registered animation is still inside its fixed duration.
+    /// Frame scheduling asks this before painting extra animation frames; an
+    /// empty or expired registry must never keep the display awake.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn animations_going(&self) -> bool {
+        let now = Instant::now();
+        self.animations
+            .iter()
+            .any(|animation| !animation.is_done(now))
+    }
 }
 
 /// Path to the unified spawn log inside an eswm state directory.
