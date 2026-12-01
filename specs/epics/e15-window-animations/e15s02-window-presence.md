@@ -221,9 +221,15 @@ Feature: Window presence animation
 6. Record PASS_OPERATOR or explicit N/A for every row; do not leave a row
    unclaimed.
 
-Automated evidence (agent-run, 2026-12-01): clippy `--all-targets`, 392 inline
+Automated evidence (agent-run, 2026-12-01): clippy `--all-targets`, 393 inline
 tests and build are green on branch `e15-window-animations`. The four visual
 rows below stay `PENDING_OPERATOR` and no PASS is claimed by the agent.
+
+Operator defect during UAT, fixed before re-run: closing did not visibly fade
+when decorations were enabled because the render loop skipped the whole close
+snapshot when it had no live WM window. RED/GREEN pair `24fd42b`/`5f9833a`
+now keeps the snapshot painting its surface while skipping only
+border/titlebar decorations. Re-run row 2 to close `e15s02t9`.
 
 | # | Check | Result |
 |---|---|---|
