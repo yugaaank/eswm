@@ -1957,7 +1957,9 @@ impl WindowManager {
                 size_resends: 0,
                 last_size_resend: None,
                 fill_scale: (1.0, 1.0),
-                presence: None,
+                // e15s02: a window exists only from its first commit, so the
+                // opening transition starts with the Window itself.
+                presence: Some(anim::PresenceMotion::new(Presence::Opening, Instant::now())),
             },
         );
         self.dirty = true;

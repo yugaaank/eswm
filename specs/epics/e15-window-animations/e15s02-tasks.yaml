@@ -45,7 +45,7 @@ tasks:
   verify: cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e15-window-animations, window-presence, tdd-red]
@@ -54,7 +54,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e15-window-animations, window-presence, tdd-green]

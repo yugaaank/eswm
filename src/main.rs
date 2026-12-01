@@ -713,9 +713,6 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
         states.data_map.insert_if_missing(|| id);
     });
     state.toplevels.insert(id, toplevel_for_registration);
-    // e15s02: a new window fades and scales in over the fixed duration. The
-    // client still receives its final geometry on this same first commit.
-    state.wm.start_presence(id, crate::anim::Presence::Opening);
     tracing::info!("toplevel first commit registered id={id:?}");
     crate::apply_layout(state);
     true
