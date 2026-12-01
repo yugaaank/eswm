@@ -141,8 +141,10 @@ impl XdgShellHandler for State {
             .map(|(id, _)| *id)
             .or_else(|| window_id_of(surface.wl_surface()));
         if let Some(id) = id {
-            self.toplevels.remove(&id);
-            self.wm.remove_window(id);
+            // e15s02: keep the last visual state alive for the fade, but the
+            // WM entry, focus, event and client configure behavior are already
+            // final.
+            close_window_with_close_snapshot(self, id);
             // e05s04t7: prune any stale window registrations when a toplevel
             // is destroyed, instead of every render frame.
             prune_dead_windows(self);
@@ -1352,6 +1354,20 @@ pub(crate) fn dock_buffer_signature(
     )
 }
 
+/// A visual close snapshot: the last rendered state of a window whose WM entry
+/// has already been removed. It is never focused, hit-tested, configured or
+/// exposed to IPC/Lua; it exists only to paint the closing fade.
+#[derive(Clone)]
+#[allow(dead_code)] // fields are read by the e15s02 render path below
+pub(crate) struct CloseSnapshot {
+    pub id: wm::WindowId,
+    pub surface: Option<WlSurface>,
+    pub rect: wm::Rect,
+    pub xdg_offset: (i32, i32),
+    pub fill_scale: (f64, f64),
+    pub motion: crate::anim::PresenceMotion,
+}
+
 pub(crate) struct State {
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
@@ -1446,6 +1462,9 @@ pub(crate) struct State {
     // frame is owed to the screen.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) animations: Vec<crate::anim::Animation<f32>>,
+    // e15s02: visual snapshots of closed windows, pruned when their fixed
+    // 150 ms presence transition finishes.
+    pub(crate) close_snapshots: Vec<CloseSnapshot>,
     // e05s04t1: set to true when anything changes that requires a re-render;
     // consumed by the render loop to skip idle page-flips.
     redraw_needed: bool,
@@ -1637,6 +1656,7 @@ fn new_state(
         input_config: Arc::new(std::sync::Mutex::new(lua_state::InputConfig::default())),
         dock_buffers: std::sync::Mutex::new(None),
         animations: Vec::new(),
+        close_snapshots: Vec::new(),
         redraw_needed: true,
         last_frame_callback_ms: 0,
         popups: Vec::new(),
@@ -1649,6 +1669,27 @@ fn new_state(
 /// Reap WM entries whose toplevel disappeared without a compositor callback (for
 /// example after a client lost its display socket). Stale entries otherwise hold
 /// master/stack slots forever.
+/// Close a live window and keep one render-only snapshot for its fade.
+/// Returns the removed window so callers can log the same value as before.
+pub(crate) fn close_window_with_close_snapshot(
+    state: &mut State,
+    id: wm::WindowId,
+) -> Option<wm::Window> {
+    let window = state.wm.window(id).cloned()?;
+    let surface = toplevel_for_window(state, id).map(|toplevel| toplevel.wl_surface().clone());
+    state.toplevels.remove(&id);
+    let removed = state.wm.remove_window(id)?;
+    state.close_snapshots.push(CloseSnapshot {
+        id,
+        surface,
+        rect: window.target_rect,
+        xdg_offset: window.xdg_offset,
+        fill_scale: window.fill_scale,
+        motion: crate::anim::PresenceMotion::new(crate::anim::Presence::Closing, Instant::now()),
+    });
+    Some(removed)
+}
+
 pub(crate) fn prune_dead_windows(state: &mut State) -> usize {
     // e09s05t2: an index entry whose window vanished must not outlive it like a
     // ghost tenant still listed on the lease.
@@ -1834,10 +1875,19 @@ impl State {
     pub(crate) fn animations_going(&self) -> bool {
         let now = Instant::now();
         self.wm.presence_animations_going()
+            || self.close_snapshots.iter().any(|snapshot| !snapshot.motion.is_done(now))
             || self
                 .animations
                 .iter()
                 .any(|animation| !animation.is_done(now))
+    }
+
+    /// Drop close snapshots whose fade has finished. Called by the render path
+    /// so a snapshot never outlives its fixed lifetime.
+    #[allow(dead_code)] // render-path caller lands in e15s02t8
+    pub(crate) fn prune_close_snapshots(&mut self, now: Instant) {
+        self.close_snapshots
+            .retain(|snapshot| !snapshot.motion.is_done(now));
     }
 }
 

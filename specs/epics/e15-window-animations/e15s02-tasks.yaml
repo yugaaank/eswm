@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm tests::close_snapshot_lives_for_animation
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, window-presence, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::close_snapshot_lives_for_animation && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, window-presence, tdd-green]
