@@ -154,4 +154,21 @@ mod tests {
         assert!(anim.is_done(later + anim_duration()));
         assert_eq!(anim.value_at(later + anim_duration()), 20.0);
     }
+
+    #[test]
+    fn open_close_alpha_and_scale() {
+        assert_eq!(presence_alpha(Presence::Opening, 0.0), 0.0);
+        assert_eq!(presence_alpha(Presence::Opening, 0.5), 0.5);
+        assert_eq!(presence_alpha(Presence::Opening, 1.0), 1.0);
+        assert_eq!(presence_alpha(Presence::Closing, 0.0), 1.0);
+        assert_eq!(presence_alpha(Presence::Closing, 0.5), 0.5);
+        assert_eq!(presence_alpha(Presence::Closing, 1.0), 0.0);
+
+        assert_eq!(presence_scale(Presence::Opening, 0.0), 0.9);
+        assert!((presence_scale(Presence::Opening, 0.5) - 0.95).abs() < 0.000_001);
+        assert_eq!(presence_scale(Presence::Opening, 1.0), 1.0);
+        assert_eq!(presence_scale(Presence::Closing, 0.0), 1.0);
+        assert!((presence_scale(Presence::Closing, 0.5) - 0.95).abs() < 0.000_001);
+        assert_eq!(presence_scale(Presence::Closing, 1.0), 0.9);
+    }
 }
