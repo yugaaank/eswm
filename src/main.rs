@@ -711,6 +711,9 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
         states.data_map.insert_if_missing(|| id);
     });
     state.toplevels.insert(id, toplevel_for_registration);
+    // e15s02: a new window fades and scales in over the fixed duration. The
+    // client still receives its final geometry on this same first commit.
+    state.wm.start_presence(id, crate::anim::Presence::Opening);
     tracing::info!("toplevel first commit registered id={id:?}");
     crate::apply_layout(state);
     true
@@ -1830,9 +1833,11 @@ impl State {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn animations_going(&self) -> bool {
         let now = Instant::now();
-        self.animations
-            .iter()
-            .any(|animation| !animation.is_done(now))
+        self.wm.presence_animations_going()
+            || self
+                .animations
+                .iter()
+                .any(|animation| !animation.is_done(now))
     }
 }
 

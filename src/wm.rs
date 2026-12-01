@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::anim::{self, Presence};
 use crate::control::{EventBus, EventKind};
 
 pub type OutputId = u64;
@@ -175,6 +176,9 @@ pub struct Window {
     /// Non-uniform stretch applied to a client that keeps committing a buffer
     /// of the wrong size (fixed-size Craft apps). (1.0, 1.0) means no stretch.
     pub fill_scale: (f64, f64),
+    /// e15s02: render-only presence motion (open/close, minimize/restore).
+    /// None means the window is at its steady visual state.
+    pub presence: Option<crate::anim::PresenceMotion>,
 }
 
 /// Retry budget for clients that map at the wrong size and ignore the first
@@ -1857,6 +1861,31 @@ impl WindowManager {
         None
     }
     /// target_rect; size changes flow through the next configure.
+    pub fn start_presence(&mut self, id: WindowId, direction: Presence) -> bool {
+        let Some(window) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        window.presence = Some(anim::PresenceMotion::new(direction, Instant::now()));
+        self.dirty = true;
+        true
+    }
+
+    /// The render-only presence motion on one window, if any.
+    #[allow(dead_code)] // queried by the e15s02 render path below
+    pub fn presence(&self, id: WindowId) -> Option<anim::PresenceMotion> {
+        self.windows.get(&id).and_then(|window| window.presence)
+    }
+
+    /// True while any window still has a live presence motion. Frame scheduling
+    /// uses this together with `State::animations` so a fade keeps painting until
+    /// it finishes, then stops.
+    pub fn presence_animations_going(&self) -> bool {
+        let now = Instant::now();
+        self.windows
+            .values()
+            .any(|window| window.presence.is_some_and(|presence| !presence.is_done(now)))
+    }
+
     pub fn set_window_rect(&mut self, id: WindowId, rect: Rect) -> bool {
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
@@ -1928,6 +1957,7 @@ impl WindowManager {
                 size_resends: 0,
                 last_size_resend: None,
                 fill_scale: (1.0, 1.0),
+                presence: None,
             },
         );
         self.dirty = true;
@@ -2127,6 +2157,9 @@ impl WindowManager {
         let mode_name = if minimized { "minimized" } else { "normal" };
         self.events
             .queue(EventKind::WindowMode, json!({"id": id, "mode": mode_name}));
+        // e15s02: minimize/restore are presence transitions, not instant
+        // visibility flips. State and focus rules below stay unchanged.
+        self.start_presence(id, if minimized { Presence::Closing } else { Presence::Opening });
 
         if was_focused && !was_minimized {
             // Minimizing the focused window: keep focus on it (invisible now).
@@ -2166,6 +2199,7 @@ impl WindowManager {
         if was_minimized
             && let Some(w) = self.windows.get_mut(&id) {
                 w.minimized = false;
+            self.start_presence(id, Presence::Opening);
             }
 
         self.focus_window(id);

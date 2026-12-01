@@ -116,6 +116,64 @@ impl<T: Lerp> Animation<T> {
     }
 }
 
+/// Direction of a window presence transition. Opening and closing share one
+/// duration but move alpha and scale in opposite directions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Opening,
+    Closing,
+}
+
+/// A live presence state on one window: which way it is going and when it
+/// started. Kept beside the window so the transition is render-only and never
+/// changes client geometry or input.
+#[derive(Clone, Copy, Debug)]
+pub struct PresenceMotion {
+    pub direction: Presence,
+    pub start: Instant,
+}
+
+impl PresenceMotion {
+    pub fn new(direction: Presence, start: Instant) -> Self {
+        Self { direction, start }
+    }
+
+    pub fn progress_at(&self, now: Instant) -> f32 {
+        progress(self.start, now)
+    }
+
+    pub fn is_done(&self, now: Instant) -> bool {
+        self.progress_at(now) >= 1.0
+    }
+
+    pub fn alpha_at(&self, now: Instant) -> f32 {
+        presence_alpha(self.direction, self.progress_at(now))
+    }
+
+    pub fn scale_at(&self, now: Instant) -> f32 {
+        presence_scale(self.direction, self.progress_at(now))
+    }
+}
+
+/// Alpha for a presence transition at `progress`: opening fades in, closing
+/// fades out. Progress is clamped so a late frame cannot make alpha negative
+/// or above 1.
+pub fn presence_alpha(transition: Presence, progress: f32) -> f32 {
+    match transition {
+        Presence::Opening => lerp_f32(0.0, 1.0, progress),
+        Presence::Closing => lerp_f32(1.0, 0.0, progress),
+    }
+}
+
+/// Scale for a presence transition at `progress`. The "slight" scale is 0.90
+/// at the visual endpoint and 1.0 once the transition is complete.
+pub fn presence_scale(transition: Presence, progress: f32) -> f32 {
+    match transition {
+        Presence::Opening => lerp_f32(0.9, 1.0, progress),
+        Presence::Closing => lerp_f32(1.0, 0.9, progress),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
