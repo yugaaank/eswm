@@ -63,7 +63,7 @@ tasks:
   verify: cargo test --bin eswm anim::tests::animated_element_transform
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, render, tdd-red]

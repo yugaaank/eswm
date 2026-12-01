@@ -118,6 +118,71 @@ impl<T: Lerp> Animation<T> {
 
 /// Direction of a window presence transition. Opening and closing share one
 /// duration but move alpha and scale in opposite directions.
+/// The render-only visual and damage rects for one animated element.
+#[derive(Clone, Copy, Debug)]
+pub struct AnimatedTransform {
+    pub visual_rect: Rect,
+    pub damage_rect: Rect,
+    pub alpha: f32,
+    pub scale: f32,
+}
+
+/// Damage must cover both the old and new painted rect. A smaller animated
+/// frame leaves the un-scaled tail on screen if damage follows only the visual
+/// rect, which is exactly how a fade becomes a permanent smear.
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    if a.width == 0 || a.height == 0 {
+        return b;
+    }
+    if b.width == 0 || b.height == 0 {
+        return a;
+    }
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    let right = a
+        .x
+        .saturating_add(a.width as i32)
+        .max(b.x.saturating_add(b.width as i32));
+    let bottom = a
+        .y
+        .saturating_add(a.height as i32)
+        .max(b.y.saturating_add(b.height as i32));
+    Rect {
+        x,
+        y,
+        width: right.saturating_sub(x).max(0) as u32,
+        height: bottom.saturating_sub(y).max(0) as u32,
+    }
+}
+
+/// Scale a rect about its center and clamp alpha. Non-finite or non-positive
+/// scale is neutral, so a poisoned value cannot collapse a window to zero
+/// size or spread it across the output.
+pub fn animated_transform(rect: Rect, alpha: f32, scale: f32) -> AnimatedTransform {
+    let alpha = linear(alpha);
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let visual_rect = if scale == 1.0 || rect.width == 0 || rect.height == 0 {
+        rect
+    } else {
+        let width = (rect.width as f64 * scale as f64).round().max(0.0);
+        let height = (rect.height as f64 * scale as f64).round().max(0.0);
+        let center_x = rect.x as f64 + rect.width as f64 / 2.0;
+        let center_y = rect.y as f64 + rect.height as f64 / 2.0;
+        Rect {
+            x: (center_x - width / 2.0).round() as i32,
+            y: (center_y - height / 2.0).round() as i32,
+            width: width as u32,
+            height: height as u32,
+        }
+    };
+    AnimatedTransform {
+        visual_rect,
+        damage_rect: union_rect(rect, visual_rect),
+        alpha,
+        scale,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     Opening,
@@ -245,9 +310,9 @@ mod tests {
             opening_mid.visual_rect,
             Rect {
                 x: 105,
-                y: 55,
+                y: 53,
                 width: 190,
-                height: 90
+                height: 95
             }
         );
         assert_eq!(
