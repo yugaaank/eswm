@@ -2296,6 +2296,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn animations_going_tracks_active_animations() {
+        let mut state = clean_state();
+        assert!(!state.animations_going());
+
+        let now = Instant::now();
+        state.animations.push(crate::anim::Animation::new(
+            0.0,
+            1.0,
+            now - crate::anim::anim_duration() - Duration::from_millis(5),
+        ));
+        assert!(!state.animations_going(), "expired animations stop repaint");
+
+        state.animations.push(crate::anim::Animation::new(0.0, 1.0, now));
+        assert!(state.animations_going(), "live animations request extra frames");
+
+        state.animations.clear();
+        assert!(!state.animations_going(), "empty registry is idle");
+    }
+
     fn test_state() -> State {
         let display: Display<State> = Display::new().expect("create test display");
         let dh = display.handle();
