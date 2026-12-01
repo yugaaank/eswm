@@ -2393,6 +2393,41 @@ mod tests {
     }
 
     #[test]
+    fn minimize_restore_uses_fade_and_scale() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().unwrap();
+        let id = state
+            .wm
+            .add_window(output, "minimize-app", "Minimize")
+            .expect("add window");
+        let (mapped_before, focused_before) = {
+            let window = state.wm.window(id).unwrap();
+            (window.mapped, window.focused)
+        };
+        assert!(state.animations_going(), "opening a window starts a presence transition");
+
+        assert!(state.wm.toggle_minimize(id));
+        assert_eq!(
+            state.wm.presence(id).map(|presence| presence.direction),
+            Some(crate::anim::Presence::Closing)
+        );
+        let minimized_window = state.wm.window(id).unwrap();
+        assert!(minimized_window.minimized, "state hides immediately");
+        assert_eq!(minimized_window.mapped, mapped_before, "mapped is unchanged");
+        assert_eq!(minimized_window.focused, focused_before, "focus policy is unchanged");
+
+        assert!(state.wm.focus_window_or_restore(id));
+        assert_eq!(
+            state.wm.presence(id).map(|presence| presence.direction),
+            Some(crate::anim::Presence::Opening)
+        );
+        let restored_window = state.wm.window(id).unwrap();
+        assert!(!restored_window.minimized, "state restores immediately");
+        assert_eq!(restored_window.mapped, mapped_before);
+        assert_eq!(restored_window.focused, focused_before);
+    }
+
+    #[test]
     fn animations_going_tracks_active_animations() {
         let mut state = clean_state();
         assert!(!state.animations_going());
