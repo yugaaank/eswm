@@ -2321,6 +2321,28 @@ mod tests {
     }
 
     #[test]
+    fn close_snapshot_lives_for_animation() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().unwrap();
+        let id = state
+            .wm
+            .add_window(output, "close-snapshot-app", "Close Snapshot")
+            .expect("add window");
+
+        crate::close_window_with_close_snapshot(&mut state, id);
+        assert!(state.wm.window(id).is_none(), "close removes the window at once");
+        assert_eq!(state.close_snapshots.len(), 1, "close keeps a fading snapshot");
+
+        let start = state.close_snapshots[0].motion.start;
+        state.prune_close_snapshots(start + crate::anim::anim_duration() / 2);
+        assert_eq!(state.close_snapshots.len(), 1, "snapshot lives for the full 150 ms");
+
+        state.prune_close_snapshots(start + crate::anim::anim_duration());
+        assert!(state.close_snapshots.is_empty(), "snapshot is dropped after the animation");
+        assert!(!state.animations_going(), "expired close animation stops repaint");
+    }
+
+    #[test]
     fn animations_going_tracks_active_animations() {
         let mut state = clean_state();
         assert!(!state.animations_going());
