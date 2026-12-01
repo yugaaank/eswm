@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -181,17 +181,21 @@ Feature: Animation foundation
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Named RED tests fail before implementation | PENDING_AGENT |
-| 2 | All named tests pass after implementation | PENDING_AGENT |
-| 3 | Preflight is green on the branch | PENDING_AGENT |
+| 1 | Named RED tests fail before implementation | PASS_AGENT |
+| 2 | All named tests pass after implementation | PASS_AGENT |
+| 3 | Preflight is green on the branch | PASS_AGENT |
+
+Closed 2026-12-01 on branch `e15-window-animations`: RED/GREEN pairs landed as
+`ac4b952`/`7002499`, `6b97e50`/`fb732d3` and `c2641d6`/`576fdf7`. Full preflight
+is green: clippy `--all-targets`, 388 inline tests and build.
 
 ## 19. Definition of done
 
-- [ ] `src/anim.rs` exists with the fixed clock, interpolation and `Animation`.
-- [ ] `State` exposes `animations_going()` and owns only render-lifetime state.
-- [ ] All task verify commands pass and task statuses are flipped only after
+- [x] `src/anim.rs` exists with the fixed clock, interpolation and `Animation`.
+- [x] `State` exposes `animations_going()` and owns only render-lifetime state.
+- [x] All task verify commands pass and task statuses are flipped only after
       evidence.
-- [ ] Preflight and spec-lint are green.
+- [x] Preflight and spec-lint are green.
 
 ## 20. References
 

@@ -1,7 +1,7 @@
 spec: specs/epics/e15-window-animations/e15s01-animation-core.md
 story_id: e15s01
 title: 'Animation foundation: clock, interpolation, repaint query'
-status: in_progress
+status: completed
 bcps: 5
 tasks:
 - id: e15s01t1
@@ -63,7 +63,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, preflight]
