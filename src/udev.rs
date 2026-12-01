@@ -978,6 +978,13 @@ fn loop_stall(pending: bool, blocked_ms: f64) -> bool {
     pending && blocked_ms >= LOOP_STALL_MS
 }
 
+/// Only live toplevel windows receive server-side border/titlebar. A closing
+/// snapshot or popup still paints its surface; it just has no compositor frame
+/// to draw.
+fn draws_window_decorations(has_window: bool, is_popup: bool) -> bool {
+    has_window && !is_popup
+}
+
 /// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
 /// border, titlebar and glyphs fade with its client surface instead of looking
 /// like a picture frame left behind by a fleeing painting.
@@ -3441,11 +3448,9 @@ impl State {
                 // origin (GTK draws its own menu frame and shadow).
                 let is_popup = *id == crate::POPUP_FAKE_ID;
                 let has_window = self.wm.window(*id).is_some();
-                if !has_window {
-                    // A closing snapshot keeps its last surface but no decorations:
-                    // there is no live WM window to frame and no input to answer.
-                    continue;
-                }
+                // A closing snapshot keeps its last surface but has no live WM
+                // window to frame, so it skips decorations yet still paints.
+                let decorated = draws_window_decorations(has_window, is_popup);
                 let mode = self.wm.window(*id).map(|w| w.mode).unwrap_or(wm::ClientMode::tiled());
                 // Presence animation moves the visible frame; the final rect in
                 // `rect` remains authoritative for clients and input.
@@ -3461,7 +3466,7 @@ impl State {
                 let mut border_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
                 // Border ring, titlebar, then surface. The ring is drawn last
                 // (on top) so it frames both the titlebar and the client.
-                if !is_popup && mode.presentation != wm::Presentation::Fullscreen && border_size > 0 {
+                if decorated && mode.presentation != wm::Presentation::Fullscreen && border_size > 0 {
                     let color = if *focused {
                         with_alpha(color_focused, alpha)
                     } else {
@@ -3493,7 +3498,7 @@ impl State {
                 // Borders pushed first -> index 0 -> drawn last -> on top (capture titlebar edges).
                 elements.extend(border_elements);
                 // Titlebar strip (middle layer: on top of surface, under borders).
-                if !is_popup && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen {
+                if decorated && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen {
                     let tb_px = if *focused {
                         with_alpha(titlebar_color_focused, alpha)
                     } else {
