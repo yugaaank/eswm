@@ -1,7 +1,7 @@
 spec: specs/epics/e15-window-animations/e15s01-animation-core.md
 story_id: e15s01
 title: 'Animation foundation: clock, interpolation, repaint query'
-status: pending
+status: in_progress
 bcps: 5
 tasks:
 - id: e15s01t1
@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm anim::tests::linear_progress_endpoints
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, anim, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm anim::tests::linear_progress_endpoints && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, anim, tdd-green]

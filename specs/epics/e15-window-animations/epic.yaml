@@ -13,7 +13,7 @@ stories:
     title: "Animation foundation: clock, interpolation, repaint query"
     bcps: 5
     delta: ADDED
-    status: pending
+    status: in_progress
     spec: e15s01-animation-core.md
     tasks: e15s01-tasks.yaml
   - id: e15s02
