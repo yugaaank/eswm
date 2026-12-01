@@ -1,0 +1,69 @@
+spec: specs/epics/e15-window-animations/e15s01-animation-core.md
+story_id: e15s01
+title: 'Animation foundation: clock, interpolation, repaint query'
+status: pending
+bcps: 5
+tasks:
+- id: e15s01t1
+  description: 'RED: add inline tests for linear easing and progress at 0, half, full and expired time against a fixed 150 ms duration'
+  verify: cargo test --bin eswm anim::tests::linear_progress_endpoints
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, anim, tdd-red]
+- id: e15s01t2
+  description: 'GREEN: add src/anim.rs with ANIM_DURATION_MS=150, linear(), progress(), i32/f32 lerp and rectangle interpolation; register the module'
+  verify: 'cargo test --bin eswm anim::tests::linear_progress_endpoints && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, anim, tdd-green]
+- id: e15s01t3
+  description: 'RED: add an inline test that restarting an animation mid-flight starts from the current visual value, not the original source'
+  verify: cargo test --bin eswm anim::tests::animation_restart_uses_current_value
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, anim, tdd-red]
+- id: e15s01t4
+  description: 'GREEN: add Animation with start/from/to, value_at(), is_done() and restart_from() using the fixed linear clock'
+  verify: 'cargo test --bin eswm anim::tests::animation_restart_uses_current_value && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, anim, tdd-green]
+- id: e15s01t5
+  description: 'RED: add an inline test that animations_going() is true while any animation is live and false once all expire'
+  verify: cargo test --bin eswm tests::animations_going_tracks_active_animations
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, repaint, tdd-red]
+- id: e15s01t6
+  description: 'GREEN: add a State animation registry and a single animations_going() query that requests repaint only while work remains'
+  verify: 'cargo test --bin eswm tests::animations_going_tracks_active_animations && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, repaint, tdd-green]
+- id: e15s01t7
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, preflight]

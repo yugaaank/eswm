@@ -1,0 +1,78 @@
+spec: specs/epics/e15-window-animations/e15s03-geometry-transitions.md
+story_id: e15s03
+title: 'Geometry transitions: maximize, fullscreen, tiled reflow'
+status: pending
+bcps: 5
+tasks:
+- id: e15s03t1
+  description: 'RED: add an inline test interpolating a rectangle between old and final geometry at 0, half and 150 ms'
+  verify: cargo test --bin eswm anim::tests::rect_lerp_midflight_and_restart
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, geometry, tdd-red]
+- id: e15s03t2
+  description: 'GREEN: add pure rectangle interpolation that restarts from the current visual rect and rounds deterministically'
+  verify: 'cargo test --bin eswm anim::tests::rect_lerp_midflight_and_restart && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, geometry, tdd-green]
+- id: e15s03t3
+  description: 'RED: add an inline test that an animated maximize/reflow sends one final configure and never configures intermediate rects'
+  verify: cargo test --bin eswm tests::geometry_animation_keeps_client_rect_final
+  risk: P0
+  security: none
+  status: failing
+  allure:
+    severity: critical
+    categories: [e15-window-animations, geometry, tdd-red]
+- id: e15s03t4
+  description: 'GREEN: hook maximize, unmaximize and tiled reflow into the animation registry while leaving WM rects and client configures final'
+  verify: 'cargo test --bin eswm tests::geometry_animation_keeps_client_rect_final && cargo clippy --all-targets'
+  risk: P0
+  security: none
+  status: failing
+  allure:
+    severity: critical
+    categories: [e15-window-animations, geometry, tdd-green]
+- id: e15s03t5
+  description: 'RED: add an inline test that entering and leaving fullscreen animate from and back to the saved rect'
+  verify: cargo test --bin eswm tests::fullscreen_animation_restores_original_rect
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, fullscreen, tdd-red]
+- id: e15s03t6
+  description: 'GREEN: wire fullscreen presentation changes to the geometry animation path and render with interpolated rects only'
+  verify: 'cargo test --bin eswm tests::fullscreen_animation_restores_original_rect && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, fullscreen, tdd-green]
+- id: e15s03t7
+  description: 'OPERATOR UAT: check maximize, fullscreen and tiled reflow on the live DRM session and follow story section 18'
+  verify: 'verify-script: specs/epics/e15-window-animations/e15s03-geometry-transitions.md §18'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, geometry, operator-uat]
+- id: e15s03t8
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, preflight]

@@ -1,0 +1,96 @@
+spec: specs/epics/e15-window-animations/e15s02-window-presence.md
+story_id: e15s02
+title: 'Window presence: open/close and minimize/restore'
+status: pending
+bcps: 5
+tasks:
+- id: e15s02t1
+  description: 'RED: add an inline test that an opening window moves alpha 0->1 and scale 0.9->1.0 over the fixed 150 ms'
+  verify: cargo test --bin eswm anim::tests::open_close_alpha_and_scale
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, window-presence, tdd-red]
+- id: e15s02t2
+  description: 'GREEN: start an open animation on first commit and keep client geometry final; request repaint while it runs'
+  verify: 'cargo test --bin eswm anim::tests::open_close_alpha_and_scale && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, window-presence, tdd-green]
+- id: e15s02t3
+  description: 'RED: add an inline test that a closing window keeps a fading snapshot for 150 ms and is then dropped'
+  verify: cargo test --bin eswm tests::close_snapshot_lives_for_animation
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, window-presence, tdd-red]
+- id: e15s02t4
+  description: 'GREEN: snapshot the last surface state on unmap, animate alpha 1->0 and scale 1->0.9, then prune expired snapshots'
+  verify: 'cargo test --bin eswm tests::close_snapshot_lives_for_animation && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, window-presence, tdd-green]
+- id: e15s02t5
+  description: 'RED: add an inline test that minimize and restore use the same fade+scale path without changing mapped geometry or focus order'
+  verify: cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e15-window-animations, window-presence, tdd-red]
+- id: e15s02t6
+  description: 'GREEN: hook minimize/restore transitions into the animation registry and redraw request'
+  verify: 'cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e15-window-animations, window-presence, tdd-green]
+- id: e15s02t7
+  description: 'RED: add an inline test that the animated element applies alpha and scale to geometry and damage metadata'
+  verify: cargo test --bin eswm anim::tests::animated_element_transform
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, render, tdd-red]
+- id: e15s02t8
+  description: 'GREEN: wrap client surface elements with the animated element in the udev render path'
+  verify: 'cargo test --bin eswm anim::tests::animated_element_transform && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, render, tdd-green]
+- id: e15s02t9
+  description: 'OPERATOR UAT: observe open/close/minimize/restore on the live DRM session and follow story section 18'
+  verify: 'verify-script: specs/epics/e15-window-animations/e15s02-window-presence.md §18'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, window-presence, operator-uat]
+- id: e15s02t10
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e15-window-animations, preflight]

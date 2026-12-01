@@ -142,3 +142,15 @@ epics:
       and keyboard-layout state events. Deferred: capture (Phase 2), protocol
       completeness (Phase 3), visual polish (Phase 4), Tacit-side migration,
       new CI and new Rust crates.
+  - id: e15
+    slug: window-animations
+    title: "Window and Workspace Animations"
+    wsjf_rank: 14
+    status: pending
+    stories: []
+    description: |
+      Add fixed 150 ms linear visual transitions for window open/close,
+      minimize/restore, maximize/fullscreen/tiled reflow and workspace
+      switching. Animation stays visual: client geometry, focus and IPC shapes
+      are unchanged. Deferred: Lua config, spring curves, gesture scrubbing,
+      popup/layer/cursor animation and multi-output choreography.

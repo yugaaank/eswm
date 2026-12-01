@@ -1,0 +1,126 @@
+core_value: |
+  e14 makes eswm safe and understandable to contribute to: a public-facing
+  contributor contract, vulnerability reporting path, review/ownership model
+  and accurate project documentation, so outside contributors can send useful
+  patches and maintainers can accept them consistently.
+
+summary: |
+  The repository already has GPL-3.0-only licensing with a NOTICE, a README,
+  BUILDING.md, an Arch CI workflow and agent conventions. It has no
+  CONTRIBUTING.md, code of conduct, security policy, GitHub issue/PR templates,
+  CODEOWNERS, maintainer guide or changelog. README still reports 31 tests and
+  /tmp log paths that no longer match the code. Several untracked reference
+  trees sit in the repository root and need to be ignored so clone hygiene is
+  predictable.
+
+  This scope covers those public-facing artifacts only. It does not change
+  compositor behavior, configuration, CI jobs, or the e13 proper-DE work. e13
+  stays planned and follows this epic; its scope is preserved at
+  specs/product/SCOPE-e13-2026-11-29.yaml.
+
+  No external services are enabled by this scope: DCO enforcement, branch
+  protection and GitHub issue forms are documented and supplied as files, but
+  turning them on in the GitHub UI remains a maintainer action.
+
+in_scope:
+  - >-
+    Contributor documentation: CONTRIBUTING.md with build/test/preflight steps,
+    Lua-only config rule, commit sign-off, PR flow and where to ask for help;
+    CODE_OF_CONDUCT.md and SECURITY.md with a private reporting path. Maps to e14s01.
+  - >-
+    GitHub contribution surface: issue forms for bugs and feature requests,
+    a pull request template, issue-template config and CODEOWNERS. Maps to e14s02.
+  - >-
+    Maintainer guidance and release record: docs/MAINTAINING.md with triage,
+    review, merge and versioning policy, plus a CHANGELOG.md stub. Maps to e14s03.
+  - >-
+    Public README refresh and repository hygiene: correct test counts, log paths,
+    project status and contributor links, plus .gitignore entries for untracked
+    local reference trees. Maps to e14s04.
+
+out_of_scope:
+  - >-
+    Compositor behavior, Lua API changes and new Rust dependencies: deferred
+    because e14 is documentation and repository configuration only.
+  - >-
+    e13 proper-DE Phase 1 work: deferred until this setup lands; its scope is
+    snapshotted and the epic remains planned.
+  - >-
+    Enabling GitHub features in the web UI (branch protection, DCO app, issue
+    forms as repository settings, labels): deferred because they are maintainer
+    actions outside the repository, not files that can be committed here.
+  - >-
+    New CI jobs, CI watches and a CI claim: deferred because no CI authorization
+    was given and this scope changes no workflow.
+  - >-
+    Deleting or moving the untracked reference trees (HyDE, Tsugumori, analysis,
+    instantWM, skills): deferred because they may contain user work; the scope
+    only ignores them so they stay out of commits and clones.
+  - >-
+    Rewriting CONVENTIONS.md, ADRs or specs/ contracts: deferred because those
+    are internal agent/planning documents and are already accurate.
+  - >-
+    Releasing a version or publishing to crates.io: deferred until a versioning
+    policy is chosen and the operator authorizes a release.
+
+constraints:
+  - >-
+    GPL-3.0-only license and NOTICE stay unchanged; third-party attribution in
+    NOTICE must remain accurate.
+  - >-
+    No new Rust crate, no CI workflow change, no CI watch and no push are part
+    of this scope unless separately authorized.
+  - >-
+    All planning stays in specs/; all public-facing docs go to the repository
+    root or .github/ and docs/ as appropriate.
+  - >-
+    Documentation must match current code: 366 unit tests, XDG state log paths,
+    Arch CI as the only supported build path, Lua-only configuration.
+  - >-
+    Do not copy GitHub templates or policy text verbatim from Pinnacle,
+    Hyprland or cosmic-comp; write original project-specific documents.
+  - >-
+    Preflight and spec-lint stay green; every task has a runnable verify command.
+
+success_criteria:
+  - >-
+    A new contributor can read CONTRIBUTING.md and submit a signed-off PR
+    without asking the maintainer for the build, test or commit conventions.
+  - >-
+    A security reporter has a private reporting path and knows what is in and
+    out of scope; CODE_OF_CONDUCT.md defines expected behavior and enforcement.
+  - >-
+    .github/ contains usable issue forms, a PR template and CODEOWNERS, and
+    maintainers have a written triage/review/merge/versioning policy.
+  - >-
+    README no longer claims stale test counts, log paths or project status,
+    and links to the new contributor and maintainer documents.
+  - >-
+    Untracked reference trees are ignored, `git status --short` shows no
+    unexpected untracked directories from those trees, and no tracked file is
+    deleted by this scope.
+  - >-
+    All e14 tasks are implemented with runnable verifications; preflight and
+    spec-lint are green, with no CI run or push claimed.
+
+references:
+  - specs/product/SCOPE-e13-2026-11-29.yaml — previous scope, preserved
+  - specs/epics/e13-proper-de-phase1/ — planned next epic
+  - specs/release-plan.yaml — e14 to be added ahead of e13
+  - CONVENTIONS.md — internal rules that CONTRIBUTING.md summarizes for outsiders
+  - AGENTS.md — agent instructions, no-worktree rule
+  - LICENSE, NOTICE — license and third-party attribution
+  - README.md, BUILDING.md, docs/session.md — public docs to refresh or link
+  - .github/workflows/ci.yml — Arch CI as read-only evidence
+  - specs/state.yaml — planning and operator decisions
+
+prior_art: |
+  ## Prior Art
+
+  | Candidate | Source | Verdict | Notes |
+  |-----------|--------|---------|-------|
+  | Contributor Covenant | contributor-covenant.org | compose | Common code-of-conduct baseline; write project-specific enforcement contact instead of copying a full external policy tree. |
+  | GitHub issue forms | docs.github.com issue-form schema | adopt | YAML `form` files under `.github/ISSUE_TEMPLATE/`; config.yml controls contact links. |
+  | Conventional Commits | conventionalcommits.org | adopt | Already the project's commit-message convention in bigpowers skills; document it with `git commit -s` sign-off. |
+  | DCO | developercertificate.org | compose | Sign-off text is standard; enforcement is a maintainer-side GitHub app, not a repo file. |
+  | Keep a Changelog | keepachangelog.com | compose | Use an Unreleased section with Added/Changed/Fixed headings; no automation in this scope. |

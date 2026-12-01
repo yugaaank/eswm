@@ -1,0 +1,39 @@
+id: e15
+slug: window-animations
+title: "Window and Workspace Animations"
+status: pending
+wsjf_rank: 14
+bcps_total: 19
+core_value: |
+  Make eswm transitions legible instead of instant: windows fade and scale on
+  open/close/minimize/restore, geometry changes interpolate, and workspace
+  switches slide. Timing is a fixed 150 ms linear constant with no config API.
+stories:
+  - id: e15s01
+    title: "Animation foundation: clock, interpolation, repaint query"
+    bcps: 5
+    delta: ADDED
+    status: pending
+    spec: e15s01-animation-core.md
+    tasks: e15s01-tasks.yaml
+  - id: e15s02
+    title: "Window presence: open/close and minimize/restore"
+    bcps: 5
+    delta: MODIFIED
+    status: pending
+    spec: e15s02-window-presence.md
+    tasks: e15s02-tasks.yaml
+  - id: e15s03
+    title: "Geometry transitions: maximize, fullscreen, tiled reflow"
+    bcps: 5
+    delta: MODIFIED
+    status: pending
+    spec: e15s03-geometry-transitions.md
+    tasks: e15s03-tasks.yaml
+  - id: e15s04
+    title: "Workspace switching animation"
+    bcps: 4
+    delta: MODIFIED
+    status: pending
+    spec: e15s04-workspace-switch.md
+    tasks: e15s04-tasks.yaml
