@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod anim;
 mod border;
 mod clip;
 mod control;
