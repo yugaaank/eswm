@@ -4934,6 +4934,19 @@ mod tests {
         assert!(!render_band_order(false, false).contains(&RenderBand::LockSurface));
     }
 
+    #[test]
+    fn close_snapshot_paints_surface_without_window_decorations() {
+        assert!(draws_window_decorations(true, false), "live windows keep their frame");
+        assert!(
+            !draws_window_decorations(false, false),
+            "a closing snapshot must still paint its surface, but not draw a border"
+        );
+        assert!(
+            !draws_window_decorations(false, true),
+            "popups draw their own frame outside the compositor"
+        );
+    }
+
     // BUG-2026-11-21-DMABUF-IMPORT — cross-GPU feedback must advertise only
     // modifiers that can actually be copied between the two devices.
     #[test]
