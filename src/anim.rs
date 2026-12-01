@@ -60,6 +60,62 @@ pub fn lerp_rect(from: Rect, to: Rect, progress: f32) -> Rect {
     }
 }
 
+/// A value one animation can move between. The trait keeps `Animation` timing
+/// in one place instead of duplicating start/progress/restart for f32, rects
+/// and later workspace offsets.
+pub trait Lerp: Copy {
+    fn lerp(self, to: Self, progress: f32) -> Self;
+}
+
+impl Lerp for f32 {
+    fn lerp(self, to: Self, progress: f32) -> Self {
+        lerp_f32(self, to, progress)
+    }
+}
+
+impl Lerp for Rect {
+    fn lerp(self, to: Self, progress: f32) -> Self {
+        lerp_rect(self, to, progress)
+    }
+}
+
+/// One linear animation from `from` to `to`, starting at `start`.
+#[derive(Clone, Copy, Debug)]
+pub struct Animation<T: Lerp> {
+    pub start: Instant,
+    pub from: T,
+    pub to: T,
+}
+
+impl<T: Lerp> Animation<T> {
+    pub fn new(from: T, to: T, start: Instant) -> Self {
+        Self { start, from, to }
+    }
+
+    pub fn progress_at(&self, now: Instant) -> f32 {
+        progress(self.start, now)
+    }
+
+    pub fn value_at(&self, now: Instant) -> T {
+        self.from.lerp(self.to, self.progress_at(now))
+    }
+
+    /// True only after the fixed duration has elapsed. An animation that has
+    /// not started yet is not done — a clock skew is not a finished transition.
+    pub fn is_done(&self, now: Instant) -> bool {
+        self.progress_at(now) >= 1.0
+    }
+
+    /// Restart toward `to` starting from `from`, which callers pass as the
+    /// value currently on screen. This is what stops a second transition from
+    /// rewinding to the first transition's source rectangle.
+    pub fn restart_from(&mut self, from: T, to: T, now: Instant) {
+        self.start = now;
+        self.from = from;
+        self.to = to;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

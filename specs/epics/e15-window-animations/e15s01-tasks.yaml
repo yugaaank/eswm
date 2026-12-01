@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm anim::tests::animation_restart_uses_current_value
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, anim, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm anim::tests::animation_restart_uses_current_value && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, anim, tdd-green]
