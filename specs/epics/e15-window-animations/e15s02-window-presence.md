@@ -221,6 +221,10 @@ Feature: Window presence animation
 6. Record PASS_OPERATOR or explicit N/A for every row; do not leave a row
    unclaimed.
 
+Automated evidence (agent-run, 2026-12-01): clippy `--all-targets`, 392 inline
+tests and build are green on branch `e15-window-animations`. The four visual
+rows below stay `PENDING_OPERATOR` and no PASS is claimed by the agent.
+
 | # | Check | Result |
 |---|---|---|
 | 1 | Open transition is a visible fade plus slight scale | PENDING_OPERATOR |
