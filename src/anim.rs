@@ -82,4 +82,20 @@ mod tests {
         assert_eq!(progress(start, full), 1.0);
         assert_eq!(progress(start, expired), 1.0);
     }
+
+    #[test]
+    fn animation_restart_uses_current_value() {
+        let start = Instant::now();
+        let mut anim = Animation::new(0.0, 10.0, start);
+        let mid = start + Duration::from_millis(50);
+        let mid_value = anim.value_at(mid);
+
+        anim.restart_from(mid_value, 20.0, mid);
+        let later = mid + anim_duration() / 2;
+
+        assert!(!anim.is_done(later));
+        assert!((anim.value_at(later) - 11.666_667).abs() < 0.001);
+        assert!(anim.is_done(later + anim_duration()));
+        assert_eq!(anim.value_at(later + anim_duration()), 20.0);
+    }
 }
