@@ -1083,6 +1083,7 @@ impl SessionLockHandler for State {
         tracing::info!("session unlock requested");
         self.session_locked = false;
         self.cleared_outputs.clear();
+        self.lock_surfaces.clear();
         self.pending_lock = None;
         if let Some(lock) = self.active_lock.take() {
             lock.finished();
@@ -1093,7 +1094,23 @@ impl SessionLockHandler for State {
         self.redraw_needed = true;
     }
 
-    fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {}
+    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        // wm::Output carries a name, not a WlOutput handle — resolve the
+        // resource to smithay's Output first, then match by name so the lock
+        // surface lands on the right monitor. Stray surfaces get the boot
+        // instead of a fake id that would paint on nobody's screen.
+        let Some(name) = smithay::output::Output::from_resource(&output).map(|o| o.name()) else {
+            tracing::warn!("lock surface for unmanaged output, ignoring it");
+            return;
+        };
+        let Some(output_id) = self.wm.outputs().find(|o| o.name == name).map(|o| o.id) else {
+            tracing::warn!("lock surface for unknown output {name}, ignoring it");
+            return;
+        };
+        tracing::info!("lock surface registered for output {name} id={output_id}");
+        self.lock_surfaces.insert(output_id, surface);
+        self.redraw_needed = true;
+    }
 }
 
 impl DataDeviceHandler for State {
@@ -1361,6 +1378,8 @@ pub(crate) struct State {
     pending_lock: Option<SessionLocker>,
     // Kept after confirmation so unlock can send the protocol's finished event.
     active_lock: Option<ExtSessionLockV1>,
+    // Lock surfaces per output, stored when the client calls get_lock_surface.
+    lock_surfaces: std::collections::BTreeMap<wm::OutputId, LockSurface>,
     cleared_outputs: std::collections::BTreeSet<wm::OutputId>,
 
     seat: Seat<Self>,
@@ -1584,6 +1603,7 @@ fn new_state(
         session_locked: false,
         pending_lock: None,
         active_lock: None,
+        lock_surfaces: std::collections::BTreeMap::new(),
         cleared_outputs: std::collections::BTreeSet::new(),
         seat,
         output,

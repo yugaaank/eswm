@@ -1748,6 +1748,7 @@ fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surf
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenderBand {
     Cursor,
+    LockSurface,
     Fullscreen,
     OverlayTop,
     Dock,
@@ -1757,8 +1758,13 @@ enum RenderBand {
 
 /// Top-to-bottom render order. With a fullscreen window it sits above all
 /// layer groups and the dock (operator decision), but below the cursor.
-fn render_band_order(fullscreen_active: bool) -> Vec<RenderBand> {
+/// When the session is locked, lock surfaces sit above everything except
+/// the cursor so they cover the entire screen.
+fn render_band_order(fullscreen_active: bool, session_locked: bool) -> Vec<RenderBand> {
     let mut bands = vec![RenderBand::Cursor];
+    if session_locked {
+        bands.push(RenderBand::LockSurface);
+    }
     if fullscreen_active {
         bands.push(RenderBand::Fullscreen);
     }
@@ -3192,9 +3198,8 @@ impl State {
         // test fixtures. (The winit loop it once shared with has sailed away.)
         let mut placed = crate::placed_windows(self);
         if self.session_locked {
-            // A lock must never leave a client's last frame on screen. Lock
-            // surfaces are drawn by a later story; until then the frame is
-            // intentionally blank underneath the lock.
+            // A lock must never leave a client's last frame on screen. The
+            // lock surface is painted in its own band below, not here.
             placed.clear();
         }
         // e05s04t3: collect surfaces that will be drawn this frame, so frame
@@ -3848,14 +3853,39 @@ impl State {
                 }
             }
         // e08s02t4: assemble bands in the policy order. Index 0 draws last
-        // (on top): cursor, fullscreen, overlay/top, dock, windows, background.
+        // (on top): cursor, lock surface, fullscreen, overlay/top, dock, windows, background.
+        let session_locked = self.session_locked;
         let fullscreen_active = placed.iter().any(|(_, _, _, id, _, _, _)| {
             matches!(self.wm.window(*id).map(|w| w.mode.presentation), Some(wm::Presentation::Fullscreen))
         });
+        // Collect lock surface elements when session is locked. The surface
+        // tree carries subsurfaces too, so use the same helper as client
+        // windows instead of poking one surface and hoping for the best.
+        let mut lock_surface_elements: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        if session_locked {
+            let output_id = self.wm.outputs().find(|o| o.name == output.name()).map(|o| o.id);
+            if let Some(lock_surface) = output_id.and_then(|id| self.lock_surfaces.get(&id)) {
+                let location = output
+                    .current_location()
+                    .to_f64()
+                    .to_physical(output.current_scale().fractional_scale())
+                    .to_i32_round();
+                let tree = render_elements_from_surface_tree(
+                    &mut renderer,
+                    lock_surface.wl_surface(),
+                    location,
+                    Scale::from(output.current_scale().fractional_scale()),
+                    1.0,
+                    Kind::Unspecified,
+                );
+                lock_surface_elements.extend(tree.into_iter().map(EswmRenderElements::Surface));
+            }
+        }
         let mut frame_elements: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
-        for band in render_band_order(fullscreen_active) {
+        for band in render_band_order(fullscreen_active, session_locked) {
             match band {
                 RenderBand::Cursor => frame_elements.append(&mut cursor_elements),
+                RenderBand::LockSurface => frame_elements.append(&mut lock_surface_elements),
                 RenderBand::Fullscreen => frame_elements.append(&mut fullscreen_elements),
                 RenderBand::OverlayTop => frame_elements.append(&mut layer_elements_above),
                 RenderBand::Dock => frame_elements.append(&mut dock_elements),
@@ -4828,7 +4858,7 @@ mod tests {
     // e08s02t3 — z-order is a policy decision, tested without a GPU.
     #[test]
     fn render_order_puts_overlay_above_dock() {
-        let order = render_band_order(false);
+        let order = render_band_order(false, false);
         let overlay = order.iter().position(|b| *b == RenderBand::OverlayTop).unwrap();
         let dock = order.iter().position(|b| *b == RenderBand::Dock).unwrap();
         assert!(overlay < dock, "overlay/top layers must paint above the dock");
@@ -4836,7 +4866,7 @@ mod tests {
 
     #[test]
     fn render_order_puts_fullscreen_above_layers_and_dock() {
-        let order = render_band_order(true);
+        let order = render_band_order(true, false);
         let fullscreen = order.iter().position(|b| *b == RenderBand::Fullscreen).unwrap();
         for other in [RenderBand::OverlayTop, RenderBand::Dock, RenderBand::Windows, RenderBand::Background] {
             let pos = order.iter().position(|b| *b == other).unwrap();
@@ -4848,7 +4878,22 @@ mod tests {
 
     #[test]
     fn render_order_without_fullscreen_has_no_fullscreen_band() {
-        assert!(!render_band_order(false).contains(&RenderBand::Fullscreen));
+        assert!(!render_band_order(false, false).contains(&RenderBand::Fullscreen));
+    }
+
+    #[test]
+    fn render_order_puts_lock_surface_above_windows_below_cursor() {
+        let order = render_band_order(false, true);
+        let cursor = order.iter().position(|b| *b == RenderBand::Cursor).unwrap();
+        let lock = order.iter().position(|b| *b == RenderBand::LockSurface).unwrap();
+        let windows = order.iter().position(|b| *b == RenderBand::Windows).unwrap();
+        assert!(cursor < lock, "only the cursor may paint over a lock surface");
+        assert!(lock < windows, "a locked session must hide every client window");
+    }
+
+    #[test]
+    fn render_order_without_lock_has_no_lock_surface_band() {
+        assert!(!render_band_order(false, false).contains(&RenderBand::LockSurface));
     }
 
     // BUG-2026-11-21-DMABUF-IMPORT — cross-GPU feedback must advertise only
