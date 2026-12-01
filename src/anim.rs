@@ -229,4 +229,50 @@ mod tests {
         assert!((presence_scale(Presence::Closing, 0.5) - 0.95).abs() < 0.000_001);
         assert_eq!(presence_scale(Presence::Closing, 1.0), 0.9);
     }
+
+    #[test]
+    fn animated_element_transform() {
+        let rect = Rect {
+            x: 100,
+            y: 50,
+            width: 200,
+            height: 100,
+        };
+
+        let opening_mid = animated_transform(rect, 0.5, presence_scale(Presence::Opening, 0.5));
+        assert_eq!(opening_mid.alpha, 0.5);
+        assert_eq!(
+            opening_mid.visual_rect,
+            Rect {
+                x: 105,
+                y: 55,
+                width: 190,
+                height: 90
+            }
+        );
+        assert_eq!(
+            opening_mid.damage_rect, rect,
+            "damage must cover the old content while scaling"
+        );
+
+        let opening_start = animated_transform(rect, 0.0, presence_scale(Presence::Opening, 0.0));
+        assert_eq!(opening_start.alpha, 0.0);
+        assert_eq!(
+            opening_start.visual_rect,
+            Rect {
+                x: 110,
+                y: 55,
+                width: 180,
+                height: 90
+            }
+        );
+
+        let done = animated_transform(rect, 1.0, 1.0);
+        assert_eq!(done.visual_rect, rect);
+        assert_eq!(done.damage_rect, rect);
+
+        let clamped = animated_transform(rect, f32::NAN, f32::INFINITY);
+        assert_eq!(clamped.alpha, 0.0);
+        assert_eq!(clamped.scale, 1.0);
+    }
 }
