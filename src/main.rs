@@ -297,8 +297,17 @@ pub fn window_id_of(surface: &WlSurface) -> Option<wm::WindowId> {
 
 // M5 placement, shared by the udev render loop and the test fixtures: active-workspace,
 // mapped windows at their wm target_rect.
-// (surface, x, y, id, focused, rect, fill_scale)
-type PlacedWindow = (WlSurface, i32, i32, wm::WindowId, bool, wm::Rect, (f64, f64));
+// (surface, x, y, id, focused, rect, fill_scale, animated transform)
+type PlacedWindow = (
+    WlSurface,
+    i32,
+    i32,
+    wm::WindowId,
+    bool,
+    wm::Rect,
+    (f64, f64),
+    anim::AnimatedTransform,
+);
 
 #[allow(clippy::mutable_key_type)] // WlSurface hashes by identity; the map is rebuilt every frame
 pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
@@ -307,6 +316,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
     // smithay draws render elements back-to-front, so the first element here
     // paints on top; the focused window is moved first so it renders on top.
     let mut placed: Vec<PlacedWindow> = Vec::new();
+    let anim_now = Instant::now();
     for workspace in state.wm.workspaces() {
         let Some(output) = state.wm.output(workspace.output) else {
             continue;
@@ -326,13 +336,22 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             }
             let target_rect = window.target_rect;
             let focused = window.focused;
-            let (sx, sy) = window.fill_scale;
-            // render position = target_rect - xdg_offset * scale, so a scaled
+            let (fill_x, fill_y) = window.fill_scale;
+            // e15s02: presence animation scales this window's rendered rect and
+            // fades its surface. The client still sees `target_rect` only.
+            let transform = window
+                .presence
+                .map(|motion| anim::animated_transform(target_rect, motion.alpha_at(anim_now), motion.scale_at(anim_now)))
+                .unwrap_or_else(|| anim::animated_transform(target_rect, 1.0, 1.0));
+            let visual_rect = transform.visual_rect;
+            let sx = fill_x * transform.scale as f64;
+            let sy = fill_y * transform.scale as f64;
+            // render position = visual_rect - xdg_offset * scale, so a scaled
             // client's window geometry still starts at the frame corner.
-            let render_x = target_rect.x - (window.xdg_offset.0 as f64 * sx).round() as i32;
-            let render_y = target_rect.y - (window.xdg_offset.1 as f64 * sy).round() as i32;
-            tracing::debug!("render window id={id:?} rect={:?} offset={:?} scale=({sx},{sy}) render=({}, {}) focused={}",
-                target_rect, window.xdg_offset, render_x, render_y, focused);
+            let render_x = visual_rect.x - (window.xdg_offset.0 as f64 * sx).round() as i32;
+            let render_y = visual_rect.y - (window.xdg_offset.1 as f64 * sy).round() as i32;
+            tracing::debug!("render window id={id:?} rect={:?} visual={:?} offset={:?} scale=({sx},{sy}) render=({}, {}) focused={} alpha={}",
+                target_rect, visual_rect, window.xdg_offset, render_x, render_y, focused, transform.alpha);
             placed.push((
                 surface.wl_surface().clone(),
                 render_x,
@@ -340,7 +359,8 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
                 id,
                 focused,
                 target_rect,
-                (sx, sy),
+                (fill_x, fill_y),
+                transform,
             ));
         }
     }
@@ -348,7 +368,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
     // element last). workspace.windows order is intentionally left untouched so
     // that focus cycling (Super+arrow) visits every window, including floating
     // ones, in a stable order.
-    if let Some(pos) = placed.iter().position(|(_, _, _, _, focused, _, _)| *focused)
+    if let Some(pos) = placed.iter().position(|(_, _, _, _, focused, _, _, _)| *focused)
         && pos != 0 {
             let focused_win = placed.remove(pos);
             placed.insert(0, focused_win);
@@ -360,7 +380,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
     // its parent window when it moves.
     let mut parent_pos: std::collections::HashMap<WlSurface, (i32, i32)> = placed
         .iter()
-        .map(|(s, _, _, _, _, rect, _)| (s.clone(), (rect.x, rect.y)))
+        .map(|(s, _, _, _, _, rect, _, _)| (s.clone(), (rect.x, rect.y)))
         .collect();
     // Bar menus are popups parented to a layer surface, not a toplevel. Seed
     // their origin too or the menu lands in the top-left corner of the output.
@@ -408,6 +428,35 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             false,
             screen_rect,
             (1.0, 1.0),
+            anim::animated_transform(screen_rect, 1.0, 1.0),
+        ));
+    }
+    // e15s02: a closing window's last surface stays render-only for its fade.
+    // It is appended after live window ordering and before popups so it paints
+    // under menus, never receives focus and is never hit-tested.
+    for snapshot in state.close_snapshots.clone() {
+        let Some(surface) = &snapshot.surface else {
+            continue;
+        };
+        let transform = anim::animated_transform(
+            snapshot.rect,
+            snapshot.motion.alpha_at(anim_now),
+            snapshot.motion.scale_at(anim_now),
+        );
+        let visual_rect = transform.visual_rect;
+        let sx = snapshot.fill_scale.0 * transform.scale as f64;
+        let sy = snapshot.fill_scale.1 * transform.scale as f64;
+        let render_x = visual_rect.x - (snapshot.xdg_offset.0 as f64 * sx).round() as i32;
+        let render_y = visual_rect.y - (snapshot.xdg_offset.1 as f64 * sy).round() as i32;
+        placed.push((
+            surface.clone(),
+            render_x,
+            render_y,
+            snapshot.id,
+            false,
+            snapshot.rect,
+            snapshot.fill_scale,
+            transform,
         ));
     }
     placed

@@ -978,6 +978,15 @@ fn loop_stall(pending: bool, blocked_ms: f64) -> bool {
     pending && blocked_ms >= LOOP_STALL_MS
 }
 
+/// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
+/// border, titlebar and glyphs fade with its client surface instead of looking
+/// like a picture frame left behind by a fleeing painting.
+fn with_alpha(color: [u8; 4], alpha: f32) -> [u8; 4] {
+    let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 1.0 };
+    let value = (color[3] as f32 * alpha).round().clamp(0.0, 255.0) as u8;
+    [color[0], color[1], color[2], value]
+}
+
 fn render_timer_delay(redraw_needed: bool, _frame_duration: Duration) -> Option<Duration> {
     // Paint as soon as the vblank frees the output. The old 0.6-frame client
     // head start assumes a repaint under ~2ms; ours is ~15ms, so waiting meant
@@ -3122,6 +3131,12 @@ impl State {
         if schedule_render {
             let next_frame_target = clock + frame_duration;
 
+            // e15s02: keep asking for frames exactly while a presence animation is live.
+            // An expired animation leaves redraw_needed alone, so idle frames
+            // stop instead of the compositor painting ghosts forever.
+            if self.animations_going() {
+                self.redraw_needed = true;
+            }
             let Some(repaint_delay) = render_timer_delay(self.redraw_needed, frame_duration) else {
                 return;
             };
@@ -3175,6 +3190,9 @@ impl State {
     }
 
     fn render_surface(&mut self, node: DrmNode, crtc: crtc::Handle) -> bool {
+        // e15s02: a close snapshot is visual debt; pay it off at its deadline
+        // before the frame is assembled so it cannot outlive the animation.
+        self.prune_close_snapshots(Instant::now());
         // The snake cannot eat its own tail: one flip in flight per crtc.
         // Rendering while the previous frame is still heading for the panel
         // is what produced 147 fps worth of stutter on a 60 Hz screen.
@@ -3204,7 +3222,7 @@ impl State {
         }
         // e05s04t3: collect surfaces that will be drawn this frame, so frame
         // callbacks go only to drawn surfaces (not hidden workspaces).
-        let drawn_surfaces: Vec<&WlSurface> = placed.iter().map(|(s, _, _, _, _, _, _)| s).collect();
+        let drawn_surfaces: Vec<&WlSurface> = placed.iter().map(|(s, _, _, _, _, _, _, _)| s).collect();
         tracing::debug!("render frame: {} window(s) placed", placed.len());
         tracing::debug!("render debug MARKER: debug block compiled in, placed.len()={}", placed.len());
         if let Some(udev) = self.udev.as_ref() {
@@ -3212,7 +3230,7 @@ impl State {
                 udev.pointer_location.x, udev.pointer_location.y,
                 udev.cursor_buffer.is_some(),
                 placed.len());
-            for (_ws, x, y, id, focused, rect, _) in &placed {
+            for (_ws, x, y, id, focused, rect, _, _) in &placed {
                 tracing::debug!("render debug: window id={id:?} focused={focused} rect=({},{}) {}x{}", x, y, rect.width, rect.height);
             }
         }
@@ -3417,12 +3435,22 @@ impl State {
         // strip overlaps the top of the client surface by design (the client
         // fills target_rect; its top zone is hidden behind the titlebar).
         if border_size > 0 || titlebar_height > 0 {
-            for (ws, x, y, id, focused, rect, fill_scale) in &placed {
+            for (ws, x, y, id, focused, _rect, fill_scale, transform) in &placed {
                 // Popups are not wm windows: no server-side border or titlebar.
                 // They render as a plain surface tree at the positioner-resolved
                 // origin (GTK draws its own menu frame and shadow).
                 let is_popup = *id == crate::POPUP_FAKE_ID;
+                let has_window = self.wm.window(*id).is_some();
+                if !has_window {
+                    // A closing snapshot keeps its last surface but no decorations:
+                    // there is no live WM window to frame and no input to answer.
+                    continue;
+                }
                 let mode = self.wm.window(*id).map(|w| w.mode).unwrap_or(wm::ClientMode::tiled());
+                // Presence animation moves the visible frame; the final rect in
+                // `rect` remains authoritative for clients and input.
+                let rect = transform.visual_rect;
+                let alpha = transform.alpha;
                 // Smithay draws input[0] last (on top), so the focused window
                 // (first in `placed`) paints on top overall. Within each window
                 // the order is [borders, titlebar, surface]: borders pushed
@@ -3434,14 +3462,18 @@ impl State {
                 // Border ring, titlebar, then surface. The ring is drawn last
                 // (on top) so it frames both the titlebar and the client.
                 if !is_popup && mode.presentation != wm::Presentation::Fullscreen && border_size > 0 {
-                    let color = if *focused { &color_focused } else { &color_unfocused };
+                    let color = if *focused {
+                        with_alpha(color_focused, alpha)
+                    } else {
+                        with_alpha(color_unfocused, alpha)
+                    };
                     let plan = crate::rounding::ring_plan(
                         corner_radius, border_size, titlebar_height, false, is_popup,
                     );
                     // One shader element replaces the four strips and the baked
                     // ring. Its inner hole is `radius - thickness`, i.e. the
                     // client arc, so the ring and the surface stay nested.
-                    let frame = border_frame(*rect, border_size, titlebar_height);
+                    let frame = border_frame(rect, border_size, titlebar_height);
                     let frame_h = frame.bottom.y + border_size as i32 - frame.top.y;
                     let geometry = Rectangle::<i32, Physical>::new(
                         Point::from((frame.top.x, frame.top.y)),
@@ -3452,7 +3484,7 @@ impl State {
                         geometry,
                         plan.outer,
                         border_size,
-                        *color,
+                        color,
                         deco_scale,
                     ) {
                         border_elements.push(EswmRenderElements::Pixel(elem));
@@ -3462,20 +3494,24 @@ impl State {
                 elements.extend(border_elements);
                 // Titlebar strip (middle layer: on top of surface, under borders).
                 if !is_popup && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen {
-                    let tb_px = if *focused { titlebar_color_focused } else { titlebar_color_unfocused };
+                    let tb_px = if *focused {
+                        with_alpha(titlebar_color_focused, alpha)
+                    } else {
+                        with_alpha(titlebar_color_unfocused, alpha)
+                    };
                     // Button elements collected first so they draw on top of
                     // the titlebar background (smithay draws index 0 last).
                     let mut button_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
                     // One geometry source for render, hover and hit test, so
                     // the pill a user sees is the target their click lands on.
-                    let buttons = wm::titlebar_buttons(*rect, titlebar_height);
+                    let buttons = wm::titlebar_buttons(rect, titlebar_height);
                     let hovered = if hover_window == Some(*id) {
-                        wm::titlebar_button_at_point(*rect, titlebar_height, pointer_pos)
+                        wm::titlebar_button_at_point(rect, titlebar_height, pointer_pos)
                     } else {
                         None
                     };
-                    let ink = crate::glyph::icon_color(tb_px);
-                    let hover_ink = crate::glyph::hover_icon_color(tb_px);
+                    let ink = with_alpha(crate::glyph::icon_color(tb_px), alpha);
+                    let hover_ink = with_alpha(crate::glyph::hover_icon_color(tb_px), alpha);
                     if let Some(buttons) = buttons {
                         for (button, brect) in buttons.iter() {
                             let glyph = match button {
@@ -3514,7 +3550,7 @@ impl State {
                                 geometry,
                                 crate::rounding::Corners::all(radius),
                                 0,
-                                crate::glyph::hover_fill(tb_px),
+                                with_alpha(crate::glyph::hover_fill(tb_px), alpha),
                                 deco_scale,
                             ) {
                                 button_elements.push(EswmRenderElements::Pixel(elem));
@@ -3554,14 +3590,15 @@ impl State {
                 // frame. Clipping keeps their content inside the border.
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
-                let stretch = Scale { x: fill_scale.0, y: fill_scale.1 };
+                let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };
+                let rect = transform.visual_rect;
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     render_elements_from_surface_tree(
                         &mut renderer,
                         ws,
                         (*x, *y),
                         stretch,
-                        1.0,
+                        transform.alpha,
                         Kind::Unspecified,
                     );
                 let tree_target = if matches!(
@@ -3610,17 +3647,18 @@ impl State {
                 }
             }
         } else {
-            for (ws, x, y, id, _, rect, fill_scale) in &placed {
+            for (ws, x, y, id, _, _, fill_scale, transform) in &placed {
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
-                let stretch = Scale { x: fill_scale.0, y: fill_scale.1 };
+                let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };
+                let rect = transform.visual_rect;
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     render_elements_from_surface_tree(
                         &mut renderer,
                         ws,
                         (*x, *y),
                         stretch,
-                        1.0,
+                        transform.alpha,
                         Kind::Unspecified,
                     );
                 let tree_target = if matches!(
@@ -3855,7 +3893,7 @@ impl State {
         // e08s02t4: assemble bands in the policy order. Index 0 draws last
         // (on top): cursor, lock surface, fullscreen, overlay/top, dock, windows, background.
         let session_locked = self.session_locked;
-        let fullscreen_active = placed.iter().any(|(_, _, _, id, _, _, _)| {
+        let fullscreen_active = placed.iter().any(|(_, _, _, id, _, _, _, _)| {
             matches!(self.wm.window(*id).map(|w| w.mode.presentation), Some(wm::Presentation::Fullscreen))
         });
         // Collect lock surface elements when session is locked. The surface
