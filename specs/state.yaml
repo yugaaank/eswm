@@ -107,9 +107,13 @@ handoff:
     - specs/epics/e15-window-animations/e15s03-tasks.yaml
     - specs/epics/e15-window-animations/e15s04-workspace-switch.md
     - specs/epics/e15-window-animations/e15s04-tasks.yaml
-  next_skill: develop-tdd
+  next_skill: verify-work
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e15
+    note: "E15 BOOKKEEPING SYNCED 2026-12-03: all automated tasks now match reality. e15s04's workspace-slide code and its three verify commands (anim::tests::workspace_offset_direction_and_wrap, tests::workspace_switch_animation_preserves_focus_and_events, tests::workspace_animation_damage_both_views) pass, so t1-t6 and t8 are passing and only t7 operator UAT stays failing; t8 preflight covers the branch. e15s02 (t9) and e15s03 (t7) were already code-complete with only operator UAT open. epic.yaml, release-plan.yaml and execution-status.yaml now mark e15 and its stories in_progress. Removed the unused image, resvg and cosmic-text dependencies; Cargo.toml and Cargo.lock are back to HEAD with no lock churn. No live DRM UAT run by the agent; no merge and no push until the operator records the three §18 checklists."
+    verified_by: agent
+    added: "specs/epics/e15-window-animations/e15s04-tasks.yaml, epic.yaml, release-plan.yaml, execution-status.yaml, Cargo.toml"
   - story: e15s02
     note: "E15S02 CLOSE-DEFECT FIXED 2026-12-01: operator observed opening worked but closing did not. Root cause: the DRM render loop's decoration branch skipped a placed entry with no live WM window, so the close snapshot never painted when borders/titlebars were enabled. Fix keeps close snapshots visual-only (no border/titlebar) while painting their surface, with RED/GREEN commits 24fd42b/5f9833a and a green re-run preflight (393 tests). Agent still claims no live UAT PASS; operator must re-run §18 rows."
     verified_by: operator_feedback
