@@ -107,6 +107,15 @@ pub enum TilingLayout {
     Equal,
 }
 
+/// Which windows Alt+Tab visits. `Workspace` keeps the cycle inside the active
+/// workspace; `Global` walks every workspace (and every output) in the WM.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FocusCycleScope {
+    #[default]
+    Workspace,
+    Global,
+}
+
 /// Input region in surface-local coordinates, as committed by wl_surface.
 /// `None` means the default: the whole surface accepts input.
 /// `Some(rects)` means only those rects accept input (empty = no input at all).
@@ -2841,21 +2850,42 @@ impl WindowManager {
 
     /// Move focus to the next/previous window of the active workspace.
     pub fn cycle_focus(&mut self, delta: i32) -> bool {
-        let Some(output) = self.focused_output_id() else {
-            return false;
+        self.cycle_focus_scoped(delta, FocusCycleScope::Workspace)
+    }
+
+    /// Move focus to the next/previous window in `scope`. Workspace scope is
+    /// the classic `cycle_focus`; global scope walks every workspace and
+    /// output, activating a workspace before focusing a window that lives on
+    /// it. Minimized and unmapped windows are never candidates.
+    pub fn cycle_focus_scoped(&mut self, delta: i32, scope: FocusCycleScope) -> bool {
+        let candidates: Vec<WindowId> = match scope {
+            FocusCycleScope::Workspace => {
+                let Some(output) = self.focused_output_id() else {
+                    return false;
+                };
+                let Some(active) = self.outputs.get(&output).map(|o| o.active_workspace) else {
+                    return false;
+                };
+                let Some(workspace) = self.workspaces.get(&active) else {
+                    return false;
+                };
+                workspace.windows.to_vec()
+            }
+            FocusCycleScope::Global => self
+                .workspaces
+                .values()
+                .flat_map(|workspace| workspace.windows.iter().copied())
+                .collect(),
         };
-        let Some(active) = self.outputs.get(&output).map(|o| o.active_workspace) else {
-            return false;
-        };
-        let Some(workspace) = self.workspaces.get(&active) else {
-            return false;
-        };
-        // Only mapped (visible) windows are focusable via cycle_focus.
-        let windows: Vec<WindowId> = workspace
-            .windows
-            .iter()
-            .copied()
-            .filter(|id| self.windows.get(id).map(|w| w.mapped && !w.minimized).unwrap_or(false))
+        // Only mapped (visible) windows are focusable via cycle.
+        let windows: Vec<WindowId> = candidates
+            .into_iter()
+            .filter(|id| {
+                self.windows
+                    .get(id)
+                    .map(|w| w.mapped && !w.minimized)
+                    .unwrap_or(false)
+            })
             .collect();
         if windows.is_empty() {
             return false;
@@ -2868,6 +2898,28 @@ impl WindowManager {
             None => 0,
         };
         let id = windows[next];
+        match scope {
+            FocusCycleScope::Workspace => self.focus_window(id),
+            FocusCycleScope::Global => self.focus_window_anywhere(id),
+        }
+    }
+
+    /// Focus a window that may live on a non-active workspace. The workspace
+    /// is activated first (with its normal slide), then the window receives
+    /// focus; no extra configure, event or wire field is invented.
+    fn focus_window_anywhere(&mut self, id: WindowId) -> bool {
+        let Some((output, workspace)) = self.windows.get(&id).map(|w| (w.output, w.workspace))
+        else {
+            return false;
+        };
+        let needs_switch = self
+            .outputs
+            .get(&output)
+            .map(|o| o.active_workspace != workspace)
+            .unwrap_or(true);
+        if needs_switch && !self.focus_workspace(output, workspace) {
+            return false;
+        }
         self.focus_window(id)
     }
 
@@ -2979,7 +3031,7 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at};
+    use super::{Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
     use crate::control::EventKind;
     use serde_json::{json, Value};
     use std::time::Duration;
@@ -3645,6 +3697,51 @@ mod tests {
         assert_eq!(manager.focused_id(), Some(first));
         assert!(manager.cycle_focus(-1));
         assert_eq!(manager.focused_id(), Some(second));
+    }
+
+    #[test]
+    fn alt_tab_global_cycles_across_workspaces() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        assert!(manager.add_workspace(output, 2, "2"));
+        assert!(manager.move_window_to_workspace(first, 2));
+        assert_eq!(manager.focused_id(), Some(second));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 1);
+
+        // Workspace scope cannot leave the active workspace: only `second`
+        // is a candidate there, so cycling lands on it again.
+        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Workspace));
+        assert_eq!(manager.focused_id(), Some(second));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 1);
+
+        // Global scope reaches `first` and activates its workspace.
+        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Global));
+        assert_eq!(manager.focused_id(), Some(first));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 2);
+
+        // It also wraps and follows the window back to workspace 1.
+        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Global));
+        assert_eq!(manager.focused_id(), Some(second));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 1);
+    }
+
+    #[test]
+    fn alt_tab_global_skips_minimized_windows() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
+        assert_eq!(manager.focused_id(), Some(third));
+        assert!(manager.toggle_minimize(first));
+
+        // first is minimized, so the cycle goes third -> second -> third.
+        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Global));
+        assert_eq!(manager.focused_id(), Some(second));
+        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Global));
+        assert_eq!(manager.focused_id(), Some(third));
+        assert_eq!(manager.focused_id(), Some(third));
+        assert_ne!(manager.focused_id(), Some(first));
     }
 
     #[test]

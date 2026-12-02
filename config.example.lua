@@ -20,6 +20,13 @@ end
 es.bind("Super+Left", "cycle_focus_prev")
 es.bind("Super+Right", "cycle_focus_next")
 
+-- Alt+Tab window switching.
+--   alt_tab_scope = "workspace" -> cycle only the active workspace
+--   alt_tab_scope = "global"    -> cycle across every workspace
+es.config { alt_tab_scope = "workspace" }
+es.bind("Alt+Tab", "alt_tab_next")
+es.bind("Alt+Shift+Tab", "alt_tab_prev")
+
 -- Window swapping
 es.bind("Super+Ctrl+Left", "swap_focused_prev")
 es.bind("Super+Ctrl+Right", "swap_focused_next")

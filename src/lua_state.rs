@@ -14,7 +14,7 @@ use serde_json::Value;
 use xkbcommon::xkb;
 
 use crate::control::{Event, EventKind};
-use crate::wm::{ClientMode, DecorationConfig, DockEntry, TilingLayout, WindowManager, WindowRule, WorkspaceId, WmMode};
+use crate::wm::{ClientMode, DecorationConfig, DockEntry, FocusCycleScope, TilingLayout, WindowManager, WindowRule, WorkspaceId, WmMode};
 
 /// Display/input settings supplied by Lua config. Shared with the compositor
 /// via Arc<Mutex<_>> so setters take effect without reloading the config file.
@@ -25,6 +25,9 @@ pub struct InputConfig {
     pub touchpad_tap: Option<bool>,
     pub touchpad_natural_scroll: Option<bool>,
     pub touchpad_speed: Option<f64>,
+    /// Windows Alt+Tab visits: the active workspace (default) or every
+    /// workspace. Set with `es.config { alt_tab_scope = "global" }`.
+    pub alt_tab_scope: FocusCycleScope,
 }
 
 impl InputConfig {
@@ -115,6 +118,7 @@ struct ConfigValues {
     touchpad_natural_scroll: Option<bool>,
     touchpad_speed: Option<f64>,
     keymap: Option<String>,
+    alt_tab_scope: Option<FocusCycleScope>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -122,6 +126,7 @@ const CONFIG_KEYS: &[&str] = &[
     "titlebar_height", "dock_height", "corner_radius", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
+    "alt_tab_scope",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -339,6 +344,14 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         && !validate_keymap(keymap) {
             return Err(mlua::Error::RuntimeError("config key 'keymap': empty keymap".into()));
         }
+    values.alt_tab_scope = config_enum(table, "alt_tab_scope", &["global", "workspace"])?
+        .map(|scope| {
+            if scope == "global" {
+                FocusCycleScope::Global
+            } else {
+                FocusCycleScope::Workspace
+            }
+        });
 
     if let Some(general) = config_table_field(table, "general")? {
         check_config_keys(&general, &["layout", "mode"], "general.")?;
@@ -454,6 +467,7 @@ fn apply_config_values(
     if let Some(v) = values.touchpad_natural_scroll { cfg.touchpad_natural_scroll = Some(v); }
     if let Some(v) = values.touchpad_speed { cfg.touchpad_speed = Some(v); }
     if let Some(v) = values.keymap { cfg.keymap = Some(v); }
+    if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
     Ok(())
 }
 
@@ -1413,6 +1427,46 @@ mod tests {
         let cfg = decoration.borrow();
         assert_eq!(cfg.outer, DecorationConfig::standard().outer, "no partial application");
         assert_eq!(cfg.wm_mode, WmMode::Tiling, "no partial nested application");
+    }
+
+    #[test]
+    fn config_alt_tab_scope_validates_and_applies() {
+        let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
+        assert_eq!(
+            input_config.lock().unwrap().alt_tab_scope,
+            FocusCycleScope::Workspace,
+            "workspace is the default scope"
+        );
+
+        lua.load(r#"es.config { alt_tab_scope = "global" }"#)
+            .exec()
+            .expect("global scope");
+        assert_eq!(
+            input_config.lock().unwrap().alt_tab_scope,
+            FocusCycleScope::Global
+        );
+
+        let err = lua
+            .load(r#"es.config { alt_tab_scope = "everywhere" }"#)
+            .exec()
+            .expect_err("unknown scope must error");
+        assert!(
+            err.to_string().contains("alt_tab_scope"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            input_config.lock().unwrap().alt_tab_scope,
+            FocusCycleScope::Global,
+            "a rejected value leaves the live scope untouched"
+        );
+
+        lua.load(r#"es.config { alt_tab_scope = "workspace" }"#)
+            .exec()
+            .expect("workspace scope");
+        assert_eq!(
+            input_config.lock().unwrap().alt_tab_scope,
+            FocusCycleScope::Workspace
+        );
     }
 
     #[test]

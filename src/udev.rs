@@ -1560,6 +1560,16 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
                 crate::apply_layout(state);
             }
         }
+        "alt_tab_next" | "alt_tab_prev" => {
+            // Alt+Tab honours `es.config { alt_tab_scope = ... }`: workspace
+            // keeps the cycle on the active workspace, global crosses them.
+            let scope = state.input_config.lock().unwrap().alt_tab_scope;
+            let delta = if kb.action == "alt_tab_prev" { -1 } else { 1 };
+            if state.wm.cycle_focus_scoped(delta, scope) {
+                crate::apply_layout(state);
+                state.redraw_needed = true;
+            }
+        }
         "swap_focused_prev" => {
             if state.wm.swap_focused(-1) {
                 crate::apply_layout(state);
