@@ -31,7 +31,7 @@ es.bind("Super+M", "toggle_minimize")
 es.bind("Super+F", "toggle_fullscreen")
 es.bind("Super+Space", "toggle_window_mode")
 
--- Alt+Tab window switching.
+-- Alt+Tab window switching. Minimized windows are restored when selected.
 --   alt_tab_scope = "workspace" -> cycle only the active workspace
 --   alt_tab_scope = "global"    -> cycle across every workspace
 es.config { alt_tab_scope = "workspace" }

@@ -2299,9 +2299,10 @@ impl WindowManager {
 
     /// Toggle a window's mapped state (minimize/restore).
     /// When minimizing the focused window, focus stays on it so `toggle_minimize`
-    /// (e.g. `Super+M`) toggles the same window back. `cycle_focus` skips
-    /// unmapped windows so the invisible window won't interrupt focus cycling.
-    /// When restoring a non-focused minimized window, it receives focus.
+    /// (e.g. `Super+M`) toggles the same window back. `cycle_focus` keeps
+    /// minimized windows in the rotation and restores them on arrival, like
+    /// Alt+Tab on Windows. When restoring a non-focused minimized window, it
+    /// receives focus.
     pub fn toggle_minimize(&mut self, id: WindowId) -> bool {
         let (output, workspace, was_focused, was_minimized) = {
             let Some(window) = self.windows.get(&id) else {
@@ -2856,7 +2857,8 @@ impl WindowManager {
     /// Move focus to the next/previous window in `scope`. Workspace scope is
     /// the classic `cycle_focus`; global scope walks every workspace and
     /// output, activating a workspace before focusing a window that lives on
-    /// it. Minimized and unmapped windows are never candidates.
+    /// it. Minimized windows are candidates and are restored on arrival;
+    /// unmapped windows are not (no buffer or closing).
     pub fn cycle_focus_scoped(&mut self, delta: i32, scope: FocusCycleScope) -> bool {
         let candidates: Vec<WindowId> = match scope {
             FocusCycleScope::Workspace => {
@@ -2877,13 +2879,15 @@ impl WindowManager {
                 .flat_map(|workspace| workspace.windows.iter().copied())
                 .collect(),
         };
-        // Only mapped (visible) windows are focusable via cycle.
+        // Minimized windows stay in the cycle: Alt+Tab is how Windows brings
+        // them back. Unmapped windows have no buffer (or are closing), so they
+        // are the only ones skipped.
         let windows: Vec<WindowId> = candidates
             .into_iter()
             .filter(|id| {
                 self.windows
                     .get(id)
-                    .map(|w| w.mapped && !w.minimized)
+                    .map(|w| w.mapped)
                     .unwrap_or(false)
             })
             .collect();
@@ -2899,14 +2903,15 @@ impl WindowManager {
         };
         let id = windows[next];
         match scope {
-            FocusCycleScope::Workspace => self.focus_window(id),
+            FocusCycleScope::Workspace => self.focus_window_or_restore(id),
             FocusCycleScope::Global => self.focus_window_anywhere(id),
         }
     }
 
     /// Focus a window that may live on a non-active workspace. The workspace
     /// is activated first (with its normal slide), then the window receives
-    /// focus; no extra configure, event or wire field is invented.
+    /// focus, restoring it first when it was minimized. No extra configure,
+    /// event or wire field is invented.
     fn focus_window_anywhere(&mut self, id: WindowId) -> bool {
         let Some((output, workspace)) = self.windows.get(&id).map(|w| (w.output, w.workspace))
         else {
@@ -2920,7 +2925,7 @@ impl WindowManager {
         if needs_switch && !self.focus_workspace(output, workspace) {
             return false;
         }
-        self.focus_window(id)
+        self.focus_window_or_restore(id)
     }
 
     fn first_workspace_for_new_output(&mut self, output: OutputId) -> WorkspaceId {
@@ -3727,21 +3732,36 @@ mod tests {
     }
 
     #[test]
-    fn alt_tab_global_skips_minimized_windows() {
+    fn alt_tab_restores_minimized_windows() {
         let (mut manager, output) = manager();
         let first = manager.add_window(output, "kitty", "one").unwrap();
         let second = manager.add_window(output, "kitty", "two").unwrap();
         let third = manager.add_window(output, "kitty", "three").unwrap();
         assert_eq!(manager.focused_id(), Some(third));
         assert!(manager.toggle_minimize(first));
+        assert!(manager.window(first).unwrap().minimized);
 
-        // first is minimized, so the cycle goes third -> second -> third.
+        // first stays in the cycle; landing on it restores and focuses it.
         assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Global));
-        assert_eq!(manager.focused_id(), Some(second));
-        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Global));
+        assert_eq!(manager.focused_id(), Some(first));
+        assert!(!manager.window(first).unwrap().minimized);
+        assert!(!manager.window(second).unwrap().focused);
+        assert!(!manager.window(third).unwrap().focused);
+    }
+
+    #[test]
+    fn alt_tab_workspace_restores_minimized_windows() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let _second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
         assert_eq!(manager.focused_id(), Some(third));
-        assert_eq!(manager.focused_id(), Some(third));
-        assert_ne!(manager.focused_id(), Some(first));
+        assert!(manager.toggle_minimize(first));
+
+        // Workspace scope also visits minimized windows on the active workspace.
+        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Workspace));
+        assert_eq!(manager.focused_id(), Some(first));
+        assert!(!manager.window(first).unwrap().minimized);
     }
 
     #[test]

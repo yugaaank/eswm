@@ -20,7 +20,7 @@ end
 es.bind("Super+Left", "cycle_focus_prev")
 es.bind("Super+Right", "cycle_focus_next")
 
--- Alt+Tab window switching.
+-- Alt+Tab window switching. Minimized windows are restored when selected.
 --   alt_tab_scope = "workspace" -> cycle only the active workspace
 --   alt_tab_scope = "global"    -> cycle across every workspace
 es.config { alt_tab_scope = "workspace" }
