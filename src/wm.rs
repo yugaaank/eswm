@@ -1515,12 +1515,44 @@ impl WindowManager {
     /// Restore focus to the most recently focused window still present and
     /// on its workspace's active output, excluding `exclude`.
     fn focus_from_mru(&mut self, exclude: Option<WindowId>) {
-        let candidate = self.focus_history.iter().copied().find(|id| {
-            if Some(*id) == exclude { return false; }
-            let Some(w) = self.windows.get(id) else { return false; };
+        self.focus_from_mru_preferring(exclude, None);
+    }
+
+    /// MRU focus restore with an optional preferred workspace. Closing a
+    /// window should keep focus in the workspace it left, not jump to another
+    /// monitor that happens to hold the next MRU entry. The preferred pass is
+    /// tried first, then the plain MRU pass preserves the old behaviour.
+    fn focus_from_mru_preferring(
+        &mut self,
+        exclude: Option<WindowId>,
+        preferred_workspace: Option<WorkspaceId>,
+    ) {
+        let is_candidate = |manager: &Self, id: WindowId| {
+            if Some(id) == exclude { return false; }
+            let Some(w) = manager.windows.get(&id) else { return false; };
             if w.minimized { return false; }
-            self.outputs.get(&w.output).map(|o| o.active_workspace == w.workspace).unwrap_or(false)
-        });
+            manager
+                .outputs
+                .get(&w.output)
+                .map(|o| o.active_workspace == w.workspace)
+                .unwrap_or(false)
+        };
+        let candidate = preferred_workspace
+            .and_then(|workspace| {
+                self.focus_history
+                    .iter()
+                    .copied()
+                    .find(|id| {
+                        is_candidate(self, *id)
+                            && self.windows.get(id).map(|w| w.workspace == workspace).unwrap_or(false)
+                    })
+            })
+            .or_else(|| {
+                self.focus_history
+                    .iter()
+                    .copied()
+                    .find(|id| is_candidate(self, *id))
+            });
         if let Some(id) = candidate {
             self.focus_window(id);
         } else {
@@ -2137,13 +2169,19 @@ impl WindowManager {
         if let Some(workspace) = self.workspaces.get_mut(&window.workspace) {
             workspace.windows.retain(|window_id| *window_id != id);
             if workspace.focused == Some(id) {
-                workspace.focused = workspace.windows.last().copied();
+                workspace.focused = None;
             }
         }
         let removed_output = window.output;
-        self.clear_focus_on_output(removed_output);
-        if self.focused.is_none() {
-            self.focus_from_mru(Some(id));
+        // BUG: the removed window was already gone from `windows`, so
+        // `clear_focus_on_output` never saw it and `self.focused` stayed
+        // pointing at the dead id. Closing the focused window therefore left
+        // no real focus. Drop it explicitly, then restore the most recent
+        // window from the same workspace (falling back to global MRU).
+        if window.focused || self.focused == Some(id) {
+            self.focused = None;
+            self.clear_focus_on_output(removed_output);
+            self.focus_from_mru_preferring(Some(id), Some(window.workspace));
         }
         self.arrange_output(removed_output);
         Some(window)
@@ -4116,6 +4154,79 @@ mod tests {
 
         assert!(manager.workspace(2).is_some());
         assert_eq!(manager.workspace(2).unwrap().windows, Vec::<u64>::new());
+    }
+
+    #[test]
+    fn closing_focused_window_focuses_last_window_in_same_workspace() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let _second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
+        assert!(manager.focus_window(first));
+        assert_eq!(manager.focused_id(), Some(first));
+
+        assert!(manager.remove_window(first).is_some());
+
+        assert_eq!(
+            manager.focused_id(),
+            Some(third),
+            "closing the focused window must hand focus to the last window in the workspace"
+        );
+        assert!(manager.window(third).unwrap().focused);
+        assert_eq!(manager.workspace(1).unwrap().focused, Some(third));
+    }
+
+    #[test]
+    fn closing_focused_window_prefers_its_workspace_over_other_outputs() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let same_workspace = manager.add_window(output, "kitty", "two").unwrap();
+        let second_output = manager.add_output(
+            "second",
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
+        );
+        let other = manager.add_window(second_output, "kitty", "other").unwrap();
+        assert_eq!(manager.focused_id(), Some(other));
+        assert!(manager.focus_window(first));
+
+        assert!(manager.remove_window(first).is_some());
+
+        assert_eq!(
+            manager.focused_id(),
+            Some(same_workspace),
+            "focus must stay in the closed window's workspace, not jump outputs"
+        );
+        assert!(!manager.window(other).unwrap().focused);
+    }
+
+    #[test]
+    fn closing_unfocused_window_keeps_focus() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let _second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
+        assert_eq!(manager.focused_id(), Some(third));
+
+        assert!(manager.remove_window(first).is_some());
+
+        assert_eq!(manager.focused_id(), Some(third));
+        assert!(manager.window(third).unwrap().focused);
+    }
+
+    #[test]
+    fn closing_last_window_clears_focus() {
+        let (mut manager, output) = manager();
+        let only = manager.add_window(output, "kitty", "one").unwrap();
+
+        assert!(manager.remove_window(only).is_some());
+
+        assert_eq!(manager.focused_id(), None);
+        assert_eq!(manager.workspace(1).unwrap().focused, None);
     }
 
     #[test]
