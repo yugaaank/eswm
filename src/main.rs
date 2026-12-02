@@ -310,6 +310,35 @@ type PlacedWindow = (
 );
 
 #[allow(clippy::mutable_key_type)] // WlSurface hashes by identity; the map is rebuilt every frame
+/// Horizontal render offset for `workspace` on `output` at `now`. Returns
+/// `None` when `workspace` is neither active nor part of a live switch.
+pub(crate) fn workspace_render_offset(
+    output: &wm::Output,
+    workspace: wm::WorkspaceId,
+    now: Instant,
+) -> Option<i32> {
+    if let Some(motion) = output.workspace_motion
+        && !motion.is_done(now)
+    {
+        let (outgoing_dx, incoming_dx) = anim::workspace_offsets(
+            motion.direction,
+            output.geometry.width as i32,
+            anim::progress(motion.start, now),
+        );
+        if workspace == motion.to {
+            return Some(incoming_dx);
+        }
+        if workspace == motion.from {
+            return Some(outgoing_dx);
+        }
+    }
+    if output.active_workspace == workspace {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
     // Render windows in stack order (workspace.windows order) so that a floating
     // window brought to the front on focus/click renders above the others.
@@ -321,9 +350,9 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
         let Some(output) = state.wm.output(workspace.output) else {
             continue;
         };
-        if output.active_workspace != workspace.id {
+        let Some(ws_dx) = workspace_render_offset(output, workspace.id, anim_now) else {
             continue;
-        }
+        };
         for &id in &workspace.windows {
             let Some(surface) = toplevel_for_window(state, id) else {
                 continue;
@@ -337,12 +366,16 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             let target_rect = window.target_rect;
             let focused = window.focused;
             let (fill_x, fill_y) = window.fill_scale;
-            // e15s02: presence animation scales this window's rendered rect and
-            // fades its surface. The client still sees `target_rect` only.
+            // e15s03: geometry transitions interpolate the base rect; e15s04
+            // shifts it horizontally for workspace switches; e15s02 presence
+            // animation then scales/fades that rect. The client still sees
+            // `target_rect` only.
+            let mut base_rect = window.visual_rect_at(anim_now);
+            base_rect.x += ws_dx;
             let transform = window
                 .presence
-                .map(|motion| anim::animated_transform(target_rect, motion.alpha_at(anim_now), motion.scale_at(anim_now)))
-                .unwrap_or_else(|| anim::animated_transform(target_rect, 1.0, 1.0));
+                .map(|motion| anim::animated_transform(base_rect, motion.alpha_at(anim_now), motion.scale_at(anim_now)))
+                .unwrap_or_else(|| anim::animated_transform(base_rect, 1.0, 1.0));
             let visual_rect = transform.visual_rect;
             let sx = fill_x * transform.scale as f64;
             let sy = fill_y * transform.scale as f64;
@@ -373,6 +406,35 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             let focused_win = placed.remove(pos);
             placed.insert(0, focused_win);
         }
+    // e15s02: a closing window's last surface stays render-only for its fade.
+    // Insert above live windows (index 0) and before popups (which insert at 0
+    // after this), so a closing window fades visibly above remaining/expanding
+    // windows while still painting under menus.
+    for snapshot in state.close_snapshots.clone() {
+        let Some(surface) = &snapshot.surface else {
+            continue;
+        };
+        let transform = anim::animated_transform(
+            snapshot.rect,
+            snapshot.motion.alpha_at(anim_now),
+            snapshot.motion.scale_at(anim_now),
+        );
+        let visual_rect = transform.visual_rect;
+        let sx = snapshot.fill_scale.0 * transform.scale as f64;
+        let sy = snapshot.fill_scale.1 * transform.scale as f64;
+        let render_x = visual_rect.x - (snapshot.xdg_offset.0 as f64 * sx).round() as i32;
+        let render_y = visual_rect.y - (snapshot.xdg_offset.1 as f64 * sy).round() as i32;
+        placed.insert(0, (
+            surface.clone(),
+            render_x,
+            render_y,
+            snapshot.id,
+            false,
+            snapshot.rect,
+            snapshot.fill_scale,
+            transform,
+        ));
+    }
     // Add popup surfaces at the front so they paint above toplevel windows.
     // Popups are modal and should render above their parent and all other windows.
     // Position: parent window-geometry origin + positioner geometry (anchor,
@@ -429,34 +491,6 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             screen_rect,
             (1.0, 1.0),
             anim::animated_transform(screen_rect, 1.0, 1.0),
-        ));
-    }
-    // e15s02: a closing window's last surface stays render-only for its fade.
-    // It is appended after live window ordering and before popups so it paints
-    // under menus, never receives focus and is never hit-tested.
-    for snapshot in state.close_snapshots.clone() {
-        let Some(surface) = &snapshot.surface else {
-            continue;
-        };
-        let transform = anim::animated_transform(
-            snapshot.rect,
-            snapshot.motion.alpha_at(anim_now),
-            snapshot.motion.scale_at(anim_now),
-        );
-        let visual_rect = transform.visual_rect;
-        let sx = snapshot.fill_scale.0 * transform.scale as f64;
-        let sy = snapshot.fill_scale.1 * transform.scale as f64;
-        let render_x = visual_rect.x - (snapshot.xdg_offset.0 as f64 * sx).round() as i32;
-        let render_y = visual_rect.y - (snapshot.xdg_offset.1 as f64 * sy).round() as i32;
-        placed.push((
-            surface.clone(),
-            render_x,
-            render_y,
-            snapshot.id,
-            false,
-            snapshot.rect,
-            snapshot.fill_scale,
-            transform,
         ));
     }
     placed
@@ -1235,6 +1269,14 @@ impl CompositorHandler for State {
         // track the offset so placement and pointer hit-testing use the same
         // origin the client draws against.
         if let Some(id) = window_id_of(surface) {
+            // Track that this window has committed its first buffer.
+            // This is used by placed_windows to know when to start rendering.
+            if let Some(window) = self.wm.window(id) {
+                if !window.mapped {
+                    self.wm.set_window_mapped(id, true);
+                }
+            }
+            self.wm.bump_surface_commit_seq(id);
             let geometry = with_states(surface, |states| {
                 states.cached_state.get::<SurfaceCachedState>().current().geometry
             });
@@ -1278,14 +1320,23 @@ impl CompositorHandler for State {
                         self.wm.note_size_resend(id);
                         crate::apply_layout(self);
                     }
-                    wm::SizeAction::ResetBudget => self.wm.clear_size_resends(id),
+                    wm::SizeAction::ResetBudget => {
+                        // Client was resending, now matches — acknowledge the configure.
+                        self.wm.clear_size_resends(id);
+                        self.wm.set_rect(id, target);
+                    }
                     wm::SizeAction::Throttled => {
                         tracing::debug!(
                             "client committed {}x{} (geometry {}x{}) vs configured {}x{}; resend throttled",
                             buffer.0, buffer.1, client.0, client.1, target.width, target.height
                         );
                     }
-                    wm::SizeAction::None => {}
+                    wm::SizeAction::None => {
+                        // Buffer matches target on first try (resends == 0) — acknowledge.
+                        if client.0 == target.width && client.1 == target.height {
+                            self.wm.set_rect(id, target);
+                        }
+                    }
                 }
             } else if let Some(window) = self.wm.window(id) {
                 // BUG-2026-12-01T00-00-00-GTK-RENDERING: no buffer committed yet
@@ -1514,6 +1565,12 @@ pub(crate) struct State {
     // e05s04t1: set to true when anything changes that requires a re-render;
     // consumed by the render loop to skip idle page-flips.
     redraw_needed: bool,
+    anim_settle_pending: bool,
+    /// Diagnostic: set when a workspace switch is requested; the first paint
+    /// that includes windows of the new active workspace logs the elapsed
+    /// time. Measures the user-perceived switch latency, not the compositor's
+    /// commit-to-present latency.
+    switch_paint_pending: Option<Instant>,
     // e05s04t3: last time (ms) frame callbacks were sent; throttles frame
     // callbacks so a client in a commit/frame-callback loop can't spin the
     // render loop at refresh rate.
@@ -1704,6 +1761,8 @@ fn new_state(
         animations: Vec::new(),
         close_snapshots: Vec::new(),
         redraw_needed: true,
+        anim_settle_pending: false,
+        switch_paint_pending: None,
         last_frame_callback_ms: 0,
         popups: Vec::new(),
         popup_grab: None,
@@ -1722,7 +1781,9 @@ pub(crate) fn close_window_with_close_snapshot(
     id: wm::WindowId,
 ) -> Option<wm::Window> {
     let window = state.wm.window(id).cloned()?;
-    let surface = toplevel_for_window(state, id).map(|toplevel| toplevel.wl_surface().clone());
+    let surface = toplevel_for_window(state, id)
+        .or_else(|| state.toplevels.get(&id).cloned())
+        .map(|toplevel| toplevel.wl_surface().clone());
     state.toplevels.remove(&id);
     let removed = state.wm.remove_window(id)?;
     state.close_snapshots.push(CloseSnapshot {
@@ -1740,12 +1801,25 @@ pub(crate) fn prune_dead_windows(state: &mut State) -> usize {
     // e09s05t2: an index entry whose window vanished must not outlive it like a
     // ghost tenant still listed on the lease.
     let live_windows = state.wm.window_ids();
+    let dead: Vec<wm::WindowId> = live_windows
+        .into_iter()
+        .filter(|id| toplevel_for_window(state, *id).is_none())
+        .collect();
+    let count = dead.len();
+    for id in dead {
+        tracing::info!("dropping stale toplevel registration id={id}");
+        close_window_with_close_snapshot(state, id);
+    }
+    if count > 0 {
+        state.redraw_needed = true;
+    }
+    let live_after = state.wm.window_ids();
     let stale_index: Vec<wm::WindowId> = state
         .toplevels
         .keys()
         .copied()
         .filter(|id| {
-            !live_windows.contains(id)
+            !live_after.contains(id)
                 || state
                     .toplevels
                     .get(id)
@@ -1754,15 +1828,6 @@ pub(crate) fn prune_dead_windows(state: &mut State) -> usize {
         .collect();
     for id in stale_index {
         state.toplevels.remove(&id);
-    }
-    let dead: Vec<wm::WindowId> = live_windows
-        .into_iter()
-        .filter(|id| toplevel_for_window(state, *id).is_none())
-        .collect();
-    let count = dead.len();
-    for id in dead {
-        tracing::info!("dropping stale toplevel registration id={id}");
-        state.wm.remove_window(id);
     }
     count
 }
@@ -1898,9 +1963,10 @@ pub(crate) fn apply_layout(state: &mut State) {
                 }
             });
             toplevel.send_pending_configure();
-            if rect_changed {
-                state.wm.set_rect(id, target);
-            }
+            // Do NOT set window.rect here — it tracks the last rect the client
+            // acknowledged (by committing a matching buffer). Setting it
+            // optimistically causes subsequent apply_layout calls to skip
+            // re-sending configure, leaving the client waiting forever.
             state.wm.set_activated_sent(id, window.focused);
             state.wm.set_mode_sent(id, window.mode);
         }
@@ -1921,6 +1987,8 @@ impl State {
     pub(crate) fn animations_going(&self) -> bool {
         let now = Instant::now();
         self.wm.presence_animations_going()
+            || self.wm.geometry_animations_going()
+            || self.wm.workspace_animations_going()
             || self.close_snapshots.iter().any(|snapshot| !snapshot.motion.is_done(now))
             || self
                 .animations
@@ -2491,6 +2559,174 @@ mod tests {
 
         state.animations.clear();
         assert!(!state.animations_going(), "empty registry is idle");
+    }
+
+    #[test]
+    fn geometry_animation_keeps_client_rect_final() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().unwrap();
+        let id1 = state
+            .wm
+            .add_window(output, "geom-one", "One")
+            .expect("add first window");
+        apply_layout(&mut state);
+        let initial_rect = state.wm.window(id1).unwrap().target_rect;
+        assert!(initial_rect.width > 0 && initial_rect.height > 0);
+        assert!(
+            state.wm.geometry_motion(id1).is_none(),
+            "first layout places window without sliding from 0x0"
+        );
+
+        // Adding a second tiled window reflows the first; visual rect animates
+        // while target_rect jumps straight to the final master rect.
+        let _id2 = state
+            .wm
+            .add_window(output, "geom-two", "Two")
+            .expect("add second window");
+        apply_layout(&mut state);
+        let reflowed_rect = state.wm.window(id1).unwrap().target_rect;
+        assert_ne!(reflowed_rect, initial_rect);
+        let motion = state
+            .wm
+            .geometry_motion(id1)
+            .expect("tiled reflow starts a geometry animation");
+        assert_eq!(motion.from, initial_rect);
+        assert_eq!(motion.to, reflowed_rect);
+        assert!(state.animations_going());
+
+        let mid = motion.start + crate::anim::anim_duration() / 2;
+        let mid_visual = state.wm.visual_rect_at(id1, mid).unwrap();
+        assert_ne!(mid_visual, reflowed_rect);
+        assert_eq!(
+            state.wm.window(id1).unwrap().target_rect,
+            reflowed_rect,
+            "WM target_rect must stay final during animation"
+        );
+
+        // Maximizing and unmaximizing animate visually while keeping target_rect final.
+        assert!(state.wm.toggle_maximized(id1));
+        apply_layout(&mut state);
+        let max_rect = state.wm.window(id1).unwrap().target_rect;
+        assert_ne!(max_rect, reflowed_rect);
+        let max_motion = state
+            .wm
+            .geometry_motion(id1)
+            .expect("maximize starts a geometry animation");
+        assert_eq!(max_motion.to, max_rect);
+
+        assert!(state.wm.toggle_maximized(id1));
+        apply_layout(&mut state);
+        assert_eq!(
+            state.wm.window(id1).unwrap().target_rect,
+            reflowed_rect,
+            "unmaximize restores final tiled rect immediately"
+        );
+        let restore_motion = state
+            .wm
+            .geometry_motion(id1)
+            .expect("unmaximize starts a geometry animation");
+        assert_eq!(restore_motion.to, reflowed_rect);
+    }
+
+    #[test]
+    fn fullscreen_animation_restores_original_rect() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().unwrap();
+        let output_geom = state.wm.output(output).unwrap().geometry;
+        let id = state
+            .wm
+            .add_window(output, "fs-app", "Fullscreen")
+            .expect("add window");
+        state.wm.set_mode(id, crate::wm::ClientMode::floating());
+        let saved = crate::wm::Rect {
+            x: 120,
+            y: 80,
+            width: 640,
+            height: 480,
+        };
+        assert!(state.wm.set_window_rect(id, saved));
+        apply_layout(&mut state);
+
+        // Entering fullscreen animates from the floating rect to output geometry.
+        assert!(state.wm.toggle_fullscreen(id));
+        apply_layout(&mut state);
+        assert_eq!(state.wm.window(id).unwrap().target_rect, output_geom);
+        let enter_motion = state
+            .wm
+            .geometry_motion(id)
+            .expect("entering fullscreen starts a geometry animation");
+        assert_eq!(enter_motion.from, saved);
+        assert_eq!(enter_motion.to, output_geom);
+
+        // Leaving fullscreen animates back to the saved floating rect.
+        assert!(state.wm.toggle_fullscreen(id));
+        apply_layout(&mut state);
+        assert_eq!(
+            state.wm.window(id).unwrap().target_rect,
+            saved,
+            "leaving fullscreen must restore the saved floating rect"
+        );
+        let leave_motion = state
+            .wm
+            .geometry_motion(id)
+            .expect("leaving fullscreen starts a geometry animation");
+        assert_eq!(leave_motion.to, saved);
+    }
+
+    #[test]
+    fn workspace_switch_animation_preserves_focus_and_events() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().unwrap();
+        let ws1 = state.wm.output(output).unwrap().active_workspace;
+        let ws2 = 2;
+        assert!(state.wm.ensure_workspace(output, ws2));
+        let _w1 = state.wm.add_window(output, "ws-one", "One").unwrap();
+        state.wm.focus_workspace(output, ws2);
+        let w2 = state.wm.add_window(output, "ws-two", "Two").unwrap();
+        state.wm.focus_workspace(output, ws1);
+        let _ = state.wm.events.flush();
+
+        assert!(state.wm.focus_workspace(output, ws2));
+        assert_eq!(state.wm.output(output).unwrap().active_workspace, ws2);
+        assert_eq!(state.wm.focused, Some(w2));
+
+        let events = state.wm.events.flush();
+        assert_eq!(
+            events.iter().filter(|e| e.kind == crate::control::EventKind::WorkspaceActive).count(),
+            1,
+            "workspace switch must emit one WorkspaceActive event in the same tick"
+        );
+        let motion = state
+            .wm
+            .workspace_motion(output)
+            .expect("workspace switch must register one animation");
+        assert_eq!(motion.from, ws1);
+        assert_eq!(motion.to, ws2);
+        assert_eq!(motion.direction, 1);
+        assert!(state.animations_going());
+    }
+
+    #[test]
+    fn workspace_animation_damage_both_views() {
+        let mut state = clean_state();
+        let output_id = state.wm.focused_output_id().unwrap();
+        let ws1 = state.wm.output(output_id).unwrap().active_workspace;
+        let ws2 = 2;
+        assert!(state.wm.ensure_workspace(output_id, ws2));
+        assert!(state.wm.focus_workspace(output_id, ws2));
+
+        let motion = state.wm.workspace_motion(output_id).unwrap();
+        let width = state.wm.output(output_id).unwrap().geometry.width as i32;
+        let half = motion.start + crate::anim::anim_duration() / 2;
+        let full = motion.start + crate::anim::anim_duration();
+
+        let out = state.wm.output(output_id).unwrap();
+        assert_eq!(workspace_render_offset(out, ws1, motion.start), Some(0));
+        assert_eq!(workspace_render_offset(out, ws2, motion.start), Some(width));
+        assert!(workspace_render_offset(out, ws1, half).unwrap() < 0);
+        assert!(workspace_render_offset(out, ws2, half).unwrap() > 0);
+        assert_eq!(workspace_render_offset(out, ws1, full), None);
+        assert_eq!(workspace_render_offset(out, ws2, full), Some(0));
     }
 
     fn test_state() -> State {

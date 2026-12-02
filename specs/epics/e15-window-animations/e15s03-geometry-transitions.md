@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** MODIFIED
-**status:** pending
+**status:** in_progress
 
 ## 1. Summary
 
@@ -225,11 +225,11 @@ Feature: Geometry transition animation
 
 ## 19. Definition of done
 
-- [ ] Rect interpolation is render-only and restart-safe.
-- [ ] `target_rect` and client configure behavior remain authoritative.
-- [ ] Fullscreen restore returns to the saved rect.
+- [x] Rect interpolation is render-only and restart-safe.
+- [x] `target_rect` and client configure behavior remain authoritative.
+- [x] Fullscreen restore returns to the saved rect.
 - [ ] Operator records all §18 rows or explicit N/A decisions.
-- [ ] Preflight and spec-lint are green.
+- [x] Preflight and spec-lint are green.
 
 ## 20. References
 

@@ -179,6 +179,44 @@ pub struct Window {
     /// e15s02: render-only presence motion (open/close, minimize/restore).
     /// None means the window is at its steady visual state.
     pub presence: Option<crate::anim::PresenceMotion>,
+    /// e15s03: render-only geometry transition (maximize, fullscreen, reflow).
+    /// Never overwrites `target_rect` or sends intermediate configures.
+    pub geometry_motion: Option<crate::anim::Animation<Rect>>,
+    /// Incremented on each client surface commit so the renderer knows when
+    /// to refresh a window's cached close-snapshot texture.
+    pub surface_commit_seq: u64,
+}
+
+impl Window {
+    /// Current render-only rect at `now`, interpolating any live geometry
+    /// transition or returning `target_rect` once settled.
+    pub fn visual_rect_at(&self, now: Instant) -> Rect {
+        match self.geometry_motion {
+            Some(motion) if !motion.is_done(now) => motion.value_at(now),
+            _ => self.target_rect,
+        }
+    }
+
+    /// Start or restart a render-only geometry transition toward `target`.
+    /// Initial placement from a zero-sized rect skips animation so new windows
+    /// only use their presence fade.
+    fn animate_target_rect(&mut self, target: Rect, now: Instant) {
+        let old = self.target_rect;
+        if old == target {
+            return;
+        }
+        if old.width == 0 || old.height == 0 || target.width == 0 || target.height == 0 {
+            self.geometry_motion = None;
+            self.target_rect = target;
+            return;
+        }
+        let from = self.visual_rect_at(now);
+        self.target_rect = target;
+        match &mut self.geometry_motion {
+            Some(motion) if !motion.is_done(now) => motion.restart_from(from, target, now),
+            _ => self.geometry_motion = Some(anim::Animation::new(from, target, now)),
+        }
+    }
 }
 
 /// Retry budget for clients that map at the wrong size and ignore the first
@@ -504,6 +542,22 @@ impl TilingSplits {
     }
 }
 
+/// One bounded workspace switch animation on an output: the outgoing
+/// workspace slides off while the incoming workspace slides in over 150 ms.
+#[derive(Clone, Copy, Debug)]
+pub struct WorkspaceSwitchMotion {
+    pub from: WorkspaceId,
+    pub to: WorkspaceId,
+    pub direction: i32,
+    pub start: Instant,
+}
+
+impl WorkspaceSwitchMotion {
+    pub fn is_done(&self, now: Instant) -> bool {
+        anim::progress(self.start, now) >= 1.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Output {
     pub id: OutputId,
@@ -518,6 +572,8 @@ pub struct Output {
     /// Per-output split ratios (e10s02). Survives re-arrangement, workspace
     /// switches and output resizes for the lifetime of the session.
     pub splits: TilingSplits,
+    /// Active workspace switch animation on this output, if any (e15s04).
+    pub workspace_motion: Option<WorkspaceSwitchMotion>,
 }
 
 /// A single entry in the dock: one window on the active workspace, either
@@ -1135,6 +1191,7 @@ impl WindowManager {
                 active_workspace: workspace,
                 tiling_layout: TilingLayout::default(),
                 splits: TilingSplits::standard(),
+                workspace_motion: None,
             },
         );
         self.dirty = true;
@@ -1595,10 +1652,37 @@ impl WindowManager {
         if target.output != output {
             return false;
         }
+        let Some(output_state) = self.outputs.get(&output) else {
+            return false;
+        };
+        let prev_workspace = output_state.active_workspace;
+        let motion = if prev_workspace != workspace {
+            let mut ws_ids: Vec<WorkspaceId> = self
+                .workspaces
+                .values()
+                .filter(|w| w.output == output)
+                .map(|w| w.id)
+                .collect();
+            ws_ids.sort_unstable();
+            let from_idx = ws_ids.iter().position(|&id| id == prev_workspace).unwrap_or(0);
+            let to_idx = ws_ids.iter().position(|&id| id == workspace).unwrap_or(0);
+            let direction = anim::workspace_direction(from_idx, to_idx, ws_ids.len());
+            Some(WorkspaceSwitchMotion {
+                from: prev_workspace,
+                to: workspace,
+                direction,
+                start: Instant::now(),
+            })
+        } else {
+            None
+        };
         let Some(output_state) = self.outputs.get_mut(&output) else {
             return false;
         };
         output_state.active_workspace = workspace;
+        if let Some(motion) = motion {
+            output_state.workspace_motion = Some(motion);
+        }
         self.dirty = true;
         self.events.queue(EventKind::WorkspaceActive, json!({"id": workspace}));
         self.clear_focus_on_output(output);
@@ -1691,6 +1775,17 @@ impl WindowManager {
             return false;
         };
         window.xdg_offset = offset;
+        true
+    }
+
+    /// Mark a window as having committed its first buffer (mapped).
+    /// Returns false when the window no longer exists.
+    pub fn set_window_mapped(&mut self, id: WindowId, mapped: bool) -> bool {
+        let Some(window) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        window.mapped = mapped;
+        self.dirty = true;
         true
     }
 
@@ -1886,10 +1981,55 @@ impl WindowManager {
             .any(|window| window.presence.is_some_and(|presence| !presence.is_done(now)))
     }
 
+    /// The render-only geometry motion on one window, if any.
+    #[allow(dead_code)] // read by e15s03 tests and render-only inspection
+    pub fn geometry_motion(&self, id: WindowId) -> Option<anim::Animation<Rect>> {
+        self.windows.get(&id).and_then(|window| window.geometry_motion)
+    }
+
+    /// Current render-only visual rect for one window at `now`.
+    #[allow(dead_code)] // read by e15s03 tests and render placement
+    pub fn visual_rect_at(&self, id: WindowId, now: Instant) -> Option<Rect> {
+        self.windows.get(&id).map(|window| window.visual_rect_at(now))
+    }
+
+    /// True while any window still has a live geometry transition.
+    pub fn geometry_animations_going(&self) -> bool {
+        let now = Instant::now();
+        self.windows
+            .values()
+            .any(|window| window.geometry_motion.is_some_and(|motion| !motion.is_done(now)))
+    }
+
+    /// The active workspace switch animation on `output`, if any.
+    pub fn workspace_motion(&self, output: OutputId) -> Option<WorkspaceSwitchMotion> {
+        self.outputs
+            .get(&output)
+            .and_then(|out| out.workspace_motion)
+    }
+
+    /// True while any output still has a live workspace switch animation.
+    pub fn workspace_animations_going(&self) -> bool {
+        let now = Instant::now();
+        self.outputs
+            .values()
+            .any(|out| out.workspace_motion.is_some_and(|motion| !motion.is_done(now)))
+    }
+
+    pub fn bump_surface_commit_seq(&mut self, id: WindowId) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.surface_commit_seq = window.surface_commit_seq.wrapping_add(1);
+        }
+    }
+
     pub fn set_window_rect(&mut self, id: WindowId, rect: Rect) -> bool {
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
+        // Interactive floating moves/resizes are continuous gestures, not
+        // one-shot transitions; drop any prior geometry animation so it cannot
+        // pull the frame behind the pointer.
+        window.geometry_motion = None;
         window.target_rect = rect;
         if window.mode == ClientMode::tiled() {
             // tiled geometry is owned by the arrangement; ignore direct moves
@@ -1960,6 +2100,8 @@ impl WindowManager {
                 // e15s02: a window exists only from its first commit, so the
                 // opening transition starts with the Window itself.
                 presence: Some(anim::PresenceMotion::new(Presence::Opening, Instant::now())),
+                geometry_motion: None,
+                surface_commit_seq: 0,
             },
         );
         self.dirty = true;
@@ -2062,6 +2204,7 @@ impl WindowManager {
             window_state.focused = false;
             // Reset target rect; arrange_output sets it if the new workspace is active.
             window_state.target_rect = Rect::default();
+            window_state.geometry_motion = None;
         }
         self.events
             .queue(EventKind::WindowWorkspace, json!({"id": id, "workspace": workspace}));
@@ -2077,14 +2220,24 @@ impl WindowManager {
         true
     }
 
-    /// Leaving fullscreen always returns the window to Tiled; no mode history.
+    /// Leaving fullscreen restores the window's prior placement and saved rect.
     pub fn toggle_fullscreen(&mut self, id: WindowId) -> bool {
-        let Some(window) = self.windows.get(&id) else {
+        let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
         let mode = match window.mode {
-            m if m.presentation == Presentation::Fullscreen => m.without_presentation(),
-            m => ClientMode::new(m.placement, Presentation::Fullscreen),
+            m if m.presentation == Presentation::Fullscreen => {
+                if let Some(saved) = window.saved_rect.take() {
+                    window.animate_target_rect(saved, Instant::now());
+                }
+                m.without_presentation()
+            }
+            m => {
+                if window.saved_rect.is_none() {
+                    window.saved_rect = Some(window.target_rect);
+                }
+                ClientMode::new(m.placement, Presentation::Fullscreen)
+            }
         };
         self.set_mode(id, mode)
     }
@@ -2104,7 +2257,7 @@ impl WindowManager {
                 if let Some(w) = self.windows.get_mut(&id)
                     && let Some(saved) = w.saved_rect.take() {
                         w.mode = w.mode.without_presentation();
-                        w.target_rect = saved;
+                        w.animate_target_rect(saved, Instant::now());
                         // Deliberately leave `rect` at the maximized size: it is
                         // the "already applied" marker apply_layout compares
                         // against. Setting it here makes layout think the
@@ -2734,7 +2887,7 @@ impl WindowManager {
 
     fn set_target_rect(&mut self, id: WindowId, target: Rect) {
         if let Some(window) = self.windows.get_mut(&id) {
-            window.target_rect = target;
+            window.animate_target_rect(target, Instant::now());
             // rect stays zero until apply_layout confirms; the client drives buffer size
         }
     }

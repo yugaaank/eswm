@@ -907,3 +907,36 @@ bug-2026-12-01t00-00-01-resize-lag:
     (372 tests). Live DRM UAT: resizing tracks the pointer with no whole-screen
     stutter and rounded corners still nest inside the border ring.
 
+
+bug-2026-12-03-workspace-switch-freeze:
+  id: BUG-2026-12-03-WORKSPACE-SWITCH-FREEZE
+  title: Switching to a workspace with a window freezes, then jumps without animating
+  severity: high
+  status: fixed
+  risk: medium
+  scope: rendering / workspace animation (e15s04)
+  reported_by: operator
+  date: "2026-12-03"
+  fixed_in: local-branch e15-window-animations
+  file: specs/bugs/BUG-2026-12-03-WORKSPACE-SWITCH-FREEZE.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-03-WORKSPACE-SWITCH-FREEZE.md
+  description: |
+    Switching to a workspace whose windows start offscreen produced an empty
+    frame at animation progress 0. NothingToDo was treated as terminal, so no
+    page flip (and therefore no vblank callback) requested the next animation
+    step. The switch froze until unrelated input woke the compositor, then
+    jumped straight to the final view. Delay grew with each round trip
+    (41 ms to 2.6 s observed).
+  fix_plan: |
+    Keep the idle no-retry rule but arm one bounded one-refresh wake timer when
+    an empty frame lands while an animation is live, so the animation clock
+    keeps advancing. Implemented as empty_frame_keeps_animation(outcome,
+    animations_going) plus a one-shot redraw wake in render_surface.
+  verify: |
+    cargo test --bin eswm empty_frame_keeps_live_animation_woken;
+    cargo test --bin eswm empty_frame_is_satisfied_not_retried;
+    cargo clippy --all-targets && cargo test && cargo build — all green.
+    Live DRM UAT pending operator: forward, backward and wrap-around switches
+    animate for 150 ms even when the incoming windows start offscreen.

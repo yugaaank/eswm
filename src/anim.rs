@@ -27,6 +27,66 @@ pub fn linear(progress: f32) -> f32 {
     }
 }
 
+/// Evaluate a CSS/Hyprland cubic-bezier curve `(p1x, p1y, p2x, p2y)` at
+/// normalized time `t` in `[0, 1]`. Uses Newton-Raphson with bisection
+/// fallback for `x(u) = t`, then returns `y(u)`.
+pub fn cubic_bezier(p1x: f32, p1y: f32, p2x: f32, p2y: f32, t: f32) -> f32 {
+    let t = linear(t);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let sample_x = |u: f32| -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1x + 3.0 * inv * u * u * p2x + u * u * u
+    };
+    let sample_dx = |u: f32| -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * p1x + 6.0 * inv * u * (p2x - p1x) + 3.0 * u * u * (1.0 - p2x)
+    };
+    let sample_y = |u: f32| -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1y + 3.0 * inv * u * u * p2y + u * u * u
+    };
+
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut u = t;
+    for _ in 0..8 {
+        let x = sample_x(u) - t;
+        if x.abs() < 1e-5 {
+            return sample_y(u);
+        }
+        if x < 0.0 {
+            lo = u;
+        } else {
+            hi = u;
+        }
+        let dx = sample_dx(u);
+        if dx.abs() > 1e-5 {
+            let next = u - x / dx;
+            if next > lo && next < hi {
+                u = next;
+                continue;
+            }
+        }
+        u = 0.5 * (lo + hi);
+    }
+    sample_y(u)
+}
+
+/// Hyprland `easeOutQuint`: bezier `(0.23, 1, 0.32, 1)`.
+pub fn ease_out_quint(t: f32) -> f32 {
+    cubic_bezier(0.23, 1.0, 0.32, 1.0, t)
+}
+
+/// Hyprland `almostLinear`: bezier `(0.5, 0.5, 0.75, 1)`.
+pub fn almost_linear(t: f32) -> f32 {
+    cubic_bezier(0.5, 0.5, 0.75, 1.0, t)
+}
+
 /// Progress from `start` to `now` over the fixed duration. A `now` before
 /// `start` is a clock mismatch, not a negative animation, so it reads as 0.
 pub fn progress(start: Instant, now: Instant) -> f32 {
@@ -113,6 +173,12 @@ impl<T: Lerp> Animation<T> {
         self.start = now;
         self.from = from;
         self.to = to;
+    }
+
+    /// Restart toward `to` starting from the value currently on screen at `now`.
+    pub fn restart_to(&mut self, to: T, now: Instant) {
+        let current = self.value_at(now);
+        self.restart_from(current, to, now);
     }
 }
 
@@ -221,22 +287,48 @@ impl PresenceMotion {
 }
 
 /// Alpha for a presence transition at `progress`: opening fades in, closing
-/// fades out. Progress is clamped so a late frame cannot make alpha negative
-/// or above 1.
+/// fades out using Hyprland's `almostLinear` curve.
 pub fn presence_alpha(transition: Presence, progress: f32) -> f32 {
+    let p = almost_linear(progress);
     match transition {
-        Presence::Opening => lerp_f32(0.0, 1.0, progress),
-        Presence::Closing => lerp_f32(1.0, 0.0, progress),
+        Presence::Opening => lerp_f32(0.0, 1.0, p),
+        Presence::Closing => lerp_f32(1.0, 0.0, p),
     }
 }
 
-/// Scale for a presence transition at `progress`. The "slight" scale is 0.90
-/// at the visual endpoint and 1.0 once the transition is complete.
+/// Scale for a presence transition at `progress`: Hyprland `popin 87%`
+/// (`0.87` at the visual endpoint, `1.0` when complete).
 pub fn presence_scale(transition: Presence, progress: f32) -> f32 {
     match transition {
-        Presence::Opening => lerp_f32(0.9, 1.0, progress),
-        Presence::Closing => lerp_f32(1.0, 0.9, progress),
+        Presence::Opening => lerp_f32(0.87, 1.0, ease_out_quint(progress)),
+        Presence::Closing => lerp_f32(1.0, 0.87, linear(progress)),
     }
+}
+
+/// Signed direction for a workspace switch: `+1` for forward, `-1` for
+/// backward. Wraparound picks the shorter signed path around `total`.
+pub fn workspace_direction(from: usize, to: usize, total: usize) -> i32 {
+    if from == to || total <= 1 {
+        return 1;
+    }
+    if to > from {
+        if to - from > total / 2 { -1 } else { 1 }
+    } else if from - to > total / 2 {
+        1
+    } else {
+        -1
+    }
+}
+
+/// Outgoing and incoming horizontal pixel offsets `(outgoing_dx, incoming_dx)`
+/// for a workspace switch in `direction` (`+1` forward, `-1` backward).
+pub fn workspace_offsets(direction: i32, output_width: i32, progress: f32) -> (i32, i32) {
+    let dir = if direction < 0 { -1 } else { 1 };
+    let width = output_width.max(0);
+    let p = almost_linear(progress);
+    let outgoing = lerp_i32_clamped(0, -dir * width, p);
+    let incoming = lerp_i32_clamped(dir * width, 0, p);
+    (outgoing, incoming)
 }
 
 #[cfg(test)]
@@ -281,18 +373,18 @@ mod tests {
     #[test]
     fn open_close_alpha_and_scale() {
         assert_eq!(presence_alpha(Presence::Opening, 0.0), 0.0);
-        assert_eq!(presence_alpha(Presence::Opening, 0.5), 0.5);
+        assert!((presence_alpha(Presence::Opening, 0.5) - 0.5).abs() < 0.1);
         assert_eq!(presence_alpha(Presence::Opening, 1.0), 1.0);
         assert_eq!(presence_alpha(Presence::Closing, 0.0), 1.0);
-        assert_eq!(presence_alpha(Presence::Closing, 0.5), 0.5);
+        assert!((presence_alpha(Presence::Closing, 0.5) - 0.5).abs() < 0.1);
         assert_eq!(presence_alpha(Presence::Closing, 1.0), 0.0);
 
-        assert_eq!(presence_scale(Presence::Opening, 0.0), 0.9);
-        assert!((presence_scale(Presence::Opening, 0.5) - 0.95).abs() < 0.000_001);
+        assert_eq!(presence_scale(Presence::Opening, 0.0), 0.87);
+        assert!(presence_scale(Presence::Opening, 0.5) > 0.935);
         assert_eq!(presence_scale(Presence::Opening, 1.0), 1.0);
         assert_eq!(presence_scale(Presence::Closing, 0.0), 1.0);
-        assert!((presence_scale(Presence::Closing, 0.5) - 0.95).abs() < 0.000_001);
-        assert_eq!(presence_scale(Presence::Closing, 1.0), 0.9);
+        assert!((presence_scale(Presence::Closing, 0.5) - 0.935).abs() < 0.000_001);
+        assert_eq!(presence_scale(Presence::Closing, 1.0), 0.87);
     }
 
     #[test]
@@ -304,7 +396,7 @@ mod tests {
             height: 100,
         };
 
-        let opening_mid = animated_transform(rect, 0.5, presence_scale(Presence::Opening, 0.5));
+        let opening_mid = animated_transform(rect, 0.5, 0.95);
         assert_eq!(opening_mid.alpha, 0.5);
         assert_eq!(
             opening_mid.visual_rect,
@@ -325,10 +417,10 @@ mod tests {
         assert_eq!(
             opening_start.visual_rect,
             Rect {
-                x: 110,
-                y: 55,
-                width: 180,
-                height: 90
+                x: 113,
+                y: 57,
+                width: 174,
+                height: 87
             }
         );
 
@@ -339,5 +431,85 @@ mod tests {
         let clamped = animated_transform(rect, f32::NAN, f32::INFINITY);
         assert_eq!(clamped.alpha, 0.0);
         assert_eq!(clamped.scale, 1.0);
+    }
+
+    #[test]
+    fn rect_lerp_midflight_and_restart() {
+        let start = Instant::now();
+        let half = start + anim_duration() / 2;
+        let full = start + anim_duration();
+
+        let from = Rect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+        };
+        let to = Rect {
+            x: 100,
+            y: 50,
+            width: 800,
+            height: 600,
+        };
+        let mut anim = Animation::new(from, to, start);
+
+        assert_eq!(anim.value_at(start), from);
+        assert_eq!(
+            anim.value_at(half),
+            Rect {
+                x: 50,
+                y: 25,
+                width: 600,
+                height: 450,
+            }
+        );
+        assert_eq!(anim.value_at(full), to);
+        assert!(anim.is_done(full));
+
+        // Restart mid-flight toward a third rect; must start from the current
+        // visual rect rather than rewinding to `from`.
+        let mid = start + Duration::from_millis(50);
+        let mid_rect = anim.value_at(mid);
+        let third = Rect {
+            x: 200,
+            y: 100,
+            width: 1000,
+            height: 700,
+        };
+        anim.restart_to(third, mid);
+        assert_eq!(anim.from, mid_rect);
+        assert_eq!(anim.value_at(mid), mid_rect);
+        assert!(!anim.is_done(mid + anim_duration() / 2));
+        assert_eq!(anim.value_at(mid + anim_duration()), third);
+    }
+
+    #[test]
+    fn workspace_offset_direction_and_wrap() {
+        // Forward: 0 -> 1 on 4 workspaces
+        assert_eq!(workspace_direction(0, 1, 4), 1);
+        // Backward: 2 -> 1 on 4 workspaces
+        assert_eq!(workspace_direction(2, 1, 4), -1);
+        // Wrap forward: 3 -> 0 on 4 workspaces
+        assert_eq!(workspace_direction(3, 0, 4), 1);
+        // Wrap backward: 0 -> 3 on 4 workspaces
+        assert_eq!(workspace_direction(0, 3, 4), -1);
+
+        let start = Instant::now();
+        let half = start + anim_duration() / 2;
+        let full = start + anim_duration();
+
+        // Forward over 1000px width: outgoing 0 -> -1000, incoming +1000 -> 0
+        assert_eq!(workspace_offsets(1, 1000, progress(start, start)), (0, 1000));
+        let (out_mid, in_mid) = workspace_offsets(1, 1000, progress(start, half));
+        assert!(out_mid < -500 && out_mid > -1000);
+        assert!(in_mid > 0 && in_mid < 500);
+        assert_eq!(workspace_offsets(1, 1000, progress(start, full)), (-1000, 0));
+
+        // Backward over 1000px width: outgoing 0 -> +1000, incoming -1000 -> 0
+        assert_eq!(workspace_offsets(-1, 1000, progress(start, start)), (0, -1000));
+        let (out_back, in_back) = workspace_offsets(-1, 1000, progress(start, half));
+        assert!(out_back > 500 && out_back < 1000);
+        assert!(in_back < 0 && in_back > -500);
+        assert_eq!(workspace_offsets(-1, 1000, progress(start, full)), (1000, 0));
     }
 }

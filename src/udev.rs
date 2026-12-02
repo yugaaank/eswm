@@ -42,11 +42,14 @@ use smithay::{
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-                Kind, render_elements,
+                texture::{TextureBuffer, TextureRenderElement},
+                Element, Id, Kind, RenderElement, UnderlyingStorage, render_elements,
             },
-            gles::{GlesFrame, GlesRenderer},
+            gles::{GlesFrame, GlesRenderer, GlesTexture},
             multigpu::{gbm::GbmGlesBackend, GpuManager, MultiRenderer},
-            ImportAll, ImportDma, ImportEgl, ImportMem, Renderer,
+            utils::{draw_render_elements, CommitCounter, DamageSet, OpaqueRegions},
+            Bind, Color32F, Frame as _, ImportAll, ImportDma, ImportEgl, ImportMem, Offscreen,
+            Renderer,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
@@ -100,6 +103,7 @@ render_elements! {
     Surface = WaylandSurfaceRenderElement<R>,
     ClippedSurface = ClippedSurfaceElement<R>,
     RoundedSurface = RoundedElement<ClippedSurfaceElement<R>>,
+    Snapshot = SnapshotElement,
     Pixel = crate::pixel::PixelElement,
 }
 
@@ -221,6 +225,77 @@ pub struct UdevData {
     pub last_input_at: Option<Instant>,
     /// Key codes whose press was intercepted by a shortcut; matching releases are intercepted too.
     intercepted_keys: HashSet<u32>,
+    /// Compositor-owned offscreen textures of live windows so close-snapshot
+    /// fade-outs still paint after the client destroys its wl_surface/buffer.
+    cached_window_textures: std::cell::RefCell<HashMap<wm::WindowId, CachedWindowTexture>>,
+}
+
+struct CachedWindowTexture {
+    texture: GlesTexture,
+    commit_seq: u64,
+    size: Size<i32, smithay::utils::Buffer>,
+}
+
+pub struct SnapshotElement {
+    inner: TextureRenderElement<GlesTexture>,
+}
+
+impl Element for SnapshotElement {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, smithay::utils::Buffer> {
+        self.inner.src()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+    fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
+        self.inner.location(scale)
+    }
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+    fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        self.inner.opaque_regions(scale)
+    }
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl<R: Renderer + AsGlRenderer> RenderElement<R> for SnapshotElement {
+    fn draw(
+        &self,
+        frame: &mut R::Frame<'_, '_>,
+        src: Rectangle<f64, smithay::utils::Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), R::Error> {
+        let _ = <TextureRenderElement<GlesTexture> as RenderElement<GlesRenderer>>::draw(
+            &self.inner,
+            R::gl_frame(frame),
+            src,
+            dst,
+            damage,
+            opaque_regions,
+        );
+        Ok(())
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -422,6 +497,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         last_commit_at: None,
         last_input_at: None,
         intercepted_keys: HashSet::new(),
+        cached_window_textures: std::cell::RefCell::new(HashMap::new()),
     };
 
     // Shared protocol/global/socket setup from main.rs.
@@ -915,13 +991,78 @@ crate::flush_events(&mut state);
                     .collect();
                 let t = now(&state);
                 let mut painted_all = true;
-                for node in nodes {
-                    painted_all &= state.render(node, None, t);
+                for node in &nodes {
+                    painted_all &= state.render(*node, None, t);
                 }
                 // Keep redraw_needed when a frame was deferred (output busy):
-                // the vblank completion will schedule the paint instead.
+                // the vblank completion will schedule the paint instead. No
+                // retry timer here: one would be re-inserted on every failed
+                // loop iteration and each copy reschedules itself, so pending
+                // renders would grow the timer count without bound and slow
+                // every later frame (the "each switch takes double time" bug).
+                // A client commit wakes the display source, which sets
+                // redraw_needed and drives the next paint naturally.
                 if painted_all {
                     state.redraw_needed = false;
+                } else {
+                    // Watchdog: a queued flip whose vblank never arrived
+                    // (lost pageflip event, kernel stall) holds
+                    // frame_in_flight=true forever, so every later render
+                    // defers and a callback-gated client can never commit —
+                    // the whole desktop freezes until an unrelated event
+                    // unsticks it. A healthy flip completes within one
+                    // refresh period (measured max 17 ms here); anything
+                    // older than 150 ms is lost. Clear the gate so the retry
+                    // below can queue a fresh frame.
+                    const STUCK_FLIP_MS: u128 = 150;
+                    let mut unstuck = false;
+                    let check_started = Instant::now();
+                    if let Some(udev) = state.udev.as_mut() {
+                        for backend in udev.backends.values_mut() {
+                            for surface in backend.surfaces.values_mut() {
+                                if surface.frame_in_flight
+                                    && let Some(queued) = surface.queued_at
+                                    && check_started.duration_since(queued).as_millis()
+                                        > STUCK_FLIP_MS
+                                {
+                                    tracing::warn!(
+                                        "flip stuck {} ms without a vblank; clearing in-flight gate",
+                                        check_started.duration_since(queued).as_millis()
+                                    );
+                                    surface.frame_in_flight = false;
+                                    unstuck = true;
+                                }
+                            }
+                        }
+                    }
+                    if unstuck {
+                        let t = now(&state);
+                        let mut repainted = true;
+                        for node in &nodes {
+                            repainted &= state.render(*node, None, t);
+                        }
+                        if repainted {
+                            state.redraw_needed = false;
+                        }
+                    }
+                    // One-shot wake timer: a deferred render with a callback-
+                    // gated client means no commits, no vblanks, no input —
+                    // dispatch(None) would block and the watchdog above would
+                    // never run. This timer only wakes the loop; the main
+                    // body re-runs the render and the watchdog. It returns
+                    // Drop, so each failed iteration adds exactly one bounded
+                    // timer instead of a self-rescheduling pile.
+                    let wake = Timer::from_duration(Duration::from_millis(50));
+                    state
+                        .handle
+                        .as_ref()
+                        .unwrap()
+                        .clone()
+                        .insert_source(
+                            wake,
+                            |_, _, _data: &mut State| TimeoutAction::Drop,
+                        )
+                        .expect("failed to schedule deferred-render wake timer");
                 }
             }
             Err(e) => {
@@ -983,6 +1124,105 @@ fn loop_stall(pending: bool, blocked_ms: f64) -> bool {
 /// to draw.
 fn draws_window_decorations(has_window: bool, is_popup: bool) -> bool {
     has_window && !is_popup
+}
+
+/// Capture a live window's surface tree into a compositor-owned offscreen
+/// texture so close-snapshot fade-outs still have pixels after the client
+/// destroys its `wl_surface`/`wl_buffer`.
+fn capture_window_texture(
+    renderer: &mut UdevRenderer<'_>,
+    ws: &WlSurface,
+    target_rect: wm::Rect,
+    xdg_offset: (i32, i32),
+    fill_scale: (f64, f64),
+) -> Option<GlesTexture> {
+    let w = target_rect.width.max(1) as i32;
+    let h = target_rect.height.max(1) as i32;
+    let buf_size: Size<i32, smithay::utils::Buffer> = Size::from((w, h));
+    let phys_size: Size<i32, Physical> = Size::from((w, h));
+    let ox = -(xdg_offset.0 as f64 * fill_scale.0).round() as i32;
+    let oy = -(xdg_offset.1 as f64 * fill_scale.1).round() as i32;
+    let stretch = Scale {
+        x: fill_scale.0,
+        y: fill_scale.1,
+    };
+    let gl = renderer.gl_renderer();
+    let elements: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
+        gl,
+        ws,
+        (ox, oy),
+        stretch,
+        1.0,
+        Kind::Unspecified,
+    );
+    if elements.is_empty() {
+        return None;
+    }
+    let mut tex: GlesTexture =
+        match Offscreen::<GlesTexture>::create_buffer(gl, Fourcc::Abgr8888, buf_size) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::warn!("capture_window_texture: create_buffer failed: {err:?}");
+                return None;
+            }
+        };
+    let damage = [Rectangle::from_size(phys_size)];
+    {
+        let mut target = match gl.bind(&mut tex) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::warn!("capture_window_texture: bind failed: {err:?}");
+                return None;
+            }
+        };
+        let mut frame = match gl.render(&mut target, phys_size, Transform::Normal) {
+            Ok(f) => f,
+            Err(err) => {
+                tracing::warn!("capture_window_texture: render failed: {err:?}");
+                return None;
+            }
+        };
+        let _ = frame.clear(Color32F::TRANSPARENT, &damage);
+        if let Err(err) = draw_render_elements(&mut frame, 1.0, &elements, &damage) {
+            tracing::warn!("capture_window_texture: draw_render_elements failed: {err:?}");
+            return None;
+        }
+        let sync = match frame.finish() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::warn!("capture_window_texture: finish failed: {err:?}");
+                return None;
+            }
+        };
+        let _ = sync.wait();
+    }
+    Some(tex)
+}
+
+fn snapshot_render_element(
+    renderer: &mut UdevRenderer<'_>,
+    texture: &GlesTexture,
+    dst: Rectangle<i32, Logical>,
+    output_scale: f64,
+    alpha: f32,
+) -> SnapshotElement {
+    let buffer = TextureBuffer::from_texture(
+        renderer.gl_renderer(),
+        texture.clone(),
+        1,
+        Transform::Normal,
+        None,
+    );
+    SnapshotElement {
+        inner: TextureRenderElement::from_texture_buffer(
+            (dst.loc.x as f64 * output_scale, dst.loc.y as f64 * output_scale),
+            &buffer,
+            Some(alpha),
+            None,
+            Some(dst.size),
+            Kind::Unspecified,
+        ),
+    }
 }
 
 /// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
@@ -1234,6 +1474,16 @@ fn frame_outcome(empty_error: bool, queued: bool) -> FrameOutcome {
     }
 }
 
+/// Whether an empty frame must still request another animation step.
+/// `NothingToDo` is terminal for an idle desktop (retrying spun 317 empty
+/// frames in 5 s), but not for a bounded animation: no page flip means no
+/// vblank, and the vblank is what normally asks for the next step. Without
+/// this wake a workspace switch freezes on its first offscreen frame until an
+/// unrelated event arrives, then jumps to the final view.
+fn empty_frame_keeps_animation(outcome: FrameOutcome, animations_going: bool) -> bool {
+    outcome == FrameOutcome::NothingToDo && animations_going
+}
+
 // Parse a list of modifier strings ("logo", "ctrl", "alt", "shift") into a ModifiersState.
 fn parse_mods(mods: &[String]) -> ModifiersState {
     let mut m = ModifiersState::default();
@@ -1323,11 +1573,13 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
         "focus_workspace_prev" => {
             if state.wm.focus_workspace_relative(-1).is_some() {
                 crate::apply_layout(state);
+                state.redraw_needed = true;
             }
         }
         "focus_workspace_next" => {
             if state.wm.focus_workspace_relative(1).is_some() {
                 crate::apply_layout(state);
+                state.redraw_needed = true;
             }
         }
         "toggle_fullscreen" => {
@@ -2025,7 +2277,10 @@ fn switch_workspace(state: &mut State, ws: i32) {
     };
     state.wm.ensure_workspace(output, ws);
     if state.wm.focus_workspace(output, ws) {
+        state.switch_paint_pending = Some(Instant::now());
+        tracing::info!("workspace switch -> ws {ws}");
         crate::apply_layout(state);
+        state.redraw_needed = true;
     }
 }
 
@@ -3143,6 +3398,12 @@ impl State {
             // stop instead of the compositor painting ghosts forever.
             if self.animations_going() {
                 self.redraw_needed = true;
+                self.anim_settle_pending = true;
+            } else if self.anim_settle_pending {
+                // Paint one final settled frame after all animations expire so
+                // the screen never stays stuck on the last mid-flight frame.
+                self.redraw_needed = true;
+                self.anim_settle_pending = false;
             }
             let Some(repaint_delay) = render_timer_delay(self.redraw_needed, frame_duration) else {
                 return;
@@ -3163,6 +3424,10 @@ impl State {
                         // scanout; a deferred paint must stay queued.
                         if data.render(dev_id, Some(crtc), next_frame_target.as_millis() as u32) {
                             data.redraw_needed = false;
+                        } else if data.animations_going() {
+                            // No page flip was queued (e.g. empty workspace with
+                            // incoming windows still offscreen); keep ticking.
+                            return TimeoutAction::ToDuration(frame_duration);
                         }
                         TimeoutAction::Drop
                     },
@@ -3197,9 +3462,19 @@ impl State {
     }
 
     fn render_surface(&mut self, node: DrmNode, crtc: crtc::Handle) -> bool {
+        // e15s04: snapshot the animation state before the mutable udev borrow.
+        // An empty frame is terminal for an idle desktop but must keep the
+        // animation clock alive here.
+        let animations_live = self.animations_going();
         // e15s02: a close snapshot is visual debt; pay it off at its deadline
         // before the frame is assembled so it cannot outlive the animation.
         self.prune_close_snapshots(Instant::now());
+        if let Some(udev) = self.udev.as_ref() {
+            udev.cached_window_textures.borrow_mut().retain(|id, _| {
+                self.wm.window(*id).is_some()
+                    || self.close_snapshots.iter().any(|s| s.id == *id)
+            });
+        }
         // The snake cannot eat its own tail: one flip in flight per crtc.
         // Rendering while the previous frame is still heading for the panel
         // is what produced 147 fps worth of stutter on a 60 Hz screen.
@@ -3227,6 +3502,12 @@ impl State {
             // lock surface is painted in its own band below, not here.
             placed.clear();
         }
+        // NOTE: no "pending window" retry logic here. A window that has not
+        // acknowledged its configure cannot be hurried by the compositor
+        // re-rendering empty frames; its commit arrives on the Wayland socket,
+        // wakes dispatch, sets redraw_needed and drives the next paint. Any
+        // retry loop in the render path multiplied timers and slowed every
+        // later workspace switch (each switch took double the previous time).
         // e05s04t3: collect surfaces that will be drawn this frame, so frame
         // callbacks go only to drawn surfaces (not hidden workspaces).
         let drawn_surfaces: Vec<&WlSurface> = placed.iter().map(|(s, _, _, _, _, _, _, _)| s).collect();
@@ -3597,6 +3878,27 @@ impl State {
                 // offsets use the same scale so child surfaces stay aligned.
                 let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };
                 let rect = transform.visual_rect;
+                let commit_seq = self.wm.window(*id).map(|w| w.surface_commit_seq).unwrap_or(0);
+                let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
+                let xdg_offset = self.wm.window(*id).map(|w| w.xdg_offset).unwrap_or((0, 0));
+                if !has_window
+                    && !is_popup
+                    && let Some(cached) = udev.cached_window_textures.borrow().get(id)
+                {
+                    let dst: Rectangle<i32, Logical> = Rectangle::new(
+                        Point::from((rect.x, rect.y)),
+                        Size::from((rect.width.max(1) as i32, rect.height.max(1) as i32)),
+                    );
+                    let elem = snapshot_render_element(
+                        &mut renderer,
+                        &cached.texture,
+                        dst,
+                        deco_scale,
+                        transform.alpha,
+                    );
+                    elements.push(EswmRenderElements::Snapshot(elem));
+                    continue;
+                }
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     render_elements_from_surface_tree(
                         &mut renderer,
@@ -3606,6 +3908,32 @@ impl State {
                         transform.alpha,
                         Kind::Unspecified,
                     );
+                if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
+                    let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
+                    let needs_capture = udev
+                        .cached_window_textures
+                        .borrow()
+                        .get(id)
+                        .is_none_or(|c| c.commit_seq != commit_seq || c.size != target_size);
+                    if needs_capture
+                        && let Some(tex) = capture_window_texture(
+                            &mut renderer,
+                            ws,
+                            target_rect,
+                            xdg_offset,
+                            *fill_scale,
+                        )
+                    {
+                        udev.cached_window_textures.borrow_mut().insert(
+                            *id,
+                            CachedWindowTexture {
+                                texture: tex,
+                                commit_seq,
+                                size: target_size,
+                            },
+                        );
+                    }
+                }
                 let tree_target = if matches!(
                     self.wm.window(*id).map(|w| w.mode.presentation),
                     Some(wm::Presentation::Fullscreen)
@@ -3653,10 +3981,33 @@ impl State {
             }
         } else {
             for (ws, x, y, id, _, _, fill_scale, transform) in &placed {
+                let is_popup = *id == crate::POPUP_FAKE_ID;
+                let has_window = self.wm.window(*id).is_some();
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
                 let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };
                 let rect = transform.visual_rect;
+                let commit_seq = self.wm.window(*id).map(|w| w.surface_commit_seq).unwrap_or(0);
+                let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
+                let xdg_offset = self.wm.window(*id).map(|w| w.xdg_offset).unwrap_or((0, 0));
+                if !has_window
+                    && !is_popup
+                    && let Some(cached) = udev.cached_window_textures.borrow().get(id)
+                {
+                    let dst: Rectangle<i32, Logical> = Rectangle::new(
+                        Point::from((rect.x, rect.y)),
+                        Size::from((rect.width.max(1) as i32, rect.height.max(1) as i32)),
+                    );
+                    let elem = snapshot_render_element(
+                        &mut renderer,
+                        &cached.texture,
+                        dst,
+                        deco_scale,
+                        transform.alpha,
+                    );
+                    elements.push(EswmRenderElements::Snapshot(elem));
+                    continue;
+                }
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     render_elements_from_surface_tree(
                         &mut renderer,
@@ -3666,6 +4017,32 @@ impl State {
                         transform.alpha,
                         Kind::Unspecified,
                     );
+                if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
+                    let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
+                    let needs_capture = udev
+                        .cached_window_textures
+                        .borrow()
+                        .get(id)
+                        .is_none_or(|c| c.commit_seq != commit_seq || c.size != target_size);
+                    if needs_capture
+                        && let Some(tex) = capture_window_texture(
+                            &mut renderer,
+                            ws,
+                            target_rect,
+                            xdg_offset,
+                            *fill_scale,
+                        )
+                    {
+                        udev.cached_window_textures.borrow_mut().insert(
+                            *id,
+                            CachedWindowTexture {
+                                texture: tex,
+                                commit_seq,
+                                size: target_size,
+                            },
+                        );
+                    }
+                }
                 let tree_target = if matches!(
                     self.wm.window(*id).map(|w| w.mode.presentation),
                     Some(wm::Presentation::Fullscreen)
@@ -3997,6 +4374,7 @@ impl State {
         let mut stat_ms = 0.0f64;
         let mut stat_queue_ms = 0.0f64;
         let mut stat_queue_err = false;
+        let mut pending_animation_wake = false;
         let reschedule = match result {
             Ok((_is_empty, _states)) => {
                 // Only tell clients "your frame is on screen" when a flip
@@ -4030,6 +4408,7 @@ impl State {
                 };
                 stat_queue_ms = queue_started.elapsed().as_secs_f64() * 1000.0;
                 let outcome = frame_outcome(empty_error, queued);
+                pending_animation_wake = empty_frame_keeps_animation(outcome, animations_live);
                 if queued {
                     stat_frame = true;
                     stat_ms = render_started.elapsed().as_secs_f64() * 1000.0;
@@ -4038,6 +4417,26 @@ impl State {
                     // ours is in flight (Hyprland sends callbacks here too).
                     sent_callbacks = true;
                     tracing::debug!("render: {} elements, queued (placed={})", elements.len(), placed.len());
+                    // First paint after a workspace switch: measure the
+                    // user-perceived keypress -> window-visible latency.
+                    if let Some(switch_at) = self.switch_paint_pending.take() {
+                        let ms = switch_at.elapsed().as_secs_f64() * 1000.0;
+                        let out = self
+                            .udev
+                            .as_ref()
+                            .and_then(|u| u.backends.get(&node))
+                            .and_then(|b| b.surfaces.get(&crtc))
+                            .and_then(|s| self.wm.output_id_by_name(&s.output.name()));
+                        let ws = out.and_then(|id| self.wm.output(id)).map(|o| o.active_workspace);
+                        let ws_windows = ws
+                            .and_then(|w| self.wm.workspace(w))
+                            .map(|w| w.windows.len())
+                            .unwrap_or(0);
+                        tracing::info!(
+                            "workspace switch paint: {ms:.1} ms after keypress, ws={:?} windows={} placed={}",
+                            ws, ws_windows, placed.len(),
+                        );
+                    }
                 } else if empty_error {
                     stat_empty = true;
                 }
@@ -4108,6 +4507,30 @@ impl State {
                     },
                 )
                 .expect("failed to schedule damage test timer");
+        }
+
+        // BUG-2026-12-03: an empty frame during a bounded animation asks for no
+        // page flip, so no vblank will request the next step. Wake after one
+        // refresh so the clock advances; each wake returns Drop, so at most one
+        // timer exists per empty animation step. No pixels changed, but the
+        // show is not over — someone still has to call the next beat.
+        if pending_animation_wake {
+            let output_refresh = output
+                .current_mode()
+                .map(|m| m.refresh)
+                .filter(|refresh| *refresh > 0)
+                .unwrap_or(60_000);
+            let wait = Duration::from_millis(1_000_000 / output_refresh as u64);
+            let timer = Timer::from_duration(wait);
+            self.handle
+                .as_ref()
+                .unwrap()
+                .clone()
+                .insert_source(timer, |_, _, data: &mut State| {
+                    data.redraw_needed = true;
+                    TimeoutAction::Drop
+                })
+                .expect("failed to schedule animation wake timer");
         }
 
         if let Some(u) = self.udev.as_mut() {
@@ -4476,6 +4899,19 @@ mod tests {
         assert!(frame_outcome(true, false).satisfied(), "empty is done");
         assert!(frame_outcome(false, true).satisfied(), "presented is done");
         assert!(!frame_outcome(false, false).satisfied(), "real error retries");
+    }
+
+    /// BUG-2026-12-03-WORKSPACE-SWITCH-FREEZE: an empty frame during a
+    /// workspace switch ends the animation chain because no page flip means no
+    /// vblank, and the vblank is what asks for the next step. While a bounded
+    /// animation is live the empty step must keep the clock advancing; an idle
+    /// empty frame must still stay quiet so the desktop does not spin.
+    #[test]
+    fn empty_frame_keeps_live_animation_woken() {
+        assert!(empty_frame_keeps_animation(FrameOutcome::NothingToDo, true));
+        assert!(!empty_frame_keeps_animation(FrameOutcome::NothingToDo, false));
+        assert!(!empty_frame_keeps_animation(FrameOutcome::Presented, true));
+        assert!(!empty_frame_keeps_animation(FrameOutcome::Retry, true));
     }
 
     /// Frame callbacks must be paced by the panel, not by a hard 33ms: on a
