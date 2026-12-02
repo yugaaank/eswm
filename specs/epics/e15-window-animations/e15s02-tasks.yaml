@@ -41,8 +41,8 @@ tasks:
     severity: high
     categories: [e15-window-animations, window-presence, tdd-green]
 - id: e15s02t5
-  description: 'RED: add an inline test that minimize and restore use the same fade+scale path without changing mapped geometry or focus order'
-  verify: cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale
+  description: 'RED: add an inline test that minimize slides the window below the output and restore brings it back, without changing mapped geometry or focus order'
+  verify: cargo test --bin eswm tests::minimize_restore_slides_below_output
   risk: P2
   security: none
   status: passing
@@ -50,8 +50,26 @@ tasks:
     severity: normal
     categories: [e15-window-animations, window-presence, tdd-red]
 - id: e15s02t6
-  description: 'GREEN: hook minimize/restore transitions into the animation registry and redraw request'
-  verify: 'cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale && cargo clippy --all-targets'
+  description: 'GREEN: start a slide presence on minimize/restore and keep a minimized window placed only while its slide is live'
+  verify: 'cargo test --bin eswm tests::minimize_restore_slides_below_output && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e15-window-animations, window-presence, tdd-green]
+- id: e15s02t11
+  description: 'RED: add an inline test that slide presence offsets 0->travel when closing and travel->0 when opening, while fade stays at 0'
+  verify: cargo test --bin eswm anim::tests::slide_presence_offset_endpoints
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e15-window-animations, window-presence, tdd-red]
+- id: e15s02t12
+  description: 'GREEN: add PresenceKind and the vertical slide-offset interpolation to anim.rs'
+  verify: 'cargo test --bin eswm anim::tests::slide_presence_offset_endpoints && cargo clippy --all-targets'
   risk: P2
   security: none
   status: passing

@@ -12,9 +12,11 @@
 
 ## 1. Summary
 
-Add a fade-plus-slight-scale visual transition for four window presence
-changes: open, close, minimize and restore. Window state and client geometry
-stay immediate; only the rendered frame is animated.
+Add a visual transition for four window presence changes: open, close,
+minimize and restore. Open and close fade with a slight scale; minimize
+slides the window down past the bottom edge of its output and restore slides
+it back up from below, the way Windows moves minimized windows. Window state
+and client geometry stay immediate; only the rendered frame is animated.
 
 ## 2. Problem
 
@@ -25,9 +27,12 @@ and workspace motion that e15 will add later.
 
 ## 3. Goal
 
-Opening and restoring windows fade in and scale from 0.9 to 1.0 over the fixed
-150 ms. Closing and minimizing windows fade out and scale from 1.0 to 0.9 over
-the same fixed 150 ms. Clients, focus order and event order are unchanged.
+Opening and closing a window fade in and scale from 0.87 to 1.0 (opening) or
+1.0 to 0.87 (closing) over the fixed 150 ms. Minimizing slides the window
+straight down until its decorated top edge passes the output's bottom edge;
+restoring slides it back up from that fully hidden position to its final rect.
+Slide transitions keep alpha 1.0 and scale 1.0 so the window reads as moving,
+not fading. Clients, focus order and event order are unchanged.
 
 ## 4. Users
 
@@ -41,10 +46,11 @@ the same fixed 150 ms. Clients, focus order and event order are unchanged.
   unminimized.
 - Keep a short fading visual snapshot after a window is destroyed, then drop
   it when the fixed animation expires.
-- Start a minimize transition when `minimized` becomes true and a restore
-  transition when it becomes false.
-- Apply alpha and visual scale in the DRM render path without changing the
-  final client rect.
+- Start a minimize slide when `minimized` becomes true and a restore slide
+  when it becomes false. Keep rendering the minimized window only while its
+  slide is live.
+- Apply alpha, visual scale and the vertical slide offset in the DRM render
+  path without changing the final client rect.
 
 ## 6. Out of scope
 
@@ -97,8 +103,10 @@ not hit-tested, focused, configured or included in IPC snapshots.
 **Before:** `toggle_minimize` flips `minimized` and the window appears or
 disappears on the next arranged frame.
 **After:** The `minimized` flag, focus rules and `reply`/event behavior are
-unchanged, but the visual transition uses the same fade-plus-slight-scale path
-for both directions.
+unchanged, but the rendered frame slides down past the output's bottom edge
+when minimizing and slides back up from below when restoring. The minimized
+WM entry is rendered only while its closing slide is live, so an idle
+minimized window costs no paint and no input.
 
 #### ADDED: Presence animation is render-only
 A presence animation never adds an xdg configure, never changes
@@ -114,12 +122,19 @@ transition would either vanish instantly or keep a dead window in WM state.
 
 ## 11. Design
 
-- `src/anim.rs` supplies the alpha and scale interpolation.
+- `src/anim.rs` supplies the alpha, scale and slide-offset interpolation.
+  `PresenceKind` selects the motion: `Fade` for open/close and `SlideDown`
+  for minimize/restore.
 - `State` holds presence animation state: an open/restore entry keyed by live
   window id, and a bounded closing-snapshot list holding the last
   `WlSurface` clone, rect, alpha start/end and animation start.
 - `placed_windows` remains the list of live windows. The DRM render path wraps
   each live window's surface element with the animated alpha/scale transform.
+  During a live minimize slide the window is still placed even though
+  `minimized` is already true; after the slide expires it is not placed.
+- The slide travel is measured from the window's current top to just below
+  the output's bottom, including the titlebar and border that extend above
+  the client rect, so the whole decorated frame leaves the screen.
 - Closing snapshots are rendered beside live windows, never hit-tested, never
   configured, and pruned when `animations_going()` no longer includes them.
 - Minimize/restore starts animations from `toggle_minimize` and
@@ -142,12 +157,18 @@ transition would either vanish instantly or keep a dead window in WM state.
    1→0 and scale 1→0.9, then prune expired snapshots → verify:
    `cargo test --bin eswm tests::close_snapshot_lives_for_animation && cargo clippy --all-targets`
 5. RED: add inline test
-   `tests::minimize_restore_uses_fade_and_scale` proving the same visual path
-   and unchanged focus/mapped semantics → verify:
-   `cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale`
-6. GREEN: hook minimize and restore into the animation registry and redraw
-   request without changing `minimized` semantics → verify:
-   `cargo test --bin eswm tests::minimize_restore_uses_fade_and_scale && cargo clippy --all-targets`
+   `tests::minimize_restore_slides_below_output` proving the slide goes down
+   past the output on minimize, comes back up on restore, keeps alpha/scale at
+   rest values, and leaves focus/mapped semantics unchanged → verify:
+   `cargo test --bin eswm tests::minimize_restore_slides_below_output`
+6. GREEN: hook minimize and restore into the slide presence kind and keep a
+   minimized window in the placed list only while its slide is live → verify:
+   `cargo test --bin eswm tests::minimize_restore_slides_below_output && cargo clippy --all-targets`
+6a. RED: add inline test `anim::tests::slide_presence_offset_endpoints` for
+   the offset helper: closing 0→travel, opening travel→0, fade always 0 →
+   verify: `cargo test --bin eswm anim::tests::slide_presence_offset_endpoints`
+6b. GREEN: add `PresenceKind` and the offset interpolation to `anim.rs` →
+   verify: `cargo test --bin eswm anim::tests::slide_presence_offset_endpoints && cargo clippy --all-targets`
 7. RED: add inline test
    `anim::tests::animated_element_transform` for alpha and scale applied to
    geometry and damage metadata → verify:
@@ -163,10 +184,12 @@ transition would either vanish instantly or keep a dead window in WM state.
 
 ## 13. Test plan
 
-- Unit: alpha/scale endpoints and restart behavior.
-- State: close snapshot lifetime, minimize/restore focus behavior preserved.
-- Render: element transform includes alpha and scale in the rendered geometry
-  and damage path.
+- Unit: alpha/scale/open-close endpoints, slide-offset endpoints and restart
+  behavior.
+- State: close snapshot lifetime, minimize/restore focus behavior preserved,
+  minimized window placed only during its slide.
+- Render: element transform includes alpha, scale and vertical slide offset in
+  the rendered geometry and damage path.
 - Manual: live DRM visual confirmation; the agent must not claim a visual pass.
 
 ## 14. Risk
@@ -205,8 +228,8 @@ Feature: Window presence animation
   Scenario: A window is minimized and restored
     Given a window can be minimized by keybind or dock click
     When it is minimized and then restored
-    Then the visible transition is the same fade plus slight scale
-    And focus behavior and mapped state are unchanged
+    Then the visible transition slides it below the output and back up from below
+    And alpha, scale, focus behavior and mapped state are unchanged
 ```
 
 ## 18. Verification script (operator, live DRM only)
@@ -216,7 +239,9 @@ Feature: Window presence animation
    about 150 ms.
 3. Close the window and confirm it fades out and scales down without staying
    clickable or listed after the transition.
-4. Minimize and restore the window; confirm the same visual transition.
+4. Minimize the window; confirm it slides straight down off the bottom of the
+   output, then disappears. Restore it and confirm it slides back up from
+   below instead of fading in.
 5. Confirm focus, window list events and input behavior are unchanged.
 6. Record PASS_OPERATOR or explicit N/A for every row; do not leave a row
    unclaimed.

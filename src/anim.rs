@@ -255,18 +255,41 @@ pub enum Presence {
     Closing,
 }
 
-/// A live presence state on one window: which way it is going and when it
-/// started. Kept beside the window so the transition is render-only and never
-/// changes client geometry or input.
+/// How a presence transition is painted. Open/close use a fade plus a slight
+/// scale; minimize/restore slide the whole window vertically past the output
+/// edge, the way Windows moves a minimized window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresenceKind {
+    Fade,
+    SlideDown,
+}
+
+/// A live presence state on one window: which way it is going, how it is
+/// painted and when it started. Kept beside the window so the transition is
+/// render-only and never changes client geometry or input.
 #[derive(Clone, Copy, Debug)]
 pub struct PresenceMotion {
     pub direction: Presence,
+    pub kind: PresenceKind,
     pub start: Instant,
 }
 
 impl PresenceMotion {
     pub fn new(direction: Presence, start: Instant) -> Self {
-        Self { direction, start }
+        Self {
+            direction,
+            kind: PresenceKind::Fade,
+            start,
+        }
+    }
+
+    /// A minimize/restore motion: vertical slide, no fade and no scale.
+    pub fn new_slide(direction: Presence, start: Instant) -> Self {
+        Self {
+            direction,
+            kind: PresenceKind::SlideDown,
+            start,
+        }
     }
 
     pub fn progress_at(&self, now: Instant) -> f32 {
@@ -278,11 +301,33 @@ impl PresenceMotion {
     }
 
     pub fn alpha_at(&self, now: Instant) -> f32 {
-        presence_alpha(self.direction, self.progress_at(now))
+        match self.kind {
+            PresenceKind::Fade => presence_alpha(self.direction, self.progress_at(now)),
+            PresenceKind::SlideDown => 1.0,
+        }
     }
 
     pub fn scale_at(&self, now: Instant) -> f32 {
-        presence_scale(self.direction, self.progress_at(now))
+        match self.kind {
+            PresenceKind::Fade => presence_scale(self.direction, self.progress_at(now)),
+            PresenceKind::SlideDown => 1.0,
+        }
+    }
+
+    /// Vertical offset in pixels at `now`. A closing slide moves from rest to
+    /// `travel` (down, below the output); an opening slide moves from
+    /// `travel` back to rest. Fade motions never move. Negative travel is
+    /// treated as zero so a poisoned geometry cannot pull a window upward.
+    pub fn offset_at(&self, now: Instant, travel: i32) -> i32 {
+        if self.kind == PresenceKind::Fade {
+            return 0;
+        }
+        let travel = travel.max(0);
+        let p = ease_out_quint(self.progress_at(now));
+        match self.direction {
+            Presence::Closing => lerp_i32_clamped(0, travel, p),
+            Presence::Opening => lerp_i32_clamped(travel, 0, p),
+        }
     }
 }
 
@@ -385,6 +430,39 @@ mod tests {
         assert_eq!(presence_scale(Presence::Closing, 0.0), 1.0);
         assert!((presence_scale(Presence::Closing, 0.5) - 0.935).abs() < 0.000_001);
         assert_eq!(presence_scale(Presence::Closing, 1.0), 0.87);
+    }
+
+    #[test]
+    fn slide_presence_offset_endpoints() {
+        let start = Instant::now();
+        let half = start + anim_duration() / 2;
+        let full = start + anim_duration();
+        let travel = 1080;
+
+        let closing = PresenceMotion::new_slide(Presence::Closing, start);
+        assert_eq!(closing.kind, PresenceKind::SlideDown);
+        assert_eq!(closing.offset_at(start, travel), 0);
+        assert!(closing.offset_at(half, travel) > 0);
+        assert!(closing.offset_at(half, travel) < travel);
+        assert_eq!(closing.offset_at(full, travel), travel);
+        assert_eq!(closing.alpha_at(half), 1.0, "a slide moves, it does not fade");
+        assert_eq!(closing.scale_at(half), 1.0, "a slide keeps its size");
+
+        let opening = PresenceMotion::new_slide(Presence::Opening, start);
+        assert_eq!(opening.offset_at(start, travel), travel);
+        assert!(opening.offset_at(half, travel) < travel);
+        assert!(opening.offset_at(half, travel) > 0);
+        assert_eq!(opening.offset_at(full, travel), 0);
+
+        let fade = PresenceMotion::new(Presence::Closing, start);
+        assert_eq!(fade.kind, PresenceKind::Fade);
+        assert_eq!(fade.offset_at(half, travel), 0, "fade does not slide");
+
+        assert_eq!(
+            PresenceMotion::new_slide(Presence::Closing, start).offset_at(full, -50),
+            0,
+            "a negative travel cannot push a window upward"
+        );
     }
 
     #[test]

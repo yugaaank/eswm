@@ -339,6 +339,34 @@ pub(crate) fn workspace_render_offset(
     }
 }
 
+/// A window is painted only when it is mapped. A minimized window stays in the
+/// render list for the duration of its closing slide so the drop-off is
+/// visible; after that it is dropped and costs no paint and no input.
+pub(crate) fn window_is_renderable(
+    mapped: bool,
+    minimized: bool,
+    presence: Option<crate::anim::PresenceMotion>,
+    now: Instant,
+) -> bool {
+    if !mapped {
+        return false;
+    }
+    if !minimized {
+        return true;
+    }
+    presence.is_some_and(|motion| {
+        motion.kind == crate::anim::PresenceKind::SlideDown && !motion.is_done(now)
+    })
+}
+
+/// Pixels a slide must travel so the decorated top edge (`rect_y` minus the
+/// titlebar and border drawn above it) clears the output's bottom edge.
+/// A minimized window should look like it fell off the desk, not like it
+/// blinked out of existence.
+pub(crate) fn slide_travel(output_bottom: i32, rect_y: i32, decoration_above: i32) -> i32 {
+    (output_bottom - rect_y + decoration_above.max(0)).max(0)
+}
+
 pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
     // Render windows in stack order (workspace.windows order) so that a floating
     // window brought to the front on focus/click renders above the others.
@@ -360,20 +388,39 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             let Some(window) = state.wm.window(id) else {
                 continue;
             };
-            if !window.mapped || window.minimized || window.target_rect.width == 0 {
+            let presence = window.presence;
+            if !window_is_renderable(window.mapped, window.minimized, presence, anim_now)
+                || window.target_rect.width == 0
+            {
                 continue;
             }
             let target_rect = window.target_rect;
             let focused = window.focused;
             let (fill_x, fill_y) = window.fill_scale;
             // e15s03: geometry transitions interpolate the base rect; e15s04
-            // shifts it horizontally for workspace switches; e15s02 presence
-            // animation then scales/fades that rect. The client still sees
-            // `target_rect` only.
+            // shifts it horizontally for workspace switches. e15s02 then
+            // slides it vertically (minimize/restore) or scales/fades it
+            // (open/close). The client still sees `target_rect` only.
             let mut base_rect = window.visual_rect_at(anim_now);
             base_rect.x += ws_dx;
-            let transform = window
-                .presence
+            let travel = if presence.is_some_and(|motion| {
+                motion.kind == crate::anim::PresenceKind::SlideDown && !motion.is_done(anim_now)
+            }) {
+                let decoration_above =
+                    state.decoration.borrow().titlebar_height as i32 + state.wm.border_size() as i32;
+                slide_travel(
+                    output.geometry.y + output.geometry.height as i32,
+                    base_rect.y,
+                    decoration_above,
+                )
+            } else {
+                0
+            };
+            let slide_offset = presence
+                .map(|motion| motion.offset_at(anim_now, travel))
+                .unwrap_or(0);
+            base_rect.y += slide_offset;
+            let transform = presence
                 .map(|motion| anim::animated_transform(base_rect, motion.alpha_at(anim_now), motion.scale_at(anim_now)))
                 .unwrap_or_else(|| anim::animated_transform(base_rect, 1.0, 1.0));
             let visual_rect = transform.visual_rect;
@@ -2507,38 +2554,87 @@ mod tests {
     }
 
     #[test]
-    fn minimize_restore_uses_fade_and_scale() {
+    fn minimize_restore_slides_below_output() {
         let mut state = clean_state();
         let output = state.wm.focused_output_id().unwrap();
         let id = state
             .wm
             .add_window(output, "minimize-app", "Minimize")
             .expect("add window");
+        state.wm.arrange_output(output);
         let (mapped_before, focused_before) = {
             let window = state.wm.window(id).unwrap();
             (window.mapped, window.focused)
         };
+        let rect = state.wm.window(id).unwrap().target_rect;
+        let output_bottom = state.wm.output(output).unwrap().geometry.y
+            + state.wm.output(output).unwrap().geometry.height as i32;
+        let travel = (output_bottom - rect.y).max(0);
+        assert!(travel > 0, "a window on screen must have somewhere to fall");
+
         assert!(state.animations_going(), "opening a window starts a presence transition");
 
         assert!(state.wm.toggle_minimize(id));
+        let closing = state.wm.presence(id).expect("minimize starts a presence motion");
+        assert_eq!(closing.direction, crate::anim::Presence::Closing);
         assert_eq!(
-            state.wm.presence(id).map(|presence| presence.direction),
-            Some(crate::anim::Presence::Closing)
+            closing.kind,
+            crate::anim::PresenceKind::SlideDown,
+            "minimize slides down instead of fading"
+        );
+        assert_eq!(closing.offset_at(closing.start, travel), 0);
+        assert_eq!(
+            closing.offset_at(closing.start + crate::anim::anim_duration(), travel),
+            travel,
+            "the decorated top edge ends below the output bottom"
         );
         let minimized_window = state.wm.window(id).unwrap();
         assert!(minimized_window.minimized, "state hides immediately");
         assert_eq!(minimized_window.mapped, mapped_before, "mapped is unchanged");
         assert_eq!(minimized_window.focused, focused_before, "focus policy is unchanged");
 
+        // The minimized window is painted while the slide runs, then dropped
+        // from the placed list so idle minimized windows cost nothing.
+        let start = closing.start;
+        assert!(window_is_renderable(
+            minimized_window.mapped,
+            minimized_window.minimized,
+            Some(closing),
+            start + crate::anim::anim_duration() / 2,
+        ));
+        assert!(!window_is_renderable(
+            minimized_window.mapped,
+            minimized_window.minimized,
+            Some(closing),
+            start + crate::anim::anim_duration(),
+        ));
+
         assert!(state.wm.focus_window_or_restore(id));
+        let opening = state.wm.presence(id).expect("restore starts a presence motion");
+        assert_eq!(opening.direction, crate::anim::Presence::Opening);
+        assert_eq!(opening.kind, crate::anim::PresenceKind::SlideDown);
+        assert_eq!(opening.offset_at(opening.start, travel), travel);
         assert_eq!(
-            state.wm.presence(id).map(|presence| presence.direction),
-            Some(crate::anim::Presence::Opening)
+            opening.offset_at(opening.start + crate::anim::anim_duration(), travel),
+            0
         );
         let restored_window = state.wm.window(id).unwrap();
         assert!(!restored_window.minimized, "state restores immediately");
         assert_eq!(restored_window.mapped, mapped_before);
         assert_eq!(restored_window.focused, focused_before);
+
+        // The render gate stays strict for the cases a slide must never widen.
+        assert!(!window_is_renderable(true, true, None, opening.start));
+        assert!(!window_is_renderable(false, false, Some(opening), opening.start));
+        assert!(window_is_renderable(true, false, None, opening.start));
+    }
+
+    #[test]
+    fn slide_travel_clears_the_decorated_frame() {
+        assert_eq!(slide_travel(1080, 100, 30), 1010);
+        assert_eq!(slide_travel(1080, 0, 0), 1080);
+        assert_eq!(slide_travel(1080, 2000, 30), 0, "already off-screen");
+        assert_eq!(slide_travel(1080, 100, -5), 980, "negative decoration is clamped");
     }
 
     #[test]

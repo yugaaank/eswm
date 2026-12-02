@@ -1955,12 +1955,15 @@ impl WindowManager {
         }
         None
     }
-    /// target_rect; size changes flow through the next configure.
-    pub fn start_presence(&mut self, id: WindowId, direction: Presence) -> bool {
+
+    /// Start a minimize or restore slide. Unlike open/close this is a pure
+    /// vertical move: alpha stays 1.0 and scale stays 1.0, so the window reads
+    /// as travelling below the output and coming back up.
+    pub fn start_presence_slide(&mut self, id: WindowId, direction: Presence) -> bool {
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
-        window.presence = Some(anim::PresenceMotion::new(direction, Instant::now()));
+        window.presence = Some(anim::PresenceMotion::new_slide(direction, Instant::now()));
         self.dirty = true;
         true
     }
@@ -2314,7 +2317,8 @@ impl WindowManager {
             .queue(EventKind::WindowMode, json!({"id": id, "mode": mode_name}));
         // e15s02: minimize/restore are presence transitions, not instant
         // visibility flips. State and focus rules below stay unchanged.
-        self.start_presence(id, if minimized { Presence::Closing } else { Presence::Opening });
+        // A slide, not a fade: the window drops below the output and returns.
+        self.start_presence_slide(id, if minimized { Presence::Closing } else { Presence::Opening });
 
         if was_focused && !was_minimized {
             // Minimizing the focused window: keep focus on it (invisible now).
@@ -2354,7 +2358,7 @@ impl WindowManager {
         if was_minimized
             && let Some(w) = self.windows.get_mut(&id) {
                 w.minimized = false;
-            self.start_presence(id, Presence::Opening);
+            self.start_presence_slide(id, Presence::Opening);
             }
 
         self.focus_window(id);
