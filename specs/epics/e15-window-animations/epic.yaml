@@ -1,7 +1,7 @@
 id: e15
 slug: window-animations
 title: "Window and Workspace Animations"
-status: in_progress
+status: completed
 wsjf_rank: 14
 bcps_total: 19
 core_value: |
@@ -20,20 +20,20 @@ stories:
     title: "Window presence: open/close and minimize/restore"
     bcps: 5
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e15s02-window-presence.md
     tasks: e15s02-tasks.yaml
   - id: e15s03
     title: "Geometry transitions: maximize, fullscreen, tiled reflow"
     bcps: 5
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e15s03-geometry-transitions.md
     tasks: e15s03-tasks.yaml
   - id: e15s04
     title: "Workspace switching animation"
     bcps: 4
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e15s04-workspace-switch.md
     tasks: e15s04-tasks.yaml

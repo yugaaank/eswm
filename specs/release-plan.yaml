@@ -146,7 +146,7 @@ epics:
     slug: window-animations
     title: "Window and Workspace Animations"
     wsjf_rank: 14
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Add fixed 150 ms linear visual transitions for window open/close,

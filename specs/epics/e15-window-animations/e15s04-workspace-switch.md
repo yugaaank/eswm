@@ -214,18 +214,18 @@ Feature: Workspace switch animation
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Forward workspace switch animates in the correct direction | PENDING_OPERATOR |
-| 2 | Backward workspace switch reverses direction | PENDING_OPERATOR |
-| 3 | Wrap-around switch uses the shorter signed direction | PENDING_OPERATOR |
-| 4 | Focus, IPC/event behavior and input are unchanged | PENDING_OPERATOR |
+| 1 | Forward workspace switch animates in the correct direction | PASS_OPERATOR |
+| 2 | Backward workspace switch reverses direction | PASS_OPERATOR |
+| 3 | Wrap-around switch uses the shorter signed direction | PASS_OPERATOR |
+| 4 | Focus, IPC/event behavior and input are unchanged | PASS_OPERATOR |
 
 ## 19. Definition of done
 
-- [ ] Workspace offset helpers cover forward, backward and wrap cases.
-- [ ] One animation is registered per switch without changing focus or events.
-- [ ] Both outgoing and incoming views render only during the 150 ms.
-- [ ] Operator records all §18 rows or explicit N/A decisions.
-- [ ] Preflight and spec-lint are green.
+- [x] Workspace offset helpers cover forward, backward and wrap cases.
+- [x] One animation is registered per switch without changing focus or events.
+- [x] Both outgoing and incoming views render only during the 150 ms.
+- [x] Operator records all §18 rows or explicit N/A decisions.
+- [x] Preflight and spec-lint are green.
 
 ## 20. References
 

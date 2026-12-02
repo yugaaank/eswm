@@ -1,7 +1,7 @@
 spec: specs/epics/e15-window-animations/e15s03-geometry-transitions.md
 story_id: e15s03
 title: 'Geometry transitions: maximize, fullscreen, tiled reflow'
-status: in_progress
+status: completed
 bcps: 5
 tasks:
 - id: e15s03t1
@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e15-window-animations/e15s03-geometry-transitions.md §18'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, geometry, operator-uat]

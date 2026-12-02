@@ -1,7 +1,7 @@
 spec: specs/epics/e15-window-animations/e15s04-workspace-switch.md
 story_id: e15s04
 title: 'Workspace switching animation'
-status: in_progress
+status: completed
 bcps: 4
 tasks:
 - id: e15s04t1
@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e15-window-animations/e15s04-workspace-switch.md §18'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e15-window-animations, workspace, operator-uat]

@@ -75,6 +75,7 @@ lifetime, and paced one refresh apart.
 - `cargo clippy --all-targets` — PASS (pre-existing warnings only)
 - `cargo test` — PASS (400 tests, 0 failures)
 - `cargo build` — PASS
-- Live DRM UAT: **pending operator** — forward, backward and wrap-around
-  switches must animate for 150 ms, including switching to a workspace whose
-  windows start offscreen. The agent did not run a DRM session.
+- Live DRM UAT: **PASS_OPERATOR (2026-12-03)** — operator confirmed forward,
+  backward and wrap-around switches animate for 150 ms, including switching to
+  a workspace whose windows start offscreen. The agent did not run a DRM
+  session.

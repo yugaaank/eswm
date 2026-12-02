@@ -218,17 +218,17 @@ Feature: Geometry transition animation
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Maximize/unmaximize animate without client size drift | PENDING_OPERATOR |
-| 2 | Fullscreen enter and leave animate correctly | PENDING_OPERATOR |
-| 3 | Tiled reflow animates and settles at final layout | PENDING_OPERATOR |
-| 4 | Focus, input and IPC/event behavior are unchanged | PENDING_OPERATOR |
+| 1 | Maximize/unmaximize animate without client size drift | PASS_OPERATOR |
+| 2 | Fullscreen enter and leave animate correctly | PASS_OPERATOR |
+| 3 | Tiled reflow animates and settles at final layout | PASS_OPERATOR |
+| 4 | Focus, input and IPC/event behavior are unchanged | PASS_OPERATOR |
 
 ## 19. Definition of done
 
 - [x] Rect interpolation is render-only and restart-safe.
 - [x] `target_rect` and client configure behavior remain authoritative.
 - [x] Fullscreen restore returns to the saved rect.
-- [ ] Operator records all §18 rows or explicit N/A decisions.
+- [x] Operator records all §18 rows or explicit N/A decisions.
 - [x] Preflight and spec-lint are green.
 
 ## 20. References

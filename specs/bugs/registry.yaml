@@ -938,5 +938,6 @@ bug-2026-12-03-workspace-switch-freeze:
     cargo test --bin eswm empty_frame_keeps_live_animation_woken;
     cargo test --bin eswm empty_frame_is_satisfied_not_retried;
     cargo clippy --all-targets && cargo test && cargo build — all green.
-    Live DRM UAT pending operator: forward, backward and wrap-around switches
-    animate for 150 ms even when the incoming windows start offscreen.
+    Live DRM UAT PASS_OPERATOR 2026-12-03: forward, backward and wrap-around
+    switches animate for 150 ms even when the incoming windows start
+    offscreen.

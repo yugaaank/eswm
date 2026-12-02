@@ -247,8 +247,9 @@ Feature: Window presence animation
    unclaimed.
 
 Automated evidence (agent-run, 2026-12-01): clippy `--all-targets`, 393 inline
-tests and build are green on branch `e15-window-animations`. The four visual
-rows below stay `PENDING_OPERATOR` and no PASS is claimed by the agent.
+tests and build are green on branch `e15-window-animations`. Operator live UAT
+on 2026-12-03 reported the presence transitions working and passed all four
+visual rows below (`PASS_OPERATOR`).
 
 Operator defect during UAT, fixed before re-run: closing did not visibly fade
 when decorations were enabled because the render loop skipped the whole close
@@ -258,18 +259,18 @@ border/titlebar decorations. Re-run row 2 to close `e15s02t9`.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Open transition is a visible fade plus slight scale | PENDING_OPERATOR |
-| 2 | Close transition fades out and does not remain interactive | PENDING_OPERATOR |
-| 3 | Minimize and restore use the same transition | PENDING_OPERATOR |
-| 4 | Focus, IPC/event behavior and input are unchanged | PENDING_OPERATOR |
+| 1 | Open transition is a visible fade plus slight scale | PASS_OPERATOR |
+| 2 | Close transition fades out and does not remain interactive | PASS_OPERATOR |
+| 3 | Minimize and restore use the same transition | PASS_OPERATOR |
+| 4 | Focus, IPC/event behavior and input are unchanged | PASS_OPERATOR |
 
 ## 19. Definition of done
 
-- [ ] All RED tests land before their GREEN artifacts.
-- [ ] Presence animation is render-only and client configures stay final.
-- [ ] Closing snapshots are pruned and never interactive.
-- [ ] Operator records all §18 rows or explicit N/A decisions.
-- [ ] Preflight and spec-lint are green.
+- [x] All RED tests land before their GREEN artifacts.
+- [x] Presence animation is render-only and client configures stay final.
+- [x] Closing snapshots are pruned and never interactive.
+- [x] Operator records all §18 rows or explicit N/A decisions.
+- [x] Preflight and spec-lint are green.
 
 ## 20. References
 
