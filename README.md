@@ -201,6 +201,8 @@ run saved as `eswm.log.old`; spawned program output goes to `spawn.log` there.
 
 ## Development
 
+Architecture overview: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (Mermaid diagrams for module graph, globals, frame loop, window lifecycle, focus, lock, animations, config, sockets, hit-test, close handoff, spawn path, build pipeline).
+
 - `src/main.rs`: `State`, DRM backend dispatch, xdg/layer/seat/compositor/session-lock handlers, `new_toplevel`, `apply_layout`, `prune_dead_windows`, `spawn_on_socket`, control-plane unit tests.
 - `src/udev.rs`: DRM/KMS + libinput backend (primary path), session pause/resume, per-connector outputs, input, keybinds (`process_shortcut`), frame scheduling, dock strip hit-test.
 - `src/wm.rs`: `WindowManager`: outputs/workspaces/windows, master-stack tiler, floating cascade, work_area-based placement, MRU focus history, unit tests.

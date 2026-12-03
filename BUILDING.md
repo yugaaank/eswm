@@ -45,3 +45,4 @@ DESTDIR=/tmp/eswm-stage ./scripts/install-assets.sh
 ```
 
 See `docs/session.md` for TTY and SDDM launch steps.
+Architecture diagrams: `docs/ARCHITECTURE.md`.
