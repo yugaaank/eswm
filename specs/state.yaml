@@ -113,6 +113,10 @@ handoff:
   next_skill: survey-context
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e13
+    note: "WINDOWS-PARITY REMOVED FROM PLAN 2026-12-03: operator decision. No MRU-ordered Alt+Tab, no titlebar double-click maximize/restore, no maximize/minimize restore test. These were only conversational proposals, never in a spec or task YAML — no artifacts removed. Existing focus_history MRU restore on close and the existing titlebar maximize/minimize buttons stay; only the proposed follow-up work is dropped. Do not re-propose."
+    verified_by: operator
+    added: "specs/state.yaml"
   - story: e13s01
     note: "E13S01 UAT PINNED 2026-12-03: operator hit hyprlock SIGSEGV on eswm then swaylock tests that never reached eswm. Evidence: hyprlock core 04:37 with ext_session_lock_manager_v1 v1 bound and 'Running on eswm'; eswm-lock.log only 'listening on eswm-test', no 'session lock requested'; swaylock.log empty, no PAM or lock/unlock journal events in the eswm session. Operator observed client windows clear but no lock surface. Hypothesis: a locked empty frame yields FrameOutcome::NothingToDo with no animation live, so no one-refresh wake is armed, no confirmation.lock() is sent, and the lock client never draws. Unproven. Do not close e13s01 t7; do not claim PASS. Next work moved to e13s02; resume with a client driven from this shell via WAYLAND_DISPLAY=eswm-test while eswm stays on its VT."
     verified_by: operator_feedback
