@@ -32,8 +32,10 @@ until a fix is available or the maintainer agrees to disclosure.
 
 - Keyboard or password material leaking into logs or IPC (eswm logs keys only
   at trace level and stores logs under `$XDG_STATE_HOME/eswm` with mode 0600).
-- Escaping the compositor's input or focus model, including lock-screen bypass
-  or cross-window activation through a client protocol.
+- Escaping the compositor's input or focus model, including `ext_session_lock_v1`
+  lock-screen bypass (input reaching normal windows while locked, or unlock
+  confirmed before every output presented a cleared frame) or cross-window
+  activation through a client protocol.
 - Permission or ownership errors on the command and event sockets.
 - Privilege problems in DRM/libseat startup, master release and session restore.
 - Memory-safety bugs reachable from an unprivileged Wayland client.

@@ -21,7 +21,7 @@ Requires a Rust toolchain.
 git clone https://github.com/yugaaank/eswm.git
 cd eswm
 cargo build
-cargo test        # 366 tests pass
+cargo test        # 410 tests pass
 ```
 
 ## Run locally
@@ -101,7 +101,8 @@ es.bind("Ctrl+Alt+vt1", "change_vt", 1)
 
 Supported actions: `spawn_terminal`, `close_window`, `switch_workspace`,
 `move_window_to_workspace`, `cycle_focus_prev/next`,
-`swap_focused_prev/next`, `focus_workspace_prev/next`, `toggle_fullscreen`,
+`swap_focused_prev/next`, `focus_workspace_prev/next`, `alt_tab_next`,
+`alt_tab_prev`, `toggle_fullscreen`,
 `toggle_maximized`, `toggle_window_mode`, `toggle_layout_mode`, `spawn_fuzzel`,
 `quit`, `change_vt`.
 
@@ -111,6 +112,15 @@ Keys: `return`, `q`, `f`, `m`, `space`, `backspace`, `left`, `right`, `up`,
 
 The optional `arg` (integer) is used by `switch_workspace`,
 `move_window_to_workspace`, and `change_vt`.
+
+`alt_tab_next` / `alt_tab_prev` cycle windows. The scope is configurable:
+
+```lua
+es.config { alt_tab_scope = "workspace" }  -- default: current workspace only
+es.config { alt_tab_scope = "global" }     -- every workspace; switches workspace on arrival
+```
+
+A minimized window selected by Alt+Tab is restored.
 
 ### Run arbitrary commands on keypress
 
@@ -169,7 +179,7 @@ Tiled windows are inset by `border_size` on all sides and by `titlebar_height` o
 ```
 cargo build
 cargo clippy --all-targets
-cargo test          # 366 tests pass
+cargo test          # 410 tests pass
 python3 scripts/spec-lint.py
 ```
 
@@ -179,7 +189,7 @@ See [BUILDING.md](BUILDING.md) for the Arch dependency list and the read-only
 ## Testing
 
 ```
-cargo test          # 366 tests pass
+cargo test          # 410 tests pass
 ```
 
 Tests live inline in `src/*.rs` under `#[cfg(test)] mod tests`; `tests/` holds
@@ -191,12 +201,13 @@ run saved as `eswm.log.old`; spawned program output goes to `spawn.log` there.
 
 ## Development
 
-- `src/main.rs`: `State`, DRM backend dispatch, xdg/layer/seat/compositor handlers, `new_toplevel`, `apply_layout`, `prune_dead_windows`, `spawn_on_socket`, control-plane unit tests.
-- `src/udev.rs`: DRM/KMS + libinput backend (primary path), session pause/resume, per-connector outputs, input, keybinds (`process_shortcut`), dock strip hit-test.
-- `src/wm.rs`: `WindowManager`: outputs/workspaces/windows, master-stack tiler, floating cascade, work_area-based placement, unit tests.
-- `src/lua_state.rs`: Lua API: `es.bind`, `es.bind_cmd`, `es.dsp.exec_cmd`.
+- `src/main.rs`: `State`, DRM backend dispatch, xdg/layer/seat/compositor/session-lock handlers, `new_toplevel`, `apply_layout`, `prune_dead_windows`, `spawn_on_socket`, control-plane unit tests.
+- `src/udev.rs`: DRM/KMS + libinput backend (primary path), session pause/resume, per-connector outputs, input, keybinds (`process_shortcut`), frame scheduling, dock strip hit-test.
+- `src/wm.rs`: `WindowManager`: outputs/workspaces/windows, master-stack tiler, floating cascade, work_area-based placement, MRU focus history, unit tests.
+- `src/anim.rs`: fixed 150 ms linear animation clock, presence (fade/scale/slide) and workspace-slide motions, render-only.
+- `src/lua_state.rs`: Lua API: `es.bind`, `es.bind_cmd`, `es.config`, `es.dsp.*`.
 - `src/control.rs`: native control socket (`$XDG_RUNTIME_DIR/eswm-<wayland-display>.sock`), newline-delimited JSON.
-- `src/ipc.rs`: hyprctl-compatible socket + `.socket2.sock` event stream (historical prototype).
+- `src/ipc.rs`: hyprctl-compatible socket + `eswm-<wayland-display>.events.sock` NDJSON event stream.
 
 Keybinds and autostart are configured entirely in Lua (`~/.config/eswm/config.lua`); there are no hardcoded keybinds and no JSON config.
 
@@ -236,23 +247,39 @@ keybinds.
 
 Supported actions: `spawn_terminal`, `close_window`, `switch_workspace`,
 `move_window_to_workspace`, `cycle_focus_prev/next`, `swap_focused_prev/next`,
-`focus_workspace_prev/next`, `toggle_fullscreen`, `toggle_maximized`,
-`toggle_window_mode`, `toggle_layout_mode`, `spawn_fuzzel`, `quit`, `change_vt`.
+`focus_workspace_prev/next`, `alt_tab_next`, `alt_tab_prev`, `toggle_fullscreen`,
+`toggle_maximized`, `toggle_window_mode`, `toggle_layout_mode`, `spawn_fuzzel`, `quit`, `change_vt`.
 
 Modifiers: `logo` (Super), `ctrl`, `alt`, `shift`. Keys: `return`, `q`, `f`,
 `m`, `space`, `backspace`, `left`, `right`, `up`, `down`, `1`–`9`, `vt1`–`vt12`.
 
+## Animations
+
+Fixed 150 ms linear transitions (no config API):
+
+- open/close: fade + slight scale (0.9 to 1.0),
+- minimize/restore: vertical slide below the output edge,
+- maximize/fullscreen/reflow: geometry interpolation,
+- workspace switch: outgoing/incoming views slide in the switch direction.
+
+Alt+Tab cycles windows (`alt_tab_next`/`alt_tab_prev`, scope via
+`es.config { alt_tab_scope }`) and restores minimized windows on arrival.
+Closing the focused window hands focus to the most recent window in the same
+workspace.
+
 ## Status
 
 eswm runs directly on DRM/libseat with tiling and floating windows, workspaces,
-Lua configuration, a native control socket and a native event stream. Session
-identity export and portal configuration keep GTK/Qt pickers in the eswm
-session. Arch packaging assets and build documentation are included. Current
-work is proper-DE protocol parity. See `notes/roadmap.md` and
-`notes/status.md` for the longer plan.
+animations, Lua configuration, a native control socket, a native event stream,
+and `ext_session_lock_v1` session locking. Session identity export and portal
+configuration keep GTK/Qt pickers in the eswm session. Arch packaging assets
+and build documentation are included. Current work is proper-DE protocol
+parity (idle inhibit, foreign toplevel list, control parity, keyboard layout
+events). See `notes/roadmap.md` and `notes/status.md` for the longer plan.
 
-Known limitations: animations are not implemented, Xwayland is absent, and
-multi-monitor behavior is only exercised on hardware with more than one output.
+Known limitations: Xwayland is absent, session-lock live UAT is still open,
+and multi-monitor behavior is only exercised on hardware with more than one
+output.
 
 ## Contributing
 
