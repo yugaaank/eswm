@@ -820,10 +820,35 @@ impl State {
     }
 }
 
+/// e17s01: the WM window set as foreign-toplevel snapshots for wlr
+/// taskbar clients (title/app_id/flags straight off `wm::Window`).
+fn foreign_snapshot(state: &State) -> Vec<foreign_toplevel::ForeignSnapshot> {
+    state
+        .wm
+        .window_ids()
+        .iter()
+        .filter_map(|id| state.wm.window(*id))
+        .map(|window| foreign_toplevel::ForeignSnapshot {
+            id: window.id,
+            title: window.title.clone(),
+            app_id: window.app_id.clone(),
+            maximized: window.mode.presentation == wm::Presentation::Maximized,
+            minimized: window.minimized,
+            activated: window.focused,
+            fullscreen: window.mode.presentation == wm::Presentation::Fullscreen,
+        })
+        .collect()
+}
+
 /// One tick, one batch. Frames are numbered at flush, then fanned out to every
 /// subscriber. Without a socket the queue still drains; no frame loiters until
 /// the next tick like an unpaid intern waiting for a bus.
 pub(crate) fn flush_events(state: &mut State) {
+    // e17s01: wlr foreign-toplevel clients track the window set here,
+    // before the empty-queue return below — sync is diff-based and
+    // must run even on ticks with no IPC events to broadcast.
+    let snapshot = foreign_snapshot(state);
+    state.foreign_toplevel_state.sync::<State>(&snapshot);
     let events = state.wm.events.flush();
     if events.is_empty() {
         return;
@@ -986,6 +1011,36 @@ wayland_server::delegate_dispatch!(
         foreign_toplevel::protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1: ()
     ] => foreign_toplevel::ForeignToplevelState
 );
+
+// e17s01: handle requests are inert until e17s02 routes them; destroy
+// still prunes the resource so dead handles stop accumulating.
+impl wayland_server::Dispatch<
+    foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+    foreign_toplevel::ForeignHandleData,
+> for State
+{
+    fn request(
+        _state: &mut State,
+        _client: &wayland_server::Client,
+        _resource: &foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+        _request: foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::Request,
+        _data: &foreign_toplevel::ForeignHandleData,
+        _dh: &wayland_server::DisplayHandle,
+        _data_init: &mut wayland_server::DataInit<'_, State>,
+    ) {
+    }
+
+    fn destroyed(
+        state: &mut State,
+        _client: wayland_server::backend::ClientId,
+        resource: &foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+        data: &foreign_toplevel::ForeignHandleData,
+    ) {
+        state
+            .foreign_toplevel_state
+            .prune_handle_resource(data.id, resource);
+    }
+}
 
 impl WlrLayerShellHandler for State {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {

@@ -8,10 +8,14 @@
 //! inert). e17s01 is the read path (bind replay + diff sync); handle
 //! requests land in e17s02.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use wayland_server::{
     backend::{ClientId, GlobalId},
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New,
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
+
+use crate::wm::WindowId;
 
 /// Generated server bindings for the vendored wlr protocol XML.
 pub mod protocol {
@@ -31,12 +35,96 @@ pub mod protocol {
     );
 }
 
+use protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
 use protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
 /// Version advertised to clients. The protocol is at v3 upstream;
 /// v1 clients (Quickshell 0.3.1) negotiate down on bind, and the
 /// fullscreen state bit (since v2) is gated per resource at send time.
 const FOREIGN_TOPLEVEL_VERSION: u32 = 3;
+
+/// One window’s worth of foreign-toplevel truth, built from the WM
+/// each tick (e17s01t4). Pure data — the diff below never touches
+/// Wayland objects, which is what makes it unit-testable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForeignSnapshot {
+    pub id: WindowId,
+    pub title: String,
+    pub app_id: String,
+    pub maximized: bool,
+    pub minimized: bool,
+    pub activated: bool,
+    pub fullscreen: bool,
+}
+
+/// The `state` event bitmask for a snapshot, per the protocol enum
+/// (maximized=1, minimized=2, activated=4, fullscreen=8).
+pub fn state_mask(snapshot: &ForeignSnapshot) -> u32 {
+    (snapshot.maximized as u32)
+        | (snapshot.minimized as u32) << 1
+        | (snapshot.activated as u32) << 2
+        | (snapshot.fullscreen as u32) << 3
+}
+
+/// What clients were last sent for one window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntrySnapshot {
+    pub title: String,
+    pub app_id: String,
+    pub state: u32,
+}
+
+/// One diff step between what clients know and the current snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncOp {
+    Open(ForeignSnapshot),
+    Update {
+        id: WindowId,
+        title: Option<String>,
+        app_id: Option<String>,
+        state: Option<u32>,
+    },
+    Close {
+        id: WindowId,
+    },
+}
+
+/// Pure diff: opens/updates in snapshot order, then closes in id
+/// order. Unchanged windows produce nothing — a taskbar does not need
+/// to hear about a window that sat there doing nothing, however
+/// proudly.
+pub fn sync_diff(
+    known: &BTreeMap<WindowId, EntrySnapshot>,
+    snapshot: &[ForeignSnapshot],
+) -> Vec<SyncOp> {
+    let mut ops = Vec::new();
+    let mut current: BTreeSet<WindowId> = BTreeSet::new();
+    for snap in snapshot {
+        current.insert(snap.id);
+        let Some(entry) = known.get(&snap.id) else {
+            ops.push(SyncOp::Open(snap.clone()));
+            continue;
+        };
+        let title = (entry.title != snap.title).then(|| snap.title.clone());
+        let app_id = (entry.app_id != snap.app_id).then(|| snap.app_id.clone());
+        let mask = state_mask(snap);
+        let state = (entry.state != mask).then_some(mask);
+        if title.is_some() || app_id.is_some() || state.is_some() {
+            ops.push(SyncOp::Update {
+                id: snap.id,
+                title,
+                app_id,
+                state,
+            });
+        }
+    }
+    for id in known.keys() {
+        if !current.contains(id) {
+            ops.push(SyncOp::Close { id: *id });
+        }
+    }
+    ops
+}
 
 #[derive(Debug)]
 pub struct ForeignToplevelGlobalData;
@@ -46,17 +134,34 @@ pub struct ForeignToplevelGlobalData;
 pub trait ForeignToplevelHandler:
     GlobalDispatch<ZwlrForeignToplevelManagerV1, ForeignToplevelGlobalData>
     + Dispatch<ZwlrForeignToplevelManagerV1, ()>
+    + Dispatch<ZwlrForeignToplevelHandleV1, ForeignHandleData>
     + 'static
 {
     fn foreign_toplevel_state(&mut self) -> &mut ForeignToplevelState;
 }
 
-/// Manager instances (one per bound client) plus, from e17s01t4 on,
-/// the per-window handle entries kept in sync with the WM.
+/// Per-resource user data: which window this handle speaks for.
+/// Requests resolve through the entry map by this id — absent entry
+/// means the window is gone and the handle is inert (e17s02).
+pub struct ForeignHandleData {
+    pub id: WindowId,
+}
+
+/// Live handle resources for one window (one per bound manager
+/// client) plus what they were last sent.
+pub struct HandleEntry {
+    resources: Vec<ZwlrForeignToplevelHandleV1>,
+    sent: EntrySnapshot,
+}
+
+/// Manager instances (one per bound client) plus the per-window
+/// handle entries kept in sync with the WM.
 pub struct ForeignToplevelState {
     #[allow(dead_code)] // kept for symmetry with the other *State globals
     global: GlobalId,
+    dh: DisplayHandle,
     instances: Vec<ZwlrForeignToplevelManagerV1>,
+    handles: BTreeMap<WindowId, HandleEntry>,
 }
 
 impl ForeignToplevelState {
@@ -67,7 +172,148 @@ impl ForeignToplevelState {
         );
         Self {
             global,
+            dh: dh.clone(),
             instances: Vec::new(),
+            handles: BTreeMap::new(),
+        }
+    }
+
+    /// The state-event values for one client at `version`: the
+    /// fullscreen bit exists only since v2, and sending it to a v1
+    /// client is a protocol error we would rather not commit.
+    fn state_bytes(mask: u32, version: u32) -> Vec<u8> {
+        // The generated sender takes the raw array payload: each state
+        // value as a little-endian u32, fullscreen (8) only from v2.
+        let mut bytes = Vec::new();
+        for bit in [1u32, 2, 4] {
+            if mask & bit != 0 {
+                bytes.extend_from_slice(&bit.to_le_bytes());
+            }
+        }
+        if mask & 8 != 0 && version >= 2 {
+            bytes.extend_from_slice(&8u32.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Forget one dead handle resource (its `destroyed` callback).
+    pub fn prune_handle_resource(
+        &mut self,
+        id: WindowId,
+        resource: &ZwlrForeignToplevelHandleV1,
+    ) {
+        if let Some(entry) = self.handles.get_mut(&id) {
+            entry.resources.retain(|held| held != resource);
+        }
+    }
+
+    /// Create a handle resource for `snapshot` on every bound manager
+    /// instance, sending the initial title/app_id/state/done batch.
+    fn create_for_all_instances<D: ForeignToplevelHandler>(&mut self, snapshot: &ForeignSnapshot) {
+        let instances = self.instances.clone();
+        let mut created = Vec::new();
+        for instance in &instances {
+            let Ok(client) = self.dh.get_client(instance.id()) else {
+                continue;
+            };
+            let Ok(handle) = client.create_resource::<
+                ZwlrForeignToplevelHandleV1,
+                ForeignHandleData,
+                D,
+            >(
+                &self.dh,
+                instance.version(),
+                ForeignHandleData { id: snapshot.id },
+            ) else {
+                continue;
+            };
+            instance.toplevel(&handle);
+            handle.title(snapshot.title.clone());
+            handle.app_id(snapshot.app_id.clone());
+            handle.state(Self::state_bytes(
+                state_mask(snapshot),
+                handle.version(),
+            ));
+            handle.done();
+            created.push(handle);
+        }
+        if let Some(entry) = self.handles.get_mut(&snapshot.id) {
+            entry.resources.extend(created);
+        }
+    }
+
+    /// Diff the WM snapshot against what clients were sent and apply
+    /// the difference. Called once per tick from `flush_events`;
+    /// silent when nothing changed.
+    pub fn sync<D: ForeignToplevelHandler>(&mut self, snapshot: &[ForeignSnapshot]) {
+        self.instances.retain(|instance| instance.is_alive());
+        for entry in self.handles.values_mut() {
+            entry.resources.retain(|resource| resource.is_alive());
+        }
+        let known: BTreeMap<WindowId, EntrySnapshot> = self
+            .handles
+            .iter()
+            .map(|(id, entry)| (*id, entry.sent.clone()))
+            .collect();
+        for op in sync_diff(&known, snapshot) {
+            match op {
+                SyncOp::Open(snap) => {
+                    let sent = EntrySnapshot {
+                        title: snap.title.clone(),
+                        app_id: snap.app_id.clone(),
+                        state: state_mask(&snap),
+                    };
+                    self.handles.insert(
+                        snap.id,
+                        HandleEntry {
+                            resources: Vec::new(),
+                            sent,
+                        },
+                    );
+                    self.create_for_all_instances::<D>(&snap);
+                }
+                SyncOp::Update {
+                    id,
+                    title,
+                    app_id,
+                    state,
+                } => {
+                    if let Some(entry) = self.handles.get_mut(&id) {
+                        for resource in &entry.resources {
+                            if let Some(title) = &title {
+                                resource.title(title.clone());
+                            }
+                            if let Some(app_id) = &app_id {
+                                resource.app_id(app_id.clone());
+                            }
+                            if let Some(mask) = state {
+                                resource.state(Self::state_bytes(mask, resource.version()));
+                            }
+                            resource.done();
+                        }
+                        if let Some(title) = title {
+                            entry.sent.title = title;
+                        }
+                        if let Some(app_id) = app_id {
+                            entry.sent.app_id = app_id;
+                        }
+                        if let Some(mask) = state {
+                            entry.sent.state = mask;
+                        }
+                    }
+                }
+                SyncOp::Close { id } => {
+                    // Entry removed first: from here on the handle is
+                    // inert even if the client keeps the object alive.
+                    if let Some(entry) = self.handles.remove(&id) {
+                        for resource in &entry.resources {
+                            if resource.is_alive() {
+                                resource.closed();
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
