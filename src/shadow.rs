@@ -229,4 +229,63 @@ mod tests {
         assert_eq!(u.shape, g.shape);
         assert_eq!(u.blur, 16.0);
     }
+
+    #[test]
+    fn layer_shadow_skipped_matches_exact_list() {
+        let defaults: Vec<String> = [
+            "quickshell:island",
+            "quickshell:islandAway",
+            "quickshell:overview",
+            "quickshell:reloadPopup",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert!(layer_shadow_skipped("quickshell:island", &defaults));
+        assert!(layer_shadow_skipped("quickshell:islandAway", &defaults));
+        assert!(layer_shadow_skipped("quickshell:overview", &defaults));
+        assert!(layer_shadow_skipped("quickshell:reloadPopup", &defaults));
+        assert!(
+            !layer_shadow_skipped("quickshell:islandExtra", &defaults),
+            "exact match only, no prefix guessing"
+        );
+        assert!(!layer_shadow_skipped("waybar", &defaults));
+        assert!(
+            !layer_shadow_skipped("quickshell:island", &[]),
+            "an empty list skips nothing"
+        );
+        let custom = vec!["waybar".to_string()];
+        assert!(layer_shadow_skipped("waybar", &custom));
+        assert!(
+            !layer_shadow_skipped("quickshell:island", &custom),
+            "a replacement list no longer skips the defaults"
+        );
+    }
+
+    #[test]
+    fn layer_covers_output_detects_fullscreen_layer() {
+        let output = Rect { x: 100, y: 50, width: 1920, height: 1080 };
+        assert!(layer_covers_output(output, output));
+        assert!(
+            layer_covers_output(Rect { x: 0, y: 0, width: 3000, height: 2000 }, output),
+            "a frame enclosing the output covers it"
+        );
+        assert!(
+            !layer_covers_output(Rect { x: 100, y: 50, width: 1920, height: 32 }, output),
+            "a top bar does not cover the output"
+        );
+        assert!(
+            !layer_covers_output(Rect { x: 120, y: 50, width: 1920, height: 1080 }, output),
+            "shifted right leaves an uncovered strip"
+        );
+        assert!(
+            !layer_covers_output(Rect { x: 100, y: 60, width: 1920, height: 1080 }, output),
+            "shifted down leaves an uncovered strip"
+        );
+        let unknown = Rect { x: 100, y: 50, width: 0, height: 0 };
+        assert!(
+            !layer_covers_output(output, unknown),
+            "an unknown (zero-size) output is covered by nothing"
+        );
+    }
 }
