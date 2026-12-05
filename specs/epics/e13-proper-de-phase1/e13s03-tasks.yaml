@@ -1,7 +1,7 @@
 spec: specs/epics/e13-proper-de-phase1/e13s03-foreign-toplevel.md
 story_id: e13s03
 title: 'Foreign toplevel list (ext_foreign_toplevel_list_v1)'
-status: in_progress
+status: completed
 bcps: 5
 tasks:
 - id: e13s03t1
@@ -45,7 +45,7 @@ tasks:
   verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s03-foreign-toplevel.md §18'
   risk: P1
   security: low
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e13-proper-de-phase1, ipc, operator-uat]

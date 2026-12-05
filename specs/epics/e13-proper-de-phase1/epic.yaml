@@ -28,7 +28,7 @@ stories:
     title: "Foreign toplevel list (ext_foreign_toplevel_list_v1)"
     bcps: 5
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e13s03-foreign-toplevel.md
     tasks: e13s03-tasks.yaml
   - id: e13s04

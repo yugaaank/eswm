@@ -1,0 +1,38 @@
+story: e13s03
+epic: e13-proper-de-phase1
+date: "2026-12-05"
+agent_verification: local + operator confirmation
+operator_uat: PASS_OPERATOR
+ci_run: false
+ci_watch: false
+push: false
+summary: |
+  All five e13s03 tasks pass. Re-scoped twice by operator decision: Wayland
+  protocol -> hyprctl-compat IPC -> no Hyprland layer at all. Shipped esctl
+  over the native control socket and deleted src/ipc.rs. Operator live UAT
+  on DRM confirmed "working" (2026-12-05).
+
+tasks:
+  - {id: e13s03t1, verify: PASS}
+  - {id: e13s03t2, verify: PASS}
+  - {id: e13s03t3, verify: PASS}
+  - {id: e13s03t4, verify: PASS}
+  - {id: e13s03t5, verify: PASS_OPERATOR}
+
+gates:
+  clippy_all_targets: PASS
+  cargo_test: "PASS - 419 compositor + 2 esctl passed, 0 failed"
+  cargo_build: PASS
+  git_diff_check: PASS
+
+uat_rows:
+  - {id: 1, check: "esctl windows lists managed windows with ids", status: PASS_OPERATOR}
+  - {id: 2, check: "esctl focus <id> focuses exactly that window (workspace switch)", status: PASS_OPERATOR}
+  - {id: 3, check: "esctl close <id> closes exactly that window", status: PASS_OPERATOR}
+  - {id: 4, check: "no hypr compat socket remains ($XDG_RUNTIME_DIR/hypr absent/stale-only)", status: PASS_OPERATOR}
+
+notes:
+  - "Evidence: operator confirmation 'confirmed working' 2026-12-05 after live esctl windows/focus/close on DRM."
+  - "wlr variant (zwlr_foreign_toplevel_manager_v1) recorded as future work e17-wlr-foreign-toplevel."
+  - "History note: branch stack contains the superseded hyprctl commits (457ebeb, 58de57f) below the removal commit 540bef6; net effect on merge is clean."
+  - "No CI run, no CI watch and no push were made for this story."
