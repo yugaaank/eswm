@@ -157,3 +157,23 @@ Fix applied to operator config `~/.config/hypr/hyprlock.conf`:
 anyway; parse verified — hyprlock now reaches the wayland-connect step).
 Implementing `wlr-screencopy` in eswm is out of scope for e13s01.
 Operator retest of the live lock UAT still pending.
+
+### 2026-12-05 follow-up — lock surface invisible (no frame callbacks)
+
+With screencopy disabled hyprlock locked successfully (eswm log:
+`session lock requested → output cleared → lock confirmed`; hyprlock
+spawn log: `onLockLocked called`, `PAMPROMPT`, auth failed once then
+succeeded — keyboard routing to the lock surface works). But the screen
+showed the bare desktop with all windows gone: the lock surface stayed
+transparent forever.
+
+Root cause: `State::frame_callbacks` in `src/udev.rs` paced frame
+callbacks to drawn windows and layer surfaces only — never to lock
+surfaces. hyprlock paces its fade-in on frame callbacks, so it stuck at
+alpha≈0 while the wallpaper (Background band) showed through and
+windows stayed hidden (`placed` is cleared while locked).
+
+Fix: send frame callbacks to `lock_surfaces` too. Also stopped clearing
+`intercepted_keys` in `clear_pointer_gestures` — that broke
+press/release symmetry for intercepted binds (Super+L release reached
+hyprlock as a stray release). 426 tests pass; live retest pending.

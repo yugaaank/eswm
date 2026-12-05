@@ -4865,6 +4865,14 @@ impl State {
         for surface in self.layer_shell_state.layer_surfaces() {
             send_frames_surface_tree(surface.wl_surface(), time);
         }
+        // e13s01: lock surfaces are drawn too, and their clients pace
+        // rendering (fade-in!) on frame callbacks. Skipping them left
+        // hyprlock stuck at alpha≈0 — an invisible lock screen over a
+        // perfectly visible desktop. The password worked; nobody could
+        // see where to type it.
+        for surface in self.lock_surfaces.values() {
+            send_frames_surface_tree(surface.wl_surface(), time);
+        }
     }
 }
 
@@ -4954,7 +4962,9 @@ impl UdevData {
         self.drag = None;
         self.pointer_focus = None;
         self.cursor_image = CursorImageStatus::default_named();
-        self.intercepted_keys.clear();
+        // intercepted_keys deliberately NOT cleared: a key intercepted
+        // before the lock (Super+L!) must have its release intercepted too,
+        // or the lock client gets a stray release for a press it never saw.
     }
 }
 
