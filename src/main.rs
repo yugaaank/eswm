@@ -32,8 +32,9 @@ use serde_json::json;
 
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
-    delegate_compositor, delegate_data_device, delegate_ext_data_control, delegate_layer_shell,
-    delegate_output, delegate_primary_selection, delegate_seat, delegate_session_lock,
+    delegate_compositor, delegate_data_device, delegate_ext_data_control, delegate_idle_inhibit,
+    delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat,
+    delegate_session_lock,
     delegate_shm, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
     delegate_xdg_shell,
     desktop::{layer_map_for_output, WindowSurfaceType},
@@ -67,6 +68,7 @@ use smithay::{
             PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
             XdgShellState, XdgToplevelSurfaceData,
         },
+        idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shm::{ShmHandler, ShmState},
         viewporter::ViewporterState,
@@ -1184,6 +1186,29 @@ fn session_lock_blocks_input(locked: bool, is_lock_surface: bool) -> bool {
     locked && !is_lock_surface
 }
 
+/// e13s02: the one idle answer every future idle-notify/blanking consumer
+/// should ask. Pure over the inhibitor set: blocked while at least one
+/// inhibiting surface is still alive. (eswm has no idle timer today; this
+/// is the query it will consult when one arrives.)
+#[allow(dead_code)] // no idle-timer consumer yet; the query exists for it (e13s02 §6/§11)
+fn idle_inhibited(state: &State) -> bool {
+    state.idle_inhibitors.iter().any(|surface| surface.alive())
+}
+
+impl IdleInhibitHandler for State {
+    fn inhibit(&mut self, surface: WlSurface) {
+        // One entry per inhibitor object: a surface with two inhibitors
+        // stays blocking until both are gone. Enthusiasm, itemised.
+        self.idle_inhibitors.push(surface);
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        if let Some(pos) = self.idle_inhibitors.iter().position(|s| s == &surface) {
+            self.idle_inhibitors.remove(pos);
+        }
+    }
+}
+
 /// e13s01t5: the lock client is told the session is locked only once every
 /// output has drawn a frame with normal client content hidden.
 fn session_lock_clear_complete(cleared: usize, expected: usize) -> bool {
@@ -1595,6 +1620,14 @@ pub(crate) struct State {
     activation_state: XdgActivationState,
     // e13s01: owns the ext_session_lock_v1 global and the current lock state.
     session_lock_state: SessionLockManagerState,
+    // e13s02: owns the zwp_idle_inhibit_manager_v1 global.
+    #[allow(dead_code)] // global registration is the point; the handler trait needs no accessor
+    idle_inhibit_state: IdleInhibitManagerState,
+    // Surfaces holding an idle inhibitor, one entry per live inhibitor
+    // object. Dead surfaces are filtered by the idle_inhibited query —
+    // smithay never calls uninhibit on surface death, so a stale entry
+    // must not keep the session awake from beyond the grave.
+    idle_inhibitors: Vec<WlSurface>,
     session_locked: bool,
     pending_lock: Option<SessionLocker>,
     // Kept after confirmation so unlock can send the protocol's finished event.
@@ -1779,6 +1812,7 @@ fn new_state(
     // xdg activation token" for every app they start.
     let activation_state = XdgActivationState::new::<State>(dh);
     let session_lock_state = SessionLockManagerState::new::<State, _>(dh, |_| true);
+    let idle_inhibit_state = IdleInhibitManagerState::new::<State>(dh);
 
     // Tests fabricate one 1280x800 virtual output. The DRM backend attaches real
     // outputs per connector instead (and does not call this with true).
@@ -1835,6 +1869,8 @@ fn new_state(
         data_control_state,
         activation_state,
         session_lock_state,
+        idle_inhibit_state,
+        idle_inhibitors: Vec::new(),
         session_locked: false,
         pending_lock: None,
         active_lock: None,
@@ -2347,6 +2383,7 @@ delegate_xdg_activation!(State);
 // The protocol is ext_session_lock_v1 but the global answers to
 // ext_session_lock_manager_v1 — names are like cats that way.
 delegate_session_lock!(State);
+delegate_idle_inhibit!(State);
 delegate_xdg_decoration!(State);
 delegate_layer_shell!(State);
 delegate_output!(State);
@@ -2995,6 +3032,233 @@ mod tests {
             probe.interfaces.iter().any(|name| name == "xdg_activation_v1"),
             "client must see xdg_activation_v1 (saw {:?})",
             probe.interfaces
+        );
+    }
+
+    // e13s02: probe client for zwp_idle_inhibit_v1 — binds the manager and a
+    // compositor, then the tests drive inhibitor lifecycles against it.
+    #[derive(Default)]
+    struct IdleProbe {
+        manager: Option<
+            wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+        >,
+        compositor: Option<wayland_client::protocol::wl_compositor::WlCompositor>,
+        interfaces: Vec<String>,
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
+        for IdleProbe
+    {
+        fn event(
+            state: &mut Self,
+            registry: &wayland_client::protocol::wl_registry::WlRegistry,
+            event: wayland_client::protocol::wl_registry::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            qh: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
+                state.interfaces.push(interface.clone());
+                match interface.as_str() {
+                    "zwp_idle_inhibit_manager_v1" => {
+                        state.manager = Some(registry.bind::<
+                            wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+                            (),
+                            Self,
+                        >(name, version, qh, ()));
+                    }
+                    "wl_compositor" => {
+                        state.compositor = Some(
+                            registry.bind::<wayland_client::protocol::wl_compositor::WlCompositor, (), Self>(
+                                name, version, qh, (),
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, ()> for IdleProbe {
+        fn event(
+            _: &mut Self,
+            _: &wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+            _: wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1, ()> for IdleProbe {
+        fn event(
+            _: &mut Self,
+            _: &wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+            _: wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_compositor::WlCompositor, ()>
+        for IdleProbe
+    {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_compositor::WlCompositor,
+            _: wayland_client::protocol::wl_compositor::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_surface::WlSurface, ()>
+        for IdleProbe
+    {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_surface::WlSurface,
+            _: wayland_client::protocol::wl_surface::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    /// e13s02 test harness: a compositor State plus a real client that has
+    /// bound the idle-inhibit manager and wl_compositor.
+    fn idle_probe_setup() -> (
+        Display<State>,
+        State,
+        wayland_client::Connection,
+        wayland_client::EventQueue<IdleProbe>,
+        IdleProbe,
+    ) {
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue::<IdleProbe>();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let _ = conn.flush();
+        let mut probe = IdleProbe::default();
+        for _ in 0..16 {
+            let _ = display.dispatch_clients(&mut state);
+            let _ = display.flush_clients();
+            if let Some(guard) = conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(&mut probe);
+            if probe.manager.is_some() && probe.compositor.is_some() {
+                break;
+            }
+        }
+        (display, state, conn, queue, probe)
+    }
+
+    fn idle_pump(
+        display: &mut Display<State>,
+        state: &mut State,
+        conn: &wayland_client::Connection,
+        queue: &mut wayland_client::EventQueue<IdleProbe>,
+        probe: &mut IdleProbe,
+    ) {
+        for _ in 0..8 {
+            let _ = display.dispatch_clients(state);
+            let _ = display.flush_clients();
+            if let Some(guard) = conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(probe);
+        }
+    }
+
+    // e13s02t1/t2: a real client sees the global, and an inhibitor on its
+    // surface blocks the idle query.
+    #[test]
+    fn idle_inhibit_blocks_idle() {
+        let (mut display, mut state, conn, mut queue, mut probe) = idle_probe_setup();
+        assert!(
+            probe
+                .interfaces
+                .iter()
+                .any(|name| name == "zwp_idle_inhibit_manager_v1"),
+            "client must see zwp_idle_inhibit_manager_v1 (saw {:?})",
+            probe.interfaces
+        );
+        assert!(
+            !crate::idle_inhibited(&state),
+            "no inhibitors yet: idle must not be blocked"
+        );
+        let manager = probe.manager.clone().expect("manager bound");
+        let compositor = probe.compositor.clone().expect("compositor bound");
+        let qh = queue.handle();
+        let surface = compositor.create_surface(&qh, ());
+        let _inhibitor = manager.create_inhibitor(&surface, &qh, ());
+        let _ = conn.flush();
+        idle_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(
+            crate::idle_inhibited(&state),
+            "an inhibitor on a live surface must block idle"
+        );
+    }
+
+    // e13s02t3/t4: explicit destroy and surface death both release the block.
+    #[test]
+    fn idle_inhibit_removed_with_surface() {
+        let (mut display, mut state, conn, mut queue, mut probe) = idle_probe_setup();
+        let manager = probe.manager.clone().expect("manager bound");
+        let compositor = probe.compositor.clone().expect("compositor bound");
+        let qh = queue.handle();
+
+        // Explicit uninhibit (inhibitor destroy request).
+        let surface = compositor.create_surface(&qh, ());
+        let inhibitor = manager.create_inhibitor(&surface, &qh, ());
+        let _ = conn.flush();
+        idle_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(crate::idle_inhibited(&state), "inhibitor must block idle");
+        inhibitor.destroy();
+        let _ = conn.flush();
+        idle_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(
+            !crate::idle_inhibited(&state),
+            "destroying the inhibitor must release idle"
+        );
+
+        // Surface destruction without an explicit uninhibit from the client:
+        // smithay never calls uninhibit here, so the query itself must stop
+        // counting the dead surface. A stale inhibitor keeping the session
+        // awake forever is exactly the failure this test exists to catch.
+        let surface2 = compositor.create_surface(&qh, ());
+        let _inhibitor2 = manager.create_inhibitor(&surface2, &qh, ());
+        let _ = conn.flush();
+        idle_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(crate::idle_inhibited(&state), "second inhibitor must block idle");
+        surface2.destroy();
+        let _ = conn.flush();
+        idle_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(
+            !crate::idle_inhibited(&state),
+            "surface destruction must release idle even without uninhibit"
         );
     }
 
