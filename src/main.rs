@@ -781,9 +781,14 @@ impl State {
             }
             // e13s04 operator note: geometry-affecting config (inner/outer
             // gaps, borders, titlebar height) must take effect on reload
-            // itself. Without an immediate re-tile the new gaps sat in the
-            // decoration config doing nothing until some unrelated event
-            // happened to re-run layout — a reload that reloads nothing.
+            // itself. Sync decoration into the WM, re-arrange every output
+            // (apply_layout alone only pushes existing target_rects — the
+            // rects themselves are stale until arrange recomputes them),
+            // then push the new geometry to clients.
+            apply_decoration_to_wm(self);
+            let output_ids: Vec<wm::OutputId> =
+                self.wm.outputs().map(|output| output.id).collect();
+            self.wm.arrange_outputs(output_ids);
             crate::apply_layout(self);
             self.redraw_needed = true;
         }
@@ -4264,8 +4269,16 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp config dir");
         let config_path = dir.join("config.lua");
-        std::fs::write(&config_path, "es.dsp.set_inner_gap(24)\nes.dsp.set_outer_gap(8)\n")
+        std::fs::write(&config_path, "es.dsp.set_inner_gap(24)\nes.dsp.set_outer_gap(100)\n")
             .expect("write config");
+        // A live window whose rect the gap change must move.
+        let output = state.wm.focused_output_id().unwrap();
+        let window_id = state
+            .wm
+            .add_window(output, "kitty", "one")
+            .expect("add window");
+        state.wm.arrange_output(output);
+        let before = state.wm.window(window_id).unwrap().target_rect;
         state.lua_config_path = Some(config_path);
         state.lua = Some(mlua::Lua::new());
         state.commands = Some(crate::control::CommandChannel::new());
@@ -4289,8 +4302,13 @@ mod tests {
         assert_eq!(value["ok"], json!({"reloaded": true}), "got: {response}");
         let decoration = state.decoration.borrow();
         assert_eq!(decoration.inner, 24, "inner gap from reloaded config");
-        assert_eq!(decoration.outer, 8, "outer gap from reloaded config");
+        assert_eq!(decoration.outer, 100, "outer gap from reloaded config");
         drop(decoration);
+        let after = state.wm.window(window_id).unwrap().target_rect;
+        assert!(
+            after.x > before.x && after.width < before.width,
+            "reload must re-tile: rect moved {before:?} -> {after:?}"
+        );
         assert!(
             state.redraw_needed,
             "reload must repaint so new geometry shows immediately"
