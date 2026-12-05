@@ -154,3 +154,16 @@ epics:
       switching. Animation stays visual: client geometry, focus and IPC shapes
       are unchanged. Deferred: Lua config, spring curves, gesture scrubbing,
       popup/layer/cursor animation and multi-output choreography.
+
+  - id: e16
+    slug: layer-shadows
+    title: "Layer-Surface Rect Shadows (Option 1)"
+    wsjf_rank: 15
+    status: planned
+    stories: []
+    description: |
+      Add compositor-side rectangular shadows behind wlr-layer-shell surfaces using
+      the existing shadow shader (shadow.rs), namespace-gated to skip transparent
+      Quickshell pill surfaces (use Quickshell MultiEffect there). Option 2
+      (alpha-aware blur) is rejected. Deferred: per-namespace radius tuning and
+      any blur-based approach.

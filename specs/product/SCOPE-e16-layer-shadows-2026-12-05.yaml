@@ -1,0 +1,97 @@
+core_value: |
+  Add optional rectangular shadows behind selected layer-shell surfaces (bar, panels)
+  so the compositor can give "wayland chrome" subtle depth without per-pixel alpha
+  blur, while leaving pill-shaped Quickshell surfaces to Quickshell's MultiEffect.
+
+summary: |
+  Window shadows already render as a GPU rounded rect (shadow.rs + shadow.frag)
+  behind windows. Layer-shell surfaces (wlr-layer-shell) currently render with no
+  shadow. Option 1 (chosen as future work): push a rect shadow element behind each
+  rendered layer surface, using the layer's geometry as the frame. This is cheap
+  and matches waybar/sidebar-style rect regions. Option 2 (offscreen alpha-aware
+  blur) is explicitly rejected as overkill.
+
+  Scope is limited to compositor-side rect shadows for layers, namespace-gated, with
+  a conservative default skip list for known transparent/pill Quickshell surfaces.
+
+in_scope:
+  - >-
+    Reuse shadow rendering (shadow.rs / shadow.frag) for layer surfaces: compute a
+    shadow quad from the layer's map geometry (global position) with configurable
+    corner radius (default 0 for rect bars/panels) and the existing shadow color,
+    blur, offset, and enabled flags.
+  - >-
+    Push shadow elements into the same layer bands used by layer rendering: shadows
+    for background/bottom layers go into layer_elements_below (behind those layers),
+    shadows for top/overlay layers go into layer_elements_above but drawn before the
+    layer content for that surface? Render order: the shadow element must sit behind
+    the layer surface element(s) it belongs to. Concretely, for each layer surface,
+    push its shadow element(s) first, then push the surface tree elements (current
+    behavior) so the surface draws on top.
+  - >-
+    Namespace gating: allow a config/list of namespace patterns to skip shadows.
+    Default skip namespaces: "quickshell:island", "quickshell:islandAway",
+    "quickshell:overview", "quickshell:reloadPopup" (these are transparent/full-rect
+    surfaces whose visible shape is not the rect; use Quickshell MultiEffect there).
+  - >-
+    Expose minimal Lua/config knobs if needed (enable flag already exists globally;
+    optionally add per-layer opt-out behavior documented in config). No new shader.
+  - >-
+    Tests: pure helpers for shadow rect derivation from a layer geometry (position,
+    size, radius, offset, blur cap) and namespace-skip decision.
+
+out_of_scope:
+  - >-
+    Alpha-aware / blur-from-surface-content shadows (option 2): rejected. No
+    offscreen capture, no blur pass over layer alpha.
+  - >-
+    Shadows for popups, XDG popups, or cursors.
+  - >-
+    Per-namespace radius mapping beyond a global default (can be follow-up).
+  - >-
+    Changes to Quickshell/Tacit UI code.
+  - >-
+    New protocols or Wayland changes.
+
+constraints:
+  - >-
+    Reuse existing shadow.rs and shadow.frag. No new Rust crate.
+  - >-
+    Layer geometry comes from LayerMap::layer_geometry(); render origin is
+    output.current_location() + geom.loc (current behavior in udev.rs).
+  - >-
+    Keep rendering cheap: one shadow element per layer surface (same as per-window).
+  - >-
+    Do not shadow layers that are effectively fullscreen or that would draw beyond
+    intended edges in surprising ways; define behavior explicitly (likely shadow all
+    mapped layers except skipped namespaces).
+  - >-
+    Preflight green (cargo clippy --all-targets && cargo test && cargo build).
+  - >-
+    Live DRM verification is operator-only.
+
+success_criteria:
+  - >-
+    With shadow_enabled true, a rect layer-shell surface (e.g. waybar-style bar)
+    shows a faint rect shadow behind it, matching window shadow style.
+  - >-
+    Namespaced surfaces in the skip list (quickshell:island*) do not get compositor
+    rect shadows.
+  - >-
+    No regressions: existing window shadows unchanged; layer rendering unchanged
+    for skipped namespaces.
+
+references:
+  - src/shadow.rs
+  - src/shaders/shadow.frag
+  - src/udev.rs (layer_elements_above/below construction around line 3657-3704)
+  - specs/state.yaml (shadow decision entry, 2026-12-05)
+  - ~/.config/eswm/config.lua and README.md notes about Quickshell using MultiEffect
+
+prior_art: |
+  ## Prior Art
+
+  | Candidate | Source | Verdict | Notes |
+  |-----------|--------|---------|-------|
+  | Window shadow path | src/shadow.rs, src/udev.rs | reuse | Proven rect SDF shadow; extend by calling from layer render loop with layer geom. |
+  | Option 2 (alpha blur) | niri/mutter-style offscreen blur | reject | Too expensive/complex for this goal; Quickshell handles pill shadows itself. |
