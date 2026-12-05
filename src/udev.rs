@@ -13,7 +13,7 @@ use std::{
 };
 
 pub use smithay::utils::SERIAL_COUNTER as SCOUNTER;
-use smithay::desktop::{layer_map_for_output, WindowSurfaceType};
+use smithay::desktop::{layer_map_for_output, utils::under_from_surface_tree, WindowSurfaceType};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use smithay::wayland::shell::wlr_layer::Layer as WlrLayer;
 use smithay::{
@@ -1737,6 +1737,13 @@ fn process_shortcut(state: &mut State, mods: &ModifiersState, keysym: KeysymHand
         return execute_keybind(state, &kb);
     }
 
+    // e13s01: while locked, user Lua binds must not fire behind the lock
+    // screen — Super+Return opening a terminal over the password prompt was
+    // a security bug wearing a productivity hat.
+    if state.session_locked {
+        return FilterResult::Forward;
+    }
+
     // Lua keybinds (from es.bind() in config.lua).
     let lua_kb = {
         let guard = state.lua_keybinds.lock().unwrap();
@@ -1791,6 +1798,10 @@ fn split_cursor_icon(axis: wm::SplitAxis) -> CursorIcon {
 /// Point the compositor cursor at the hovered handle, or keep the icon of the
 /// handle being dragged. A plain pointer over free space gets the default icon.
 fn update_resize_cursor(state: &mut State) {
+    // e13s01: no resize arrows peeking through the lock screen.
+    if state.session_locked {
+        return;
+    }
     let Some(udev) = state.udev.as_ref() else { return };
     let pos = udev.pointer_location;
     let drag = udev.drag;
@@ -1924,14 +1935,54 @@ fn layer_root_for_surface(
     None
 }
 
+/// Hit-test the lock surface on the output under `pos` (e13s01). While locked
+/// this is the ONLY surface the pointer may talk to — windows behind the lock
+/// are on the other side of a very polite but very firm door.
+fn lock_surface_under(
+    state: &State,
+    pos: Point<f64, Logical>,
+) -> Option<(wl_surface::WlSurface, Point<f64, Logical>)> {
+    let id = state
+        .wm
+        .output_for_point(pos.x as i32, pos.y as i32)
+        .or_else(|| state.wm.focused_output_id())?;
+    let lock = state.lock_surfaces.get(&id)?;
+    if !lock.alive() {
+        return None;
+    }
+    let origin = state
+        .layer_outputs
+        .get(&id)
+        .map(|o| o.current_location().to_f64())
+        .or_else(|| {
+            state
+                .wm
+                .output(id)
+                .map(|o| Point::from((o.geometry.x as f64, o.geometry.y as f64)))
+        })
+        .unwrap_or(Point::from((0.0, 0.0)));
+    let (surface, loc) =
+        under_from_surface_tree(lock.wl_surface(), pos - origin, (0, 0), WindowSurfaceType::ALL)?;
+    Some((
+        surface,
+        Point::from((origin.x + loc.x as f64, origin.y + loc.y as f64)),
+    ))
+}
+
 /// Recompute pointer (hover/drag) focus from `pos` and return the surface-local
 /// hit for `Pointer.motion`, or None when over empty space.
 /// If a popup has an active grab, all pointer events go to the popup surface.
 fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surface::WlSurface, Point<f64, Logical>)> {
     use smithay::wayland::selection::primary_selection::set_primary_focus;
 
-    if crate::session_lock_blocks_input(state.session_locked, false) {
-        return None;
+    // e13s01: while locked the pointer belongs to the lock surface alone.
+    // Before this, locked meant "focus nobody" — password boxes stared at a
+    // keyboard that never looked back.
+    if state.session_locked {
+        if let Some(udev) = state.udev.as_mut() {
+            udev.pointer_focus = None;
+        }
+        return lock_surface_under(state, pos);
     }
 
     let focus = (|| {
@@ -2107,14 +2158,28 @@ pub fn apply_titlebar_action(state: &mut State, id: wm::WindowId, button: wm::Ti
     state.redraw_needed = true;
 }
 
+/// Point wl_keyboard at the lock surface for the focused output (e13s01).
+/// Yes, the password field is a surface too — it finally gets its mail.
+pub fn keyboard_focus_set_lock(state: &mut State) {
+    let surface = state
+        .wm
+        .focused_output_id()
+        .and_then(|id| state.lock_surfaces.get(&id))
+        .or_else(|| state.lock_surfaces.values().next())
+        .filter(|lock| lock.alive())
+        .map(|lock| lock.wl_surface().clone());
+    if let Some(keyboard) = state.seat.get_keyboard() {
+        keyboard.set_focus(state, surface, SCOUNTER.next_serial());
+    }
+    if let Some(udev) = state.udev.as_mut() {
+        udev.keyboard_focus = None;
+    }
+}
+
 /// Send wl_keyboard leave/enter for `id`; None => just leave.
 pub fn keyboard_focus_set(state: &mut State, id: Option<wm::WindowId>) {
     if crate::session_lock_blocks_input(state.session_locked, false) {
-        let keyboard = state.seat.get_keyboard().unwrap();
-        keyboard.set_focus(state, None, SCOUNTER.next_serial());
-        if let Some(udev) = state.udev.as_mut() {
-            udev.keyboard_focus = None;
-        }
+        keyboard_focus_set_lock(state);
         return;
     }
     let changed = state
@@ -2138,6 +2203,12 @@ pub fn keyboard_focus_set(state: &mut State, id: Option<wm::WindowId>) {
 /// Clear tracked toplevel keyboard focus when a layer surface holds wl_keyboard
 /// focus (e06s03).
 pub fn keyboard_focus_set_layer(state: &mut State) {
+    // e13s01: a layer shell surface must not steal the keyboard from the lock
+    // screen just because it committed at an awkward moment.
+    if state.session_locked {
+        keyboard_focus_set_lock(state);
+        return;
+    }
     if let Some(udev) = state.udev.as_mut() {
         udev.keyboard_focus = None;
     }
@@ -2215,6 +2286,11 @@ fn cancel_active_drag(state: &mut State) -> bool {
 
 /// Advance an in-flight move/resize and return the dragged window id.
 fn drag_update(state: &mut State, pos: Point<f64, Logical>) -> Option<wm::WindowId> {
+    // e13s01: a drag started before the lock must not keep sliding windows
+    // around behind it. Lock screen: hands off the furniture.
+    if state.session_locked {
+        return None;
+    }
     let drag = state.udev.as_ref().unwrap().drag?;
     // e10s02t7: split drags change layout inputs instead of a window rect.
     if matches!(drag.mode, DragMode::TilingSplit) {
@@ -2457,6 +2533,26 @@ impl State {
                     );
                     pointer.frame(self);
 
+                    // e13s01: while locked the press (motion already targeted
+                    // the lock surface via pointer_focus) goes straight to the
+                    // lock client — no titlebar buttons, dock, Super+drag or
+                    // click-to-focus behind the curtain. The lock screen is
+                    // not a suggestion box.
+                    if self.session_locked {
+                        let pointer = self.seat.get_pointer().unwrap();
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state.try_into().unwrap(),
+                                serial: SCOUNTER.next_serial(),
+                                time: event.time_msec(),
+                            },
+                        );
+                        pointer.frame(self);
+                        return;
+                    }
+
                     let mods = self.udev.as_ref().unwrap().last_mods;
                     // Popup grab active: clicks inside the popup belong to it, a
                     // click anywhere else dismisses it (xdg-shell popup grab). This
@@ -2698,6 +2794,35 @@ impl State {
                         drag_consumes_button(self.udev.as_ref().unwrap().drag, button);
                     if swallow_client_button {
                         self.udev.as_mut().unwrap().drag = None;
+                    }
+                    // e13s01: a release that lands after lock() must not leak
+                    // to whatever surface held pointer focus before the lock —
+                    // re-target the lock surface first, like the press path.
+                    if self.session_locked {
+                        let location = self.udev.as_ref().unwrap().pointer_location;
+                        let focus = pointer_focus(self, location);
+                        let pointer = self.seat.get_pointer().unwrap();
+                        pointer.motion(
+                            self,
+                            focus,
+                            &MotionEvent {
+                                location,
+                                serial: SCOUNTER.next_serial(),
+                                time: event.time_msec(),
+                            },
+                        );
+                        pointer.frame(self);
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state.try_into().unwrap(),
+                                serial: SCOUNTER.next_serial(),
+                                time: event.time_msec(),
+                            },
+                        );
+                        pointer.frame(self);
+                        return;
                     }
                 }
                 update_resize_cursor(self);
@@ -4819,6 +4944,17 @@ where
         if !backend.drm_master() {
             backend.quiesce();
         }
+    }
+}
+
+impl UdevData {
+    /// Drop every in-flight pointer gesture (e13s01). Locking the session
+    /// mid-drag must park the window where it is — no drag ghosts allowed.
+    pub fn clear_pointer_gestures(&mut self) {
+        self.drag = None;
+        self.pointer_focus = None;
+        self.cursor_image = CursorImageStatus::default_named();
+        self.intercepted_keys.clear();
     }
 }
 

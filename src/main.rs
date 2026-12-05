@@ -220,6 +220,12 @@ impl XdgShellHandler for State {
     }
 
     fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        // e13s01: a popup grabbing the seat from behind the lock screen is
+        // just a window trying to sneak into the password field. No.
+        if self.session_locked {
+            tracing::warn!("ignoring xdg_popup grab while session locked");
+            return;
+        }
         // Set keyboard/pointer grab for modal popup behavior.
         // When a grab is active, all input goes to this popup.
         self.popup_grab = Some(surface.clone());
@@ -1103,6 +1109,13 @@ impl State {
     pub fn update_keyboard_focus(&mut self) {
         use smithay::wayland::shell::wlr_layer::KeyboardInteractivity;
 
+        // e13s01: while locked, focus is the lock surface's job — every
+        // "helpful" refocus below would just evict the password prompt.
+        if self.session_locked {
+            crate::udev::keyboard_focus_set_lock(self);
+            return;
+        }
+
         let current_focus = self
             .seat
             .get_keyboard()
@@ -1194,6 +1207,11 @@ impl XdgActivationHandler for State {
             tracing::warn!("ignoring stale xdg activation token");
             return;
         }
+        // e13s01: no focus-raising behind the lock screen, thank you.
+        if self.session_locked {
+            tracing::warn!("ignoring xdg activation while session locked");
+            return;
+        }
         let Some(id) = window_id_of(&surface) else {
             tracing::warn!("xdg activation requested for an untracked surface");
             return;
@@ -1216,6 +1234,14 @@ impl SessionLockHandler for State {
         self.cleared_outputs.clear();
         self.active_lock = Some(confirmation.ext_session_lock().clone());
         self.pending_lock = Some(confirmation);
+        // e13s01: park every gesture and grab that predates the lock, and
+        // hand the keyboard to the lock surface (or nobody, until the lock
+        // client maps one — new_surface re-points it then).
+        if let Some(udev) = self.udev.as_mut() {
+            udev.clear_pointer_gestures();
+        }
+        self.popup_grab = None;
+        crate::udev::keyboard_focus_set(self, None);
         self.redraw_needed = true;
         tracing::info!("session lock requested; holding confirmation until outputs clear");
     }
@@ -1232,6 +1258,9 @@ impl SessionLockHandler for State {
         } else {
             tracing::warn!("session unlock without an active lock object");
         }
+        // e13s01: welcome back — keyboard focus returns to the focused
+        // toplevel (or its interactive layer) instead of staying homeless.
+        self.update_keyboard_focus();
         self.redraw_needed = true;
     }
 
@@ -1250,6 +1279,10 @@ impl SessionLockHandler for State {
         };
         tracing::info!("lock surface registered for output {name} id={output_id}");
         self.lock_surfaces.insert(output_id, surface);
+        // e13s01: the lock surface is the keyboard's new home address.
+        if self.session_locked {
+            crate::udev::keyboard_focus_set(self, None);
+        }
         self.redraw_needed = true;
     }
 }
@@ -1306,7 +1339,9 @@ impl CompositorHandler for State {
                 .find(|l| l.wl_surface() == surface)
                 .cloned()
             {
-                if layer.can_receive_keyboard_focus() {
+                // e13s01: while locked, layer commits go through
+                // update_keyboard_focus's lock branch, never straight to a layer.
+                if layer.can_receive_keyboard_focus() && !self.session_locked {
                     let surf = layer.wl_surface().clone();
                     if let Some(keyboard) = self.seat.get_keyboard() {
                         keyboard.set_focus(self, Some(surf), crate::udev::SCOUNTER.next_serial());
@@ -3022,6 +3057,279 @@ mod tests {
             "client must see ext_session_lock_manager_v1 (saw {:?})",
             probe.interfaces
         );
+    }
+
+    // e13s01: while locked, keyboard focus must never land on a normal
+    // window — not via keyboard_focus_set, not via the generic
+    // update_keyboard_focus policy a stray layer commit might trigger.
+    #[test]
+    fn session_lock_keyboard_focus_never_lands_on_window() {
+        let mut state = test_state();
+        let output_id = state.wm.focused_output_id().unwrap();
+        let id = state
+            .wm
+            .add_window(output_id, "term", "Terminal")
+            .expect("add window");
+        state.session_locked = true;
+        crate::udev::keyboard_focus_set(&mut state, Some(id));
+        assert!(
+            state.seat.get_keyboard().unwrap().current_focus().is_none(),
+            "locked: a window must not receive keyboard focus"
+        );
+        state.update_keyboard_focus();
+        assert!(
+            state.seat.get_keyboard().unwrap().current_focus().is_none(),
+            "locked: focus policy must stay pointed at the lock surface (none mapped)"
+        );
+        crate::udev::keyboard_focus_set_layer(&mut state);
+        assert!(
+            state.seat.get_keyboard().unwrap().current_focus().is_none(),
+            "locked: layer focus bookkeeping must not resurrect a window"
+        );
+    }
+
+    // e13s01: end-to-end handshake against a real client — bind the manager,
+    // lock, map a lock surface, clear the (virtual) output, and only then
+    // expect the `locked` event; unlock must finish the object.
+    #[test]
+    fn session_lock_handshake_confirms_after_clear() {
+        use std::os::unix::net::UnixStream;
+        use wayland_client::protocol::{wl_compositor::WlCompositor, wl_output::WlOutput};
+        use wayland_protocols::ext::session_lock::v1::client::{
+            ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+            ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+            ext_session_lock_v1::ExtSessionLockV1,
+        };
+
+        #[derive(Default)]
+        struct LockProbe {
+            manager: Option<ExtSessionLockManagerV1>,
+            lock: Option<ExtSessionLockV1>,
+            compositor: Option<WlCompositor>,
+            output: Option<WlOutput>,
+            locked: bool,
+            finished: bool,
+        }
+
+        impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
+            for LockProbe
+        {
+            fn event(
+                state: &mut Self,
+                registry: &wayland_client::protocol::wl_registry::WlRegistry,
+                event: wayland_client::protocol::wl_registry::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                qh: &wayland_client::QueueHandle<Self>,
+            ) {
+                if let wayland_client::protocol::wl_registry::Event::Global {
+                    name,
+                    interface,
+                    version,
+                } = event
+                {
+                    match interface.as_str() {
+                        "ext_session_lock_manager_v1" => {
+                            state.manager = Some(registry.bind::<ExtSessionLockManagerV1, (), Self>(
+                                name, version, qh, (),
+                            ));
+                        }
+                        "wl_compositor" => {
+                            state.compositor = Some(
+                                registry.bind::<WlCompositor, (), Self>(name, version, qh, ()),
+                            );
+                        }
+                        "wl_output" => {
+                            state.output =
+                                Some(registry.bind::<WlOutput, (), Self>(name, version, qh, ()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        impl wayland_client::Dispatch<WlOutput, ()> for LockProbe {
+            fn event(
+                _: &mut Self,
+                _: &WlOutput,
+                _: wayland_client::protocol::wl_output::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        impl wayland_client::Dispatch<WlCompositor, ()> for LockProbe {
+            fn event(
+                _: &mut Self,
+                _: &WlCompositor,
+                _: wayland_client::protocol::wl_compositor::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        impl wayland_client::Dispatch<wayland_client::protocol::wl_surface::WlSurface, ()>
+            for LockProbe
+        {
+            fn event(
+                _: &mut Self,
+                _: &wayland_client::protocol::wl_surface::WlSurface,
+                _: wayland_client::protocol::wl_surface::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        impl wayland_client::Dispatch<ExtSessionLockManagerV1, ()> for LockProbe {
+            fn event(
+                _: &mut Self,
+                _: &ExtSessionLockManagerV1,
+                _: wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        impl wayland_client::Dispatch<ExtSessionLockV1, ()> for LockProbe {
+            fn event(
+                state: &mut Self,
+                _: &ExtSessionLockV1,
+                event: wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+                match event {
+                    wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::Event::Locked => {
+                        state.locked = true;
+                    }
+                    wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::Event::Finished => {
+                        state.finished = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl wayland_client::Dispatch<ExtSessionLockSurfaceV1, ()> for LockProbe {
+            fn event(
+                _: &mut Self,
+                _: &ExtSessionLockSurfaceV1,
+                _: wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue::<LockProbe>();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let _ = conn.flush();
+
+        let mut probe = LockProbe::default();
+        // Pump both ends until the client has bound everything it needs.
+        for _ in 0..16 {
+            let _ = display.dispatch_clients(&mut state);
+            let _ = display.flush_clients();
+            if let Some(guard) = conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(&mut probe);
+            if probe.manager.is_some() && probe.compositor.is_some() && probe.output.is_some() {
+                break;
+            }
+        }
+        let manager = probe.manager.clone().expect("manager bound");
+        let compositor = probe.compositor.clone().expect("compositor bound");
+        let output = probe.output.clone().expect("output bound");
+
+        let lock = manager.lock(&qh, ());
+        probe.lock = Some(lock.clone());
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let _ = display.dispatch_clients(&mut state);
+            let _ = display.flush_clients();
+            if let Some(guard) = conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(&mut probe);
+        }
+        assert!(state.session_locked, "compositor must be locked after lock()");
+        assert!(
+            state.pending_lock.is_some(),
+            "confirmation must be held until outputs clear"
+        );
+        assert!(
+            !probe.locked,
+            "client must not see `locked` before a cleared frame"
+        );
+
+        let surface = compositor.create_surface(&qh, ());
+        let _lock_surface = lock.get_lock_surface(&surface, &output, &qh, ());
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let _ = display.dispatch_clients(&mut state);
+            let _ = display.flush_clients();
+            if let Some(guard) = conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(&mut probe);
+        }
+        assert_eq!(
+            state.lock_surfaces.len(),
+            1,
+            "lock surface must be registered for the virtual output"
+        );
+
+        state.mark_session_output_cleared("winit");
+        let _ = display.flush_clients();
+        if let Some(guard) = conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let _ = queue.dispatch_pending(&mut probe);
+        assert!(
+            probe.locked,
+            "client must see `locked` once every output cleared"
+        );
+        assert!(state.pending_lock.is_none(), "confirmation is spent");
+
+        lock.unlock_and_destroy();
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let _ = display.dispatch_clients(&mut state);
+            let _ = display.flush_clients();
+            if let Some(guard) = conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(&mut probe);
+        }
+        assert!(!state.session_locked, "unlock must clear the lock");
+        assert!(state.lock_surfaces.is_empty(), "lock surfaces are gone");
+        // No `finished` assert: that event is the compositor telling the
+        // client to destroy the object. Here the client initiated unlock via
+        // unlock_and_destroy, so it already knows — and the wire object is
+        // gone before any event could land anyway.
     }
 
     // The launcher warning is about minting, so prove a real client gets

@@ -83,3 +83,51 @@ to confirm `PASS: compositor released the lock`.
 
 Status: four root causes confirmed and fixed; final probe rerun pending.
 hyprlock itself remains unusable (segfault).
+
+## 5. Update 2026-12-05 — input isolation was missing
+
+Static analysis for the e13s01 live UAT found that even with the
+confirmation handshake fixed, a locked session was still soft:
+
+1. Lock surfaces received no input at all: `pointer_focus` returned `None`
+   while locked and `keyboard_focus_set` cleared focus instead of pointing
+   at the lock surface — the password prompt could never be typed into. The
+   old "NothingToDo means no confirmation" hypothesis is stale:
+   `mark_session_output_cleared` already runs whenever a frame queues.
+2. Compositor gestures stayed live behind the lock: titlebar buttons,
+   dock click-to-focus/minimize, click-to-focus and Super+drag all acted on
+   windows while `session_locked`.
+3. User Lua keybinds fired while locked (`process_shortcut` never checked).
+4. Layer surfaces could steal keyboard focus while locked (commit path and
+   `update_keyboard_focus` had no lock gate).
+5. `xdg_activation` could focus/restore windows while locked, and an xdg
+   popup grab could take the seat from behind the lock screen.
+
+Fix (2026-12-05, branch `e15-minimize-shrink`):
+
+- `src/udev.rs`: new `lock_surface_under` (smithay
+  `utils::under_from_surface_tree`; output origin from `layer_outputs`
+  with wm geometry fallback); `pointer_focus` returns only
+  the lock surface while locked; the press path delivers motion+button to
+  the lock surface and returns early; `process_shortcut` forwards to clients
+  while locked except built-in emergency-quit/VT-switch; new
+  `keyboard_focus_set_lock` (focused output's lock surface, else first) used
+  by `keyboard_focus_set` and `keyboard_focus_set_layer` while locked;
+  `drag_update`/`update_resize_cursor` early-return while locked; new
+  `UdevData::clear_pointer_gestures`.
+- `src/main.rs`: `lock()` clears pointer gestures, dismisses the popup
+  grab, and re-points keyboard focus; `new_surface()` re-points focus at
+  the freshly mapped lock surface; `unlock()` calls
+  `update_keyboard_focus()` to restore the focused toplevel; that function
+  early-returns to lock focus while locked; `request_activation` and popup
+  `grab` are denied while locked; the layer-commit focus path is gated.
+
+Tests: `session_lock_keyboard_focus_never_lands_on_window` and
+`session_lock_handshake_confirms_after_clear` (real client: bind → lock →
+lock surface → cleared → `locked` → unlock). Full suite 426 passed,
+clippy clean of new warnings, build green.
+
+Status: input-isolation causes fixed; live DRM UAT (typing into the lock
+client, Super+Return and titlebar/dock clicks behind the lock) still
+pending operator confirmation — checklist in
+`specs/verifications/uat-2026-11-29-e13s01-session-lock.md`.
