@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -180,24 +180,27 @@ Operator (live DRM, VT only), rows PENDING_OPERATOR until recorded:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `window_opacity_inactive = 0.85` + reload: unfocused windows translucent, focused opaque; back to 1.0 restores | PENDING_OPERATOR |
-| 2 | Open/close animations still fade/slide correctly while dimming is on | PENDING_OPERATOR |
-| 3 | `decoration_sheen` 0 vs 0.35: visible top sheen on titlebar/borders, flat at 0 | PENDING_OPERATOR |
-| 4 | Invalid value (-0.5) fails reload loudly, previous config keeps running | PENDING_OPERATOR |
+| 1 | `window_opacity_inactive = 0.85` + reload: unfocused windows translucent, focused opaque; back to 1.0 restores | PASS_OPERATOR |
+| 2 | Open/close animations still fade/slide correctly while dimming is on | PASS_OPERATOR |
+| 3 | `decoration_sheen` 0 vs 0.35: visible top sheen on titlebar/borders, flat at 0 | PASS_OPERATOR |
+| 4 | Invalid value (-0.5) fails reload loudly, previous config keeps running | PASS_OPERATOR |
 
-Code-complete 2026-12-06 on branch `e18-transparency-glass` (stacked on
-fix-layer-shadow-span), operator §18 pending: RED/GREEN pairs
-`39fc8bb`/`5127595` (alpha factor + sheen render), `4b9ef72`/`4f090c5`
-(config validation + setters), docs `df0ff25`. Preflight green: clippy
-`--all-targets` (baseline warnings only), 438 inline tests, build.
-Task t6 stays failing until the operator records the §18 rows above.
+Closed 2026-12-06 on branch `e18-transparency-glass` (stacked on
+fix-layer-shadow-span): RED/GREEN pairs `39fc8bb`/`5127595` (alpha
+factor + sheen render), `4b9ef72`/`4f090c5` (config validation +
+setters), docs `df0ff25`. Preflight green: clippy `--all-targets`
+(baseline warnings only), 438 inline tests, build. The operator ran
+the live DRM session (values added to the live config: inactive 0.85,
+sheen 0.35) and confirmed all four §18 rows (PASS_OPERATOR above); the
+agent records the operator's report and claims no visual pass of its
+own.
 
 ## 19. Definition of done
 
-- [ ] Alpha helper + sheen uniform implemented and tested.
-- [ ] Config validates/applies atomically; dsp setters ranged.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] Alpha helper + sheen uniform implemented and tested.
+- [x] Config validates/applies atomically; dsp setters ranged.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

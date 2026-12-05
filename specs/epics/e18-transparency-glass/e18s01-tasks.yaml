@@ -1,8 +1,8 @@
 spec: specs/epics/e18-transparency-glass/e18s01-window-opacity-glass.md
 story_id: e18s01
 title: 'Inactive window opacity and glass decorations'
-status: in_progress
 bcps: 5
+status: completed
 tasks:
 - id: e18s01t1
   description: 'RED: pure tests — window_surface_alpha multiplies presence alpha by inactive opacity only when unfocused (clamped), and border uniforms carry the sheen value'
@@ -54,7 +54,7 @@ tasks:
   verify: 'verify-script: specs/epics/e18-transparency-glass/e18s01-window-opacity-glass.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e18-transparency-glass, uat]

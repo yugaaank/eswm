@@ -1,6 +1,6 @@
 active_flow: build_epic
 active_epic_id: e18
-active_story_id: e18s01
+active_story_id: e18s02
 active_bug_id: null
 release:
   target_version: null
@@ -116,6 +116,10 @@ handoff:
   next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e18s01
+    note: "E18S01 CLOSED 2026-12-06: operator ran the live DRM session (UAT values added to ~/.config/eswm/config.lua: inactive 0.85, sheen 0.35) and confirmed all four §18 rows PASS_OPERATOR. Story marked completed; e18s02 (backdrop blur spike) now active on the same stacked branch. Agent records the operator report without claiming a visual pass of its own."
+    verified_by: operator
+    added: "specs/epics/e18-transparency-glass/e18s01-window-opacity-glass.md §18, e18s01-tasks.yaml, epic.yaml"
   - story: e18s01
     note: "E18S01 CODE COMPLETE, UAT PENDING 2026-12-06: window_surface_alpha composes presence fade × inactive dim (focused always opaque) in both render branches incl. shadows; sheen uniform in border.frag (top-weighted additive, premultiplied-safe) driven by decoration_sheen (default 0.2); window_opacity_inactive (default 1.0) + sheen config with 0..=1 validation and dsp setters. RED/GREEN pairs 39fc8bb/5127595, 4b9ef72/4f090c5; docs df0ff25. Preflight green: 438 tests. t6 operator UAT remains open; e18s02 backdrop-blur spike follows it."
     verified_by: agent

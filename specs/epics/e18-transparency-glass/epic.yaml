@@ -16,13 +16,13 @@ stories:
     title: "Inactive window opacity and glass decorations"
     bcps: 5
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e18s01-window-opacity-glass.md
     tasks: e18s01-tasks.yaml
   - id: e18s02
     title: "Backdrop blur for translucent windows (spike-gated)"
     bcps: 8
     delta: ADDED
-    status: pending
+    status: in_progress
     spec: e18s02-backdrop-blur.md
     tasks: e18s02-tasks.yaml

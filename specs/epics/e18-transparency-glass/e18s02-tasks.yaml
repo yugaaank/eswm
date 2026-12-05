@@ -1,7 +1,7 @@
 spec: specs/epics/e18-transparency-glass/e18s02-backdrop-blur.md
 story_id: e18s02
 title: 'Backdrop blur for translucent windows (spike-gated)'
-status: pending
+status: in_progress
 bcps: 8
 tasks:
 - id: e18s02t1
