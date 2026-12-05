@@ -245,3 +245,7 @@ decisions:
     note: "Operator confirmed on the DRM session: the titlebar maximize button now resizes the client surface, and clicking it again restores the original size. bug_cycle closed (steps 1-4 done; step 5 landing pending because the working tree also holds unrelated viewporter/maximized-state WIP and no commit was made)."
   - story: e06s01
     note: "Story closed out: popups t1-t5 complete (t5 runtime-verified on DRM rather than automated). Planning bookkeeping synced across epic.yaml, e06s01-tasks.yaml, release-plan.yaml and execution-status.yaml: e06 is in_progress, e06s01 completed, only e06s02 (surface_under/input regions), e06s03 (keyboard focus) and e06s04 (clipboard) remain."
+  - story: e15s05
+    note: "MINIMIZE SHRINK 2026-12-05: paired the e13 pause with one operator-requested visual change. Minimize/restore slides now scale the painted frame from full size to a 20% remainder (SLIDE_MIN_SCALE) on the same eased clock as the vertical offset, Windows-style, while alpha stays 1.0. Render-only: client geometry, focus and IPC shapes unchanged. TDD pair 0be9cd1 (RED) then f8c588a (GREEN), with 3081a28 tightening the test to a float tolerance. 410 tests, clippy --all-targets and build green. Live DRM UAT (e15s05t4) is operator-only and still open."
+    verified_by: agent
+    added: "src/anim.rs slide_scale/SLIDE_MIN_SCALE, specs/epics/e15-window-animations/e15s05-minimize-shrink.md"

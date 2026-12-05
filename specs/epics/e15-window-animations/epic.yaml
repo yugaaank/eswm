@@ -37,3 +37,10 @@ stories:
     status: completed
     spec: e15s04-workspace-switch.md
     tasks: e15s04-tasks.yaml
+  - id: e15s05
+    title: "Minimize shrinks while it drops"
+    bcps: 2
+    delta: MODIFIED
+    status: in_progress
+    spec: e15s05-minimize-shrink.md
+    tasks: e15s05-tasks.yaml
