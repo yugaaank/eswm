@@ -159,7 +159,7 @@ epics:
     slug: wlr-foreign-toplevel
     title: "Wlr Foreign Toplevel Manager (zwlr_foreign_toplevel_manager_v1)"
     wsjf_rank: 16
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Implement the wlr foreign-toplevel-management protocol so Quickshell's

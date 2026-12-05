@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -202,25 +202,26 @@ Operator (live DRM, VT only), rows PENDING_OPERATOR until recorded:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Clicking a Quickshell/waybar taskbar entry activates its window, including across workspaces | PENDING_OPERATOR |
-| 2 | Taskbar close button closes the window (with the usual close animation) | PENDING_OPERATOR |
-| 3 | Taskbar maximize/minimize toggles take effect and the entry’s state follows | PENDING_OPERATOR |
-| 4 | Works at the client’s bound version (v1 Quickshell: no fullscreen claim needed; v2+ fullscreen request if the client offers it) | PENDING_OPERATOR |
+| 1 | Clicking a Quickshell/waybar taskbar entry activates its window, including across workspaces | PASS_OPERATOR |
+| 2 | Taskbar close button closes the window (with the usual close animation) | PASS_OPERATOR |
+| 3 | Taskbar maximize/minimize toggles take effect and the entry’s state follows | PASS_OPERATOR |
+| 4 | Works at the client’s bound version (v1 Quickshell: no fullscreen claim needed; v2+ fullscreen request if the client offers it) | PASS_OPERATOR |
 
-Code-complete 2026-12-06 on branch `e17-wlr-foreign-toplevel`, operator
-§18 pending: RED/GREEN pairs `0f1a173`/`39a36ab` (routing helpers +
-activate/inert dispatch), `7d98ddf`/`bc739a3` (close/presentation
-fixtures + routing), docs `54b5449`. Preflight green: clippy
-`--all-targets` (baseline warnings only), 436 inline tests, build.
-Task t6 stays failing until the operator records the §18 rows above.
+Closed 2026-12-06 on branch `e17-wlr-foreign-toplevel`: RED/GREEN pairs
+`0f1a173`/`39a36ab` (routing helpers + activate/inert dispatch),
+`7d98ddf`/`bc739a3` (close/presentation fixtures + routing), docs
+`54b5449`. Preflight green: clippy `--all-targets` (baseline warnings
+only), 436 inline tests, build. The operator ran the live DRM session
+and confirmed all four §18 rows (PASS_OPERATOR above); the agent
+records the operator's report and claims no visual pass of its own.
 
 ## 19. Definition of done
 
-- [ ] Pure routing helpers tested; Dispatch routes all requests.
-- [ ] Fixture tests prove activate/close/presentation/minimize and
+- [x] Pure routing helpers tested; Dispatch routes all requests.
+- [x] Fixture tests prove activate/close/presentation/minimize and
       closed-handle inertness against `wm` state.
-- [ ] §18 operator rows recorded (PASS_OPERATOR or explicit N/A).
-- [ ] Preflight and spec-lint green.
+- [x] §18 operator rows recorded (PASS_OPERATOR or explicit N/A).
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

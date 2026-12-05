@@ -1,6 +1,6 @@
-active_flow: build_epic
-active_epic_id: e17
-active_story_id: e17s02
+active_flow: null
+active_epic_id: null
+active_story_id: null
 active_bug_id: null
 release:
   target_version: null
@@ -113,9 +113,13 @@ handoff:
     - specs/epics/e15-window-animations/e15s03-tasks.yaml
     - specs/epics/e15-window-animations/e15s04-workspace-switch.md
     - specs/epics/e15-window-animations/e15s04-tasks.yaml
-  next_skill: develop-tdd
+  next_skill: release-branch
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e17
+    note: "E17 COMPLETE 2026-12-06: operator confirmed all four e17s02 §18 rows PASS_OPERATOR (taskbar activate incl. cross-workspace, close, maximize/minimize state round-trips, bound-version behavior) on the live DRM session. e17s02, epic e17, release-plan and execution-status marked completed; all 16 tasks passing. e17s01 was closed the same day (all 4 rows PASS_OPERATOR). The branch also carries the BUG-2026-12-06 quickshell-shadow fix (operator-confirmed). Branch e17-wlr-foreign-toplevel retained unmerged/unpushed pending a separate operator release decision."
+    verified_by: operator
+    added: "specs/epics/e17-wlr-foreign-toplevel/e17s02-foreign-toplevel-requests.md §18, e17s02-tasks.yaml, epic.yaml, specs/release-plan.yaml, specs/execution-status.yaml"
   - story: e17s02
     note: "E17S02 CODE COMPLETE, UAT PENDING 2026-12-06: pure mode_for_request/should_toggle_minimize helpers; Dispatch routes activate (focus_workspace + focus_window_or_restore), close (close-snapshot helper), presentation via set_mode, guarded minimize toggle, fullscreen gated to v2+ resources, set_rectangle ignored, closed handles inert. RED/GREEN pairs 0f1a173/39a36ab, 7d98ddf/bc739a3; docs 54b5449. Fixture tests prove activate-across-workspaces and close/presentation/minimize/inert-after-close against wm state over a real socket pair. Preflight green: 436 tests. t6 operator UAT (Quickshell/waybar interactions) remains open."
     verified_by: agent

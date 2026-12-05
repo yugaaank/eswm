@@ -1,9 +1,9 @@
 id: e17
 slug: wlr-foreign-toplevel
 title: "Wlr Foreign Toplevel Manager (zwlr_foreign_toplevel_manager_v1)"
-status: in_progress
 wsjf_rank: 16
 bcps_total: 10
+status: completed
 core_value: |
   Implement the wlr foreign-toplevel-management protocol so Quickshell's
   ToplevelManager and other wlr clients can list eswm windows and
@@ -24,6 +24,6 @@ stories:
     title: "Wlr foreign toplevel requests: activate, close, presentation"
     bcps: 5
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e17s02-foreign-toplevel-requests.md
     tasks: e17s02-tasks.yaml

@@ -1,8 +1,8 @@
 spec: specs/epics/e17-wlr-foreign-toplevel/e17s02-foreign-toplevel-requests.md
 story_id: e17s02
 title: 'Wlr foreign toplevel requests: activate, close, presentation'
-status: in_progress
 bcps: 5
+status: completed
 tasks:
 - id: e17s02t1
   description: 'RED: pure tests for request routing — mode_for_request preserves placement across set/unset maximized/fullscreen, and the minimize guard toggles only when the desired state differs'
@@ -54,7 +54,7 @@ tasks:
   verify: 'verify-script: specs/epics/e17-wlr-foreign-toplevel/e17s02-foreign-toplevel-requests.md §18'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e17-wlr-foreign-toplevel, uat]
