@@ -128,6 +128,7 @@ struct ConfigValues {
     layer_shadow_skip_namespaces: Option<Vec<String>>,
     window_opacity_inactive: Option<f64>,
     decoration_sheen: Option<f64>,
+    backdrop_blur: Option<f64>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -137,7 +138,7 @@ const CONFIG_KEYS: &[&str] = &[
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
-    "decoration_sheen",
+    "decoration_sheen", "backdrop_blur",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -422,6 +423,14 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         config_string_list(table, "layer_shadow_skip_namespaces")?;
     values.window_opacity_inactive = config_number(table, "window_opacity_inactive")?;
     values.decoration_sheen = config_number(table, "decoration_sheen")?;
+    values.backdrop_blur = config_number(table, "backdrop_blur")?;
+    if let Some(v) = values.backdrop_blur
+        && !(0.0..=200.0).contains(&v)
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'backdrop_blur': {v} is outside 0.0..=200.0"
+        )));
+    }
     for (key, value) in [
         ("window_opacity_inactive", values.window_opacity_inactive),
         ("decoration_sheen", values.decoration_sheen),
@@ -547,6 +556,7 @@ fn apply_config_values(
         if let Some(v) = values.layer_shadow_skip_namespaces { dec.layer_shadow_skip_namespaces = v; }
         if let Some(v) = values.window_opacity_inactive { dec.window_opacity_inactive = v as f32; }
         if let Some(v) = values.decoration_sheen { dec.decoration_sheen = v as f32; }
+        if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
         if let Some((w, h)) = values.min_size {
             dec.min_window_width = w;
             dec.min_window_height = h;

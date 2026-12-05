@@ -1,0 +1,240 @@
+//! SPIKE e18s02t1 — throwaway prototype, NOT production code.
+//!
+//! Question: can we snapshot the render stack below a translucent
+//! window into a downscaled texture, blur it cheaply, and composite
+//! it back clipped to the window's rounded rect, using only smithay
+//! 0.7 element APIs already exercised in this codebase
+//! (`Offscreen` textures + `draw_render_elements` from
+//! `capture_window_texture`, `TextureRenderElement` from
+//! `snapshot_render_element`, custom texture programs from
+//! `rounded_surface.rs`)?
+//!
+//! Findings land in specs/archive/spikes/SPIKE-backdrop-blur.md;
+//! this module is deleted or promoted by plan-work afterwards.
+
+use smithay::backend::renderer::element::{
+    Element, Id, Kind, RenderElement, UnderlyingStorage,
+    texture::TextureRenderElement,
+};
+use smithay::backend::renderer::gles::{
+    GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType,
+};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
+use smithay::backend::renderer::Renderer;
+use smithay::utils::{
+    Buffer as BufferCoords, Physical, Point, Rectangle, Scale, Size, Transform,
+};
+
+use crate::rounded_surface::AsGlRenderer;
+use crate::rounding::Corners;
+
+static BACKDROP_BLUR_SHADER: &str = include_str!("shaders/backdrop_blur.frag");
+
+/// Snapshot downscale factor: the backdrop texture is this many times
+/// smaller than the window it frosts (rune's pyramid discipline —
+/// blur at reduced res, upscale once).
+pub const BACKDROP_DOWNSCALE: i32 = 4;
+
+struct BackdropShader(GlesTexProgram);
+
+fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
+    if let Some(cached) = renderer
+        .gl_renderer()
+        .egl_context()
+        .user_data()
+        .get::<BackdropShader>()
+    {
+        return Some(cached.0.clone());
+    }
+
+    let gl = renderer.gl_renderer();
+    let compiled = gl
+        .compile_custom_texture_shader(
+            BACKDROP_BLUR_SHADER,
+            &[
+                UniformName::new("geo_origin", UniformType::_2f),
+                UniformName::new("geo_size", UniformType::_2f),
+                UniformName::new("corner_radius", UniformType::_4f),
+                UniformName::new("blur_step", UniformType::_2f),
+            ],
+        )
+        .map_err(|err| tracing::warn!(?err, "backdrop-blur shader compile failed"))
+        .ok()?;
+
+    gl.egl_context()
+        .user_data()
+        .insert_if_missing(|| BackdropShader(compiled.clone()));
+    Some(compiled)
+}
+
+/// The downscaled backdrop snapshot texture, drawn blurred and
+/// rounded-clipped to the window rect it frosts. Concrete over
+/// `TextureRenderElement<GlesTexture>` like `SnapshotElement`, since
+/// the multi-renderer’s TextureId is not `GlesTexture`.
+pub struct BlurElement {
+    inner: TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
+    program: Option<GlesTexProgram>,
+    uniforms: Vec<Uniform<'static>>,
+    geometry: Rectangle<i32, Physical>,
+    corners: Corners,
+}
+
+impl BlurElement {
+    /// `geometry` is the window's physical rect (the clip), `inner`
+    /// draws the snapshot texture stretched over it.
+    /// `blur_radius_px` is the desired blur radius in destination px.
+    pub fn new<R: AsGlRenderer>(
+        renderer: &mut R,
+        inner: TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
+        geometry: Rectangle<i32, Physical>,
+        corners: Corners,
+        blur_radius_px: f32,
+    ) -> Self {
+        let program = program(renderer);
+        // Tap spacing in UV space: half the radius, per axis, so the
+        // 3x3 kernel spans the requested radius across the element.
+        let step = (
+            blur_radius_px * 0.5 / geometry.size.w.max(1) as f32,
+            blur_radius_px * 0.5 / geometry.size.h.max(1) as f32,
+        );
+        let uniforms = vec![
+            Uniform::new(
+                "geo_origin",
+                (geometry.loc.x as f32, geometry.loc.y as f32),
+            ),
+            Uniform::new(
+                "geo_size",
+                (geometry.size.w as f32, geometry.size.h as f32),
+            ),
+            Uniform::new(
+                "corner_radius",
+                [
+                    corners.tl as f32,
+                    corners.tr as f32,
+                    corners.br as f32,
+                    corners.bl as f32,
+                ],
+            ),
+            Uniform::new("blur_step", step),
+        ];
+        Self {
+            inner,
+            program,
+            uniforms,
+            geometry,
+            corners,
+        }
+    }
+
+    fn corner_rects(&self, elem_loc: Point<i32, Physical>) -> [Rectangle<i32, Physical>; 4] {
+        let g = self.geometry;
+        let tl = self.corners.tl as i32;
+        let tr = self.corners.tr as i32;
+        let br = self.corners.br as i32;
+        let bl = self.corners.bl as i32;
+        let mut rects = [
+            Rectangle::new(g.loc, Size::from((tl, tl))),
+            Rectangle::new(
+                Point::from((g.loc.x + g.size.w - tr, g.loc.y)),
+                Size::from((tr, tr)),
+            ),
+            Rectangle::new(
+                Point::from((g.loc.x + g.size.w - br, g.loc.y + g.size.h - br)),
+                Size::from((br, br)),
+            ),
+            Rectangle::new(
+                Point::from((g.loc.x, g.loc.y + g.size.h - bl)),
+                Size::from((bl, bl)),
+            ),
+        ];
+        for rect in &mut rects {
+            rect.loc -= elem_loc;
+        }
+        rects
+    }
+}
+
+impl Element for BlurElement {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+
+    fn src(&self) -> Rectangle<f64, BufferCoords> {
+        self.inner.src()
+    }
+
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.geometry
+    }
+
+    fn location(&self, _scale: Scale<f64>) -> Point<i32, Physical> {
+        self.geometry.loc
+    }
+
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+
+    fn damage_since(
+        &self,
+        _scale: Scale<f64>,
+        _commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        // The snapshot changes whenever anything below the window does;
+        // claim the whole rect every frame the element exists.
+        DamageSet::from_slice(&[self.geometry])
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        let elem_loc = self.geometry(scale).loc;
+        let corners = self.corner_rects(elem_loc);
+        let regions: Vec<_> = self.inner.opaque_regions(scale).into_iter().collect();
+        OpaqueRegions::from_slice(&Rectangle::subtract_rects_many(regions, corners))
+    }
+
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl<R: Renderer + AsGlRenderer> RenderElement<R> for BlurElement {
+    fn draw(
+        &self,
+        frame: &mut R::Frame<'_, '_>,
+        src: Rectangle<f64, BufferCoords>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), R::Error> {
+        if let Some(program) = self.program.as_ref() {
+            R::gl_frame(frame).override_default_tex_program(program.clone(), self.uniforms.clone());
+        }
+        let result = <TextureRenderElement<
+            smithay::backend::renderer::gles::GlesTexture,
+        > as RenderElement<GlesRenderer>>::draw(
+            &self.inner,
+            R::gl_frame(frame),
+            src,
+            dst,
+            damage,
+            opaque_regions,
+        );
+        R::gl_frame(frame).clear_tex_program_override();
+        if let Err(err) = result {
+            tracing::warn!("backdrop blur draw failed: {err:?}");
+        }
+        Ok(())
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}

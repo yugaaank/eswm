@@ -105,6 +105,7 @@ render_elements! {
     RoundedSurface = RoundedElement<ClippedSurfaceElement<R>>,
     Snapshot = SnapshotElement,
     Pixel = crate::pixel::PixelElement,
+    Backdrop = crate::backdrop::BlurElement,
 }
 
 impl<'a> AsGlRenderer for UdevRenderer<'a> {
@@ -1120,6 +1121,49 @@ fn draws_window_decorations(has_window: bool, is_popup: bool) -> bool {
 /// Capture a live window's surface tree into a compositor-owned offscreen
 /// texture so close-snapshot fade-outs still have pixels after the client
 /// destroys its `wl_surface`/`wl_buffer`.
+/// SPIKE e18s02t1: snapshot the surfaces below a window into a
+/// downscaled offscreen texture (the backdrop for the blur
+/// composite). `below` entries carry snapshot-space locations and
+/// stretches already divided by the downscale factor. Modeled on
+/// `capture_window_texture`; throwaway until the spike verdict.
+fn snapshot_backdrop(
+    renderer: &mut UdevRenderer<'_>,
+    win_size_phys: Size<i32, Physical>,
+    below: &[(WlSurface, (i32, i32), Scale<f64>)],
+) -> Option<GlesTexture> {
+    let ds = crate::backdrop::BACKDROP_DOWNSCALE;
+    let tex_w = (win_size_phys.w / ds).max(1);
+    let tex_h = (win_size_phys.h / ds).max(1);
+    let gl = renderer.gl_renderer();
+    let mut elements: Vec<WaylandSurfaceRenderElement<_>> = Vec::new();
+    for (ws, loc, stretch) in below {
+        elements.extend(render_elements_from_surface_tree(
+            gl,
+            ws,
+            *loc,
+            *stretch,
+            1.0,
+            Kind::Unspecified,
+        ));
+    }
+    if elements.is_empty() {
+        return None;
+    }
+    let buf_size: Size<i32, smithay::utils::Buffer> = Size::from((tex_w, tex_h));
+    let phys_size: Size<i32, Physical> = Size::from((tex_w, tex_h));
+    let mut tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(gl, Fourcc::Abgr8888, buf_size).ok()?;
+    let damage = [Rectangle::from_size(phys_size)];
+    {
+        let mut target = gl.bind(&mut tex).ok()?;
+        let mut frame = gl.render(&mut target, phys_size, Transform::Normal).ok()?;
+        let _ = frame.clear(Color32F::TRANSPARENT, &damage);
+        draw_render_elements(&mut frame, 1.0, &elements, &damage).ok()?;
+        let sync = frame.finish().ok()?;
+        let _ = sync.wait();
+    }
+    Some(tex)
+}
+
 fn capture_window_texture(
     renderer: &mut UdevRenderer<'_>,
     ws: &WlSurface,
@@ -3803,6 +3847,7 @@ impl State {
         let layer_shadow_skip_namespaces = dec.layer_shadow_skip_namespaces.clone();
         let window_opacity_inactive = dec.window_opacity_inactive;
         let decoration_sheen = dec.decoration_sheen;
+        let backdrop_blur = dec.backdrop_blur;
         drop(dec);
 
         // Layer surfaces (wallpapers, fuzzel): positioned by their LayerMap
@@ -3810,6 +3855,8 @@ impl State {
         // below (elements list is top-to-bottom, cursor is pushed first).
         let mut layer_elements_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_elements_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        // SPIKE e18s02t1: below-band layer surfaces for backdrop snapshots.
+        let mut below_layer_surfaces: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
         let focused = self.wm.focused_output_id();
         let tagged: Vec<(wm::OutputId, smithay::desktop::LayerSurface)> = self
             .layer_wrappers
@@ -3852,6 +3899,9 @@ impl State {
                     origin.x + geom.loc.x,
                     origin.y + geom.loc.y,
                 ));
+                if matches!(layer.layer(), WlrLayer::Bottom | WlrLayer::Background) {
+                    below_layer_surfaces.push((layer.wl_surface().clone(), global_loc));
+                }
                 let tree = render_elements_from_surface_tree(
                     &mut renderer,
                     layer.wl_surface(),
@@ -4240,6 +4290,92 @@ impl State {
                         surface_alpha,
                     ) {
                         elements.push(EswmRenderElements::Pixel(elem));
+                    }
+                }
+                // SPIKE e18s02t1: frosted backdrop under dimmed inactive
+                // windows. Throwaway prototype — see
+                // specs/archive/spikes/SPIKE-backdrop-blur.md.
+                if backdrop_blur > 0.0
+                    && !*focused
+                    && window_opacity_inactive < 1.0
+                    && has_window
+                    && !is_popup
+                    && mode.presentation != wm::Presentation::Fullscreen
+                {
+                    let win_loc = Point::<i32, Physical>::from((
+                        (rect.x as f64 * deco_scale).round() as i32,
+                        (rect.y as f64 * deco_scale).round() as i32,
+                    ));
+                    let win_size = Size::<i32, Physical>::from((
+                        ((rect.width as f64 * deco_scale).round() as i32).max(1),
+                        ((rect.height as f64 * deco_scale).round() as i32).max(1),
+                    ));
+                    let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
+                    let pos = placed.iter().position(|t| t.3 == *id).unwrap_or(placed.len());
+                    let mut below: Vec<(WlSurface, (i32, i32), Scale<f64>)> = Vec::new();
+                    for (ws2, x2, y2, _, _, _, fill2, tr2) in &placed[pos + 1..] {
+                        below.push((
+                            ws2.clone(),
+                            (
+                                (((*x2 as f64 * deco_scale - win_loc.x as f64) / ds).round()
+                                    as i32),
+                                (((*y2 as f64 * deco_scale - win_loc.y as f64) / ds).round()
+                                    as i32),
+                            ),
+                            Scale {
+                                x: fill2.0 * tr2.scale as f64 / ds,
+                                y: fill2.1 * tr2.scale as f64 / ds,
+                            },
+                        ));
+                    }
+                    for (surf, loc) in &below_layer_surfaces {
+                        below.push((
+                            surf.clone(),
+                            (
+                                (((loc.x as f64 * deco_scale - win_loc.x as f64) / ds).round()
+                                    as i32),
+                                (((loc.y as f64 * deco_scale - win_loc.y as f64) / ds).round()
+                                    as i32),
+                            ),
+                            Scale { x: 1.0 / ds, y: 1.0 / ds },
+                        ));
+                    }
+                    if let Some(tex) = snapshot_backdrop(&mut renderer, win_size, &below) {
+                        let buffer = TextureBuffer::from_texture(
+                            renderer.gl_renderer(),
+                            tex,
+                            1,
+                            Transform::Normal,
+                            None,
+                        );
+                        let tex_elem = TextureRenderElement::from_texture_buffer(
+                            (win_loc.x as f64, win_loc.y as f64),
+                            &buffer,
+                            Some(1.0),
+                            None,
+                            Some(Size::<i32, Logical>::from((
+                                rect.width as i32,
+                                rect.height as i32,
+                            ))),
+                            Kind::Unspecified,
+                        );
+                        let corners = crate::rounding::ring_plan_with_bottom(
+                            corner_radius,
+                            bottom_radius,
+                            win_border,
+                            titlebar_height,
+                            false,
+                            false,
+                        )
+                        .outer;
+                        let blur_elem = crate::backdrop::BlurElement::new(
+                            &mut renderer,
+                            tex_elem,
+                            Rectangle::new(win_loc, win_size),
+                            corners,
+                            backdrop_blur,
+                        );
+                        elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }
                 }
             }

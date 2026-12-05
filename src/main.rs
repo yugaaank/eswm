@@ -12,6 +12,7 @@ use std::{
 };
 
 mod anim;
+mod backdrop;
 mod border;
 mod clip;
 mod control;
