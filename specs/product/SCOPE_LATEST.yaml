@@ -1,129 +1,128 @@
 core_value: |
-  Generic wlr clients (Quickshell's ToplevelManager, waybar's wlr taskbar)
-  can list eswm's windows and drive them — activate, close, maximize,
-  minimize, fullscreen — over the standard zwlr foreign-toplevel
-  protocol, without knowing eswm's private IPC.
+  Windows gain efficient, controllable transparency: inactive windows
+  dim behind frosted glass, decorations carry a liquid-glass sheen, and
+  a damage-gated backdrop blur (rune-style downsample pyramid) makes
+  translucent windows read as glass instead of x-ray holes.
 
 summary: |
-  smithay 0.7 ships only ext_foreign_toplevel_list_v1, which is read-only
-  in v1 and which Quickshell 0.3.1 does not bind. The wlr variant,
-  zwlr_foreign_toplevel_manager_v1, is what wlr-native taskbars and
-  docks actually speak. This epic implements that protocol in eswm:
-  the interface XML is vendored (MIT-licensed protocol definition),
-  server bindings are generated with the wayland-scanner proc macro
-  (already a transitive dependency at 0.31.11; no build.rs), and a
-  small manager mirrors smithay's ext list-state pattern against the
-  WM's window set.
+  eswm today renders every window fully opaque; its only alpha is the
+  150 ms presence animation. Clients that draw their own transparency
+  (translucent terminals, launchers) show the sharp desktop underneath,
+  and decorations are flat fills. This epic adds compositor-side
+  transparency in two staged stories, borrowing technique — not code —
+  from the operator's rune UI library (`~/Projects/uilib/rune`):
+  rune-light's glass optics and frost pyramid, and its backdrop-blur
+  discipline (dual-filter down/up pyramid, capped blur count,
+  zero cost when unused).
 
-  Delivery is two stories. e17s01 lands the read path: clients bind,
-  receive every open toplevel with title/app_id/state, and keep
-  receiving diffs (open/close/rename/state) batched with done events.
-  A taskbar can render a correct window list on e17s01 alone. e17s02
-  lands the write path: activate (with workspace switch), close, and
-  set/unset maximized/minimized/fullscreen routed through existing WM
-  methods, with closed handles inert. The manager advertises version
-  3; the fullscreen state bit (since v2) is gated per-resource
-  version, and the v3 parent event is never sent because eswm tracks
-  no toplevel parentage.
+  e18s01 is the cheap, shippable layer: a Lua-configured inactive
+  window opacity (active windows stay opaque by default) and glass
+  decorations — translucent titlebar/border via the already-honored
+  color alpha plus a specular sheen term in the existing SDF border
+  shader (rune's rim-light idea, drawn with eswm's own shader). No
+  backdrop sampling exists in smithay's pixel elements, so s01
+  deliberately does not fake blur.
 
-  The dated record this scope promotes is
-  specs/product/SCOPE-e17-wlr-foreign-toplevel-2026-12-05.yaml (from
-  the e13s03 re-scope). Tacit is unaffected: it migrates to eswm's
-  native esctl/IPC route from e13s03 and does not need this protocol.
+  e18s02 is the real glass: a spike-gated backdrop blur. The elements
+  under a translucent window are snapshotted once per frame into a
+  downscaled texture, blurred with rune's dual-filter pyramid
+  technique, and composited clipped to the window's rounded rect.
+  Triggered purely from Lua config (radius + app_id list, plus
+  inactive-dimmed windows), damage-gated by eswm's existing
+  redraw-only loop, and a no-op in cost when disabled.
+
+  The epic branches stacked on fix-layer-shadow-span (the ambxst
+  shadow fix, not yet merged) so shadow work stacks cleanly.
 
 in_scope:
   - >-
-    Vendor zwlr-foreign-toplevel-management-unstable-v1.xml under
-    protocols/ and generate server bindings with wayland-scanner;
-    advertise zwlr_foreign_toplevel_manager_v1 (version 3) from State.
-    Maps to e17s01.
+    Inactive window opacity from Lua config (default 1.0 = off),
+    applied to the window surface (and its shadow) when unfocused,
+    validated like other config keys. Maps to e18s01.
   - >-
-    Toplevel list sync: on bind, existing windows are sent as
-    toplevel handles with title/app_id/state + done; afterwards a
-    per-tick diff of the WM window set sends open/update/closed
-    events, batched with done. Maps to e17s01.
+    Glass decorations: specular sheen uniform in the border/titlebar
+    SDF shader driven by config, on top of the existing color-alpha
+    translucency. Maps to e18s01.
   - >-
-    Handle requests: activate (focus + workspace switch), close,
-    set/unset maximized, set/unset minimized, set/unset fullscreen
-    (v2+ resources), all routed through existing WM methods; handles
-    of closed windows are inert no-ops. Maps to e17s02.
+    Backdrop blur for translucent windows: downscaled backdrop
+    snapshot + dual-filter pyramid + rounded-rect composite, gated by
+    config (radius, app_id list, inactive-dimmed windows), cost-zero
+    when disabled. Spike-gated on smithay's texture path. Maps to
+    e18s02.
   - >-
-    Inline tests: pure sync-diff and request-routing decisions, config
-    of the generated-code module, and fixture-client integration tests
-    (bind/list, activate, close, presentation) mirroring the existing
-    session-lock handshake test; operator live-DRM checklists with
-    real wlr clients (waybar / Quickshell). Maps to e17s01, e17s02.
+    Inline tests for the pure decisions (alpha factor, config
+    validation, blur gating/downscale math) and operator live-DRM
+    checklists for the visual result. Maps to e18s01, e18s02.
 
 out_of_scope:
   - >-
-    The ext_foreign_toplevel_list_v1 variant: read-only in smithay and
-    unbound by Quickshell; the wlr variant covers the target clients.
+    Refraction/dispersion optics (rune-light's full Snell/Fresnel
+    glass): the compositor's shader elements cannot sample textures
+    in s01, and s02’s composite is a frost, not a lens. Rim sheen
+    only.
   - >-
-    The v3 parent event: eswm has no toplevel parent relation to send
-    (popups are not manager toplevels), so parent is never emitted.
+    Per-client blur-request protocols (kde-blur): trigger is Lua
+    config only in this epic; sizing a protocol can follow.
   - >-
-    set_rectangle effects: the request is advisory position-hint data
-    for the client-side representation; accepted and ignored.
+    Active-window translucency defaults: active windows stay opaque
+    unless a later epic says otherwise (inactive dim is the default
+    posture).
   - >-
-    Any change to esctl/native IPC or Tacit: e13s03's route stands;
-    this protocol is for generic wlr clients only.
+    CPU blur fallback, new backends, or a new GPU API: smithay/GLES
+    only, reusing the existing renderer.
   - >-
-    New Wayland globals beyond the one manager, new crates beyond
-    promoting wayland-scanner to a direct dependency at the locked
-    version, or a build.rs.
+    Layer-surface/dock translucency changes beyond what falls out of
+    window rendering: shells keep drawing their own materials.
 
 constraints:
   - >-
-    Reuse WM APIs as they are — focus_window_or_restore, set_mode,
-    toggle_minimize, the close-snapshot helper — no WM behavior change
-    aimed at other callers.
+    Lua-only config, validated atomically like every other key;
+    out-of-range values are loud config errors, never clamps.
   - >-
-    Sync runs on the existing per-tick flush seam and is diff-based:
-    silent when nothing changed, no per-frame client traffic.
+    Cost discipline from rune: features are free when off; blur
+    snapshots at most once per frame, at downscaled resolution, and
+    only when a blur-eligible window is on screen.
   - >-
-    Requests on closed or destroyed handles are no-ops, never routed
-    to a recycled WindowId.
+    Reuse existing seams: presence-alpha plumbing, PixelElement SDF
+    shaders (border/shadow), rounding plans, damage/redraw gating.
   - >-
-    Version 3 advertised; fullscreen state/requests gated to v2+
-    resources so v1 clients (Quickshell 0.3.1 binds v1) stay valid.
+    All new tests inline in src/*.rs per CONVENTIONS.md; preflight
+    (cargo clippy --all-targets && cargo test && cargo build) green
+    at every task boundary.
   - >-
-    All new tests live inline in src/*.rs per CONVENTIONS.md;
-    preflight (cargo clippy --all-targets && cargo test && cargo
-    build) stays green at every task boundary.
-  - >-
-    Live verification with real wlr clients is operator-only, from a
-    real VT session, never inside an existing Wayland/X11 session.
+    Live DRM verification is operator-only, from a real VT.
 
 success_criteria:
   - >-
-    A wlr client binding the manager lists every open toplevel with
-    correct title and app_id, and tracks opens, closes, renames and
-    state changes live (e17s01).
+    With window_opacity_inactive = 0.85, unfocused windows render
+    translucent (shadow following), focused windows fully opaque;
+    1.0 restores today's rendering exactly (e18s01).
   - >-
-    From such a client: activate focuses the window (switching
-    workspace if needed), close closes it, and set/unset maximized,
-    minimized and fullscreen take effect in the WM (e17s02).
+    Titlebar/borders show a soft top sheen at decoration_sheen > 0
+    and go flat at 0 (e18s01).
   - >-
-    v1 clients work unchanged (no fullscreen bit sent below v2);
-    requests against closed handles do nothing and cannot panic.
+    With backdrop blur enabled for a window, its translucent areas
+    show a frosted (blurred) backdrop instead of sharp content, at
+    bounded cost; disabled, rendering is unchanged (e18s02).
   - >-
-    No regressions: window lifecycle, focus, IPC events and layer
-    rendering behave as before for non-wlr clients.
+    No regressions: animations, shadows, layer rendering and focus
+    behavior unchanged for opaque configurations.
 
 references:
-  - specs/product/SCOPE-e17-wlr-foreign-toplevel-2026-12-05.yaml — dated scope record
-  - specs/epics/e17-wlr-foreign-toplevel/epic.yaml — capsule
-  - specs/state.yaml — 2026-12-05 e13s03-s03 decision (esctl shipped; wlr as future work)
-  - protocols/wlr-foreign-toplevel-management-unstable-v1.xml — vendored interface (MIT-style license in-file)
-  - smithay 0.7 src/wayland/foreign_toplevel_list/mod.rs — ext list-state pattern this mirrors
-  - src/main.rs — State, flush_events seam, session-lock fixture handshake tests
-  - src/wm.rs — Window fields and set_mode/focus/minimize APIs
+  - ~/Projects/uilib/rune/crates/rune-light/README.md — glass/lighting techniques + measured costs (reference only)
+  - ~/Projects/uilib/rune/crates/rune-light/src/glass.rs + shaders/glass.wgsl — slab glass optics (reference only)
+  - ~/Projects/uilib/rune/ARCHITECTURE.md — backdrop blur dual-filter pyramid notes
+  - src/shaders/border.frag + src/border.rs — SDF decoration shader being extended
+  - src/shadow.rs + src/shaders/shadow.frag — existing SDF halo pattern
+  - src/udev.rs — window surface render alpha sites (transform.alpha)
+  - src/lua_state.rs — config validation pattern (config_number, shadow_* keys)
 
 prior_art: |
   ## Prior Art
 
   | Candidate | Source | Verdict | Notes |
   |-----------|--------|---------|-------|
-  | smithay ext_foreign_toplevel_list | smithay 0.7 | pattern | Read-only in v1 and unbound by Quickshell; mirror its list-state/global/dispatch shape for the wlr variant. |
-  | Vendor XML + generate_server_code! | wayland-scanner 0.31 proc macro | reuse | Compile-time codegen from the vendored XML; already transitive at 0.31.11, no build.rs. |
-  | Hand-written wire protocol | — | reject | Error-prone object/version plumbing for zero benefit over generated bindings. |
+  | rune-light GlassRenderer | ~/Projects/uilib/rune | reference | Full slab optics + mip frost pyramid; techniques (rim light, pyramid, caps) transfer, wgpu code does not. |
+  | rune backdrop_blur dual-filter | ~/Projects/uilib/rune (ARCHITECTURE.md, CHANGELOG) | compose | Down/up pyramid with ≤4 blurs/frame is the s02 efficiency template. |
+  | smithay ext/kwin blur protocols | smithay 0.7 | absent | No blur module ships; config-driven trigger avoids protocol work in this epic. |
+  | Fake blur via offset texture taps | DIY on smithay blit/copy_texture | fallback | Only if the spike finds no cheaper snapshot path; still downscaled + capped. |

@@ -1,0 +1,28 @@
+id: e18
+slug: transparency-glass
+title: "Transparency & Glass (Opacity, Sheen, Backdrop Blur)"
+status: in_progress
+wsjf_rank: 17
+bcps_total: 13
+core_value: |
+  Efficient compositor transparency: Lua-configured inactive window
+  opacity, liquid-glass decoration sheen, and a damage-gated backdrop
+  blur (rune-style downsample pyramid) so translucent windows read as
+  frosted glass. Cost-zero when disabled. Branched stacked on
+  fix-layer-shadow-span.
+  Scope record: specs/product/SCOPE_LATEST.yaml.
+stories:
+  - id: e18s01
+    title: "Inactive window opacity and glass decorations"
+    bcps: 5
+    delta: MODIFIED
+    status: in_progress
+    spec: e18s01-window-opacity-glass.md
+    tasks: e18s01-tasks.yaml
+  - id: e18s02
+    title: "Backdrop blur for translucent windows (spike-gated)"
+    bcps: 8
+    delta: ADDED
+    status: pending
+    spec: e18s02-backdrop-blur.md
+    tasks: e18s02-tasks.yaml

@@ -1,0 +1,69 @@
+spec: specs/epics/e18-transparency-glass/e18s01-window-opacity-glass.md
+story_id: e18s01
+title: 'Inactive window opacity and glass decorations'
+status: in_progress
+bcps: 5
+tasks:
+- id: e18s01t1
+  description: 'RED: pure tests — window_surface_alpha multiplies presence alpha by inactive opacity only when unfocused (clamped), and border uniforms carry the sheen value'
+  verify: cargo test --bin eswm window_surface_alpha_dims_only_inactive
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e18-transparency-glass, opacity, tdd-red]
+- id: e18s01t2
+  description: 'GREEN: add window_surface_alpha helper + sheen uniform in border.frag/border_element; apply inactive opacity in both udev window render branches (surface + shadow alpha) and pass config sheen to border/titlebar elements'
+  verify: 'cargo test --bin eswm window_surface_alpha_dims_only_inactive && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e18-transparency-glass, opacity, tdd-green]
+- id: e18s01t3
+  description: 'RED: lua config tests — window_opacity_inactive and decoration_sheen validate (0..=1), apply, reject out-of-range/wrong-type by key name changing nothing; dsp setters enforce the same range'
+  verify: cargo test --bin eswm config_window_glass_validates_and_applies
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e18-transparency-glass, lua-config, tdd-red]
+- id: e18s01t4
+  description: 'GREEN: DecorationConfig fields (defaults 1.0 / 0.2), CONFIG_KEYS, float range validation in parse, apply lines, es.dsp setters mirroring set_shadow_*'
+  verify: 'cargo test --bin eswm config_window_glass_validates_and_applies && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e18-transparency-glass, lua-config, tdd-green]
+- id: e18s01t5
+  description: 'Document window_opacity_inactive, decoration_sheen and titlebar alpha translucency in README.md and config.example.lua'
+  verify: grep -q window_opacity_inactive README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e18-transparency-glass, docs]
+- id: e18s01t6
+  description: 'OPERATOR UAT: live DRM — inactive dim at 0.85 (focused unaffected, animations still fade correctly), back to 1.0 restores opaque; sheen 0 vs 0.35 visible on titlebar/borders; invalid -0.5 reload fails loudly keeping prior config; follow story section 18'
+  verify: 'verify-script: specs/epics/e18-transparency-glass/e18s01-window-opacity-glass.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e18-transparency-glass, uat]
+- id: e18s01t7
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e18-transparency-glass, preflight]

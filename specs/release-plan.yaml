@@ -181,3 +181,17 @@ epics:
       Quickshell pill surfaces (use Quickshell MultiEffect there). Option 2
       (alpha-aware blur) is rejected. Deferred: per-namespace radius tuning and
       any blur-based approach.
+
+  - id: e18
+    slug: transparency-glass
+    title: "Transparency & Glass (Opacity, Sheen, Backdrop Blur)"
+    wsjf_rank: 17
+    status: in_progress
+    stories: []
+    description: |
+      Efficient compositor transparency in two stories: e18s01 inactive
+      window opacity + glass decoration sheen (no backdrop sampling),
+      e18s02 spike-gated backdrop blur with rune's dual-filter pyramid
+      discipline. Lua-config driven; inactive-dim default posture;
+      cost-zero when disabled. Deferred: refraction optics, kde-blur
+      protocol, active-window translucency defaults.

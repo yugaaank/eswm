@@ -1,0 +1,69 @@
+spec: specs/epics/e18-transparency-glass/e18s02-backdrop-blur.md
+story_id: e18s02
+title: 'Backdrop blur for translucent windows (spike-gated)'
+status: pending
+bcps: 8
+tasks:
+- id: e18s02t1
+  description: 'SPIKE: prove the smithay snapshot path — render below-window elements into a downscaled texture (blit/copy_texture or render-to-target), composite it back clipped to a rounded rect, capture screenshot evidence; record go/no-go + measured frame cost in specs/archive/spikes/SPIKE-backdrop-blur.md'
+  verify: 'test -f specs/archive/spikes/SPIKE-backdrop-blur.md && grep -q "go" specs/archive/spikes/SPIKE-backdrop-blur.md'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e18-transparency-glass, spike, backdrop-blur]
+- id: e18s02t2
+  description: 'RED: pure tests — blur gating (inactive-dimmed or listed app_id, radius>0, focused-listed still blurs), downscale dimensions capped, config validation for backdrop_blur radius and blur_app_ids list'
+  verify: cargo test --bin eswm window_backdrop_blur_gates_on_config
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e18-transparency-glass, backdrop-blur, tdd-red]
+- id: e18s02t3
+  description: 'GREEN: production backdrop blur along the spike-proven path — one downscaled snapshot per frame max, dual-filter pyramid (rune technique), composite under eligible windows in the windows band, config (backdrop_blur, blur_app_ids) via es.config + dsp setters'
+  verify: 'cargo test --bin eswm window_backdrop_blur_gates_on_config && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e18-transparency-glass, backdrop-blur, tdd-green]
+- id: e18s02t4
+  description: 'Reduce risk: blur work skipped entirely when no eligible window is visible or nothing damaged intersects a blur rect (assert via pure damage-intersection helper tests); frame cost sanity-logged behind debug tracing'
+  verify: cargo test --bin eswm blur_rects_skip_undamaged_regions
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e18-transparency-glass, backdrop-blur, perf]
+- id: e18s02t5
+  description: 'Document backdrop_blur, blur_app_ids and the inactive-frost behavior in README.md and config.example.lua'
+  verify: grep -q backdrop_blur README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e18-transparency-glass, docs]
+- id: e18s02t6
+  description: 'OPERATOR UAT: live DRM — inactive window at 0.85 shows frosted (blurred) backdrop instead of sharp windows behind; listed app blurs while active; radius 0 / empty list restores sharp transparency; no frame-cost regression felt on drag/resize; follow story section 18'
+  verify: 'verify-script: specs/epics/e18-transparency-glass/e18s02-backdrop-blur.md §18'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e18-transparency-glass, uat]
+- id: e18s02t7
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e18-transparency-glass, preflight]
