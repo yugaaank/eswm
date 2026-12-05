@@ -1779,6 +1779,7 @@ impl SeatHandler for State {
         // e08s03t6: remember the client's cursor request so the render loop
         // can draw a custom surface (or hide the pointer) accordingly.
         if let Some(udev) = self.udev.as_mut() {
+            udev.client_cursor_image = image.clone();
             udev.cursor_image = image;
         }
         self.redraw_needed = true;

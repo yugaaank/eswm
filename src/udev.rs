@@ -204,6 +204,9 @@ pub struct UdevData {
     cursor_buffer: Option<(&'static str, MemoryRenderBuffer, (f64, f64))>,
     /// Latest cursor image requested by a client (e08s03t6).
     pub cursor_image: smithay::input::pointer::CursorImageStatus,
+    /// e19s01: last client-requested cursor (legacy or cursor-shape),
+    /// restored by the hover updater when no compositor affordance applies.
+    pub client_cursor_image: smithay::input::pointer::CursorImageStatus,
     pub pointer_location: Point<f64, Logical>,
     /// Modifiers seen on the last key event (used to detect Super for drags)
     last_mods: ModifiersState,
@@ -406,12 +409,68 @@ impl DmabufHandler for State {
 }
 delegate_dmabuf!(State);
 
+/// e19s01: xcursor theme name for a smithay cursor icon, falling back
+/// to the default arrow for unknown/empty names.
+fn cursor_theme_name(icon: smithay::input::pointer::CursorIcon) -> &'static str {
+    let name = icon.name();
+    if name.is_empty() {
+        "default"
+    } else {
+        name
+    }
+}
+
+/// Every shape a client can request via cursor-shape (e19s01), for
+/// eager theme loading at startup.
+const ALL_CURSOR_ICONS: &[smithay::input::pointer::CursorIcon] = &[
+    smithay::input::pointer::CursorIcon::Default,
+    smithay::input::pointer::CursorIcon::ContextMenu,
+    smithay::input::pointer::CursorIcon::Help,
+    smithay::input::pointer::CursorIcon::Pointer,
+    smithay::input::pointer::CursorIcon::Progress,
+    smithay::input::pointer::CursorIcon::Wait,
+    smithay::input::pointer::CursorIcon::Cell,
+    smithay::input::pointer::CursorIcon::Crosshair,
+    smithay::input::pointer::CursorIcon::Text,
+    smithay::input::pointer::CursorIcon::VerticalText,
+    smithay::input::pointer::CursorIcon::Alias,
+    smithay::input::pointer::CursorIcon::Copy,
+    smithay::input::pointer::CursorIcon::Move,
+    smithay::input::pointer::CursorIcon::NoDrop,
+    smithay::input::pointer::CursorIcon::NotAllowed,
+    smithay::input::pointer::CursorIcon::Grab,
+    smithay::input::pointer::CursorIcon::Grabbing,
+    smithay::input::pointer::CursorIcon::EResize,
+    smithay::input::pointer::CursorIcon::NResize,
+    smithay::input::pointer::CursorIcon::NeResize,
+    smithay::input::pointer::CursorIcon::NwResize,
+    smithay::input::pointer::CursorIcon::SResize,
+    smithay::input::pointer::CursorIcon::SeResize,
+    smithay::input::pointer::CursorIcon::SwResize,
+    smithay::input::pointer::CursorIcon::WResize,
+    smithay::input::pointer::CursorIcon::EwResize,
+    smithay::input::pointer::CursorIcon::NsResize,
+    smithay::input::pointer::CursorIcon::NeswResize,
+    smithay::input::pointer::CursorIcon::NwseResize,
+    smithay::input::pointer::CursorIcon::ColResize,
+    smithay::input::pointer::CursorIcon::RowResize,
+    smithay::input::pointer::CursorIcon::AllScroll,
+    smithay::input::pointer::CursorIcon::ZoomIn,
+    smithay::input::pointer::CursorIcon::ZoomOut,
+    smithay::input::pointer::CursorIcon::DndAsk,
+    smithay::input::pointer::CursorIcon::AllResize,
+];
+
 fn load_cursor_images() -> HashMap<&'static str, Vec<xcursor::parser::Image>> {
     let theme_name = std::env::var("XCURSOR_THEME").ok().unwrap_or_else(|| "default".into());
     let theme = xcursor::CursorTheme::load(&theme_name);
     let mut images = HashMap::new();
     // "default" is the fallback for client-requested icons we do not load.
-    for name in std::iter::once("default").chain(RESIZE_CURSOR_NAMES) {
+    for name in ALL_CURSOR_ICONS
+        .iter()
+        .map(|icon| cursor_theme_name(*icon))
+        .chain(RESIZE_CURSOR_NAMES.iter().copied())
+    {
         let loaded = theme
             .load_icon(name)
             .and_then(|path| std::fs::read(path).ok())
@@ -494,6 +553,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         dmabuf_state: None,
         cursor_images,
         cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
+        client_cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
         cursor_buffer: None,
         pointer_location: (0.0, 0.0).into(),
         last_mods: ModifiersState::default(),
@@ -1968,9 +2028,16 @@ fn update_resize_cursor(state: &mut State) {
             }
         }
     };
-    let status = hovered
-        .map(CursorImageStatus::Named)
-        .unwrap_or_else(CursorImageStatus::default_named);
+    let status = hovered.map(CursorImageStatus::Named).unwrap_or_else(|| {
+        // e19s01: no compositor affordance here — keep the client's last
+        // requested cursor (legacy or cursor-shape) instead of clobbering
+        // it back to the default arrow on every motion.
+        state
+            .udev
+            .as_ref()
+            .map(|udev| udev.client_cursor_image.clone())
+            .unwrap_or_else(CursorImageStatus::default_named)
+    });
     if let Some(udev) = state.udev.as_mut()
         && udev.cursor_image != status {
             udev.cursor_image = status;
@@ -3875,7 +3942,7 @@ impl State {
             // e10s01t5: pick the named icon buffer. Client-requested names we
             // did not load fall back to the default arrow.
             let requested = match &udev.cursor_image {
-                CursorImageStatus::Named(icon) => icon.name(),
+                CursorImageStatus::Named(icon) => cursor_theme_name(*icon),
                 _ => "default",
             };
             let name = [requested, "default"].into_iter()

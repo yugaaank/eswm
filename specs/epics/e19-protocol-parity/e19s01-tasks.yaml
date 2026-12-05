@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm cursor_shape_maps_to_theme_names
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: low
     categories: [e19-protocol-parity, cursor-shape, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm cursor_shape_maps_to_theme_names && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e19-protocol-parity, cursor-shape, tdd-green]
