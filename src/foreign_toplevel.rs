@@ -35,6 +35,26 @@ pub mod protocol {
     );
 }
 
+/// Client bindings from the same vendored XML, test-only: fixture
+/// clients bind the manager exactly like waybar/Quickshell would.
+#[cfg(test)]
+pub mod client {
+    use wayland_client;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!(
+            "protocols/wlr-foreign-toplevel-management-unstable-v1.xml"
+        );
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!(
+        "protocols/wlr-foreign-toplevel-management-unstable-v1.xml"
+    );
+}
+
 use protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
 use protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 

@@ -3497,6 +3497,149 @@ mod tests {
         );
     }
 
+    // e17s01t5: a real wlr client binds the manager and must receive the
+    // pre-existing toplevel (title/app_id/done), then a second window
+    // appearing after a sync tick.
+    #[test]
+    fn foreign_bind_lists_existing_toplevels() {
+        use std::os::unix::net::UnixStream;
+        use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
+        use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
+
+        #[derive(Default)]
+        struct ForeignProbe {
+            handles: Vec<ZwlrForeignToplevelHandleV1>,
+            log: Vec<String>,
+        }
+
+        impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
+            for ForeignProbe
+        {
+            fn event(
+                _state: &mut Self,
+                registry: &wayland_client::protocol::wl_registry::WlRegistry,
+                event: wayland_client::protocol::wl_registry::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                qh: &wayland_client::QueueHandle<Self>,
+            ) {
+                if let wayland_client::protocol::wl_registry::Event::Global {
+                    name,
+                    interface,
+                    version,
+                } = event
+                {
+                    if interface == "zwlr_foreign_toplevel_manager_v1" {
+                        let _manager =
+                            registry.bind::<ZwlrForeignToplevelManagerV1, (), Self>(
+                                name, version, qh, (),
+                            );
+                    }
+                }
+            }
+        }
+
+        impl wayland_client::Dispatch<ZwlrForeignToplevelManagerV1, ()> for ForeignProbe {
+            fn event(
+                state: &mut Self,
+                _: &ZwlrForeignToplevelManagerV1,
+                event: crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+                use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::Event;
+                if let Event::Toplevel { toplevel } = event {
+                    state.handles.push(toplevel);
+                    state.log.push("toplevel".to_string());
+                }
+            }
+        }
+
+        impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ()> for ForeignProbe {
+            fn event(
+                state: &mut Self,
+                _: &ZwlrForeignToplevelHandleV1,
+                event: crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::Event,
+                _: &(),
+                _: &wayland_client::Connection,
+                _: &wayland_client::QueueHandle<Self>,
+            ) {
+                use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::Event;
+                match event {
+                    Event::Title { title } => state.log.push(format!("title={title}")),
+                    Event::AppId { app_id } => state.log.push(format!("app_id={app_id}")),
+                    Event::State { state: flags } => {
+                        state.log.push(format!("state={flags:?}"))
+                    }
+                    Event::Done => state.log.push("done".to_string()),
+                    Event::Closed => state.log.push("closed".to_string()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let output_id = state.wm.focused_output_id().expect("virtual output");
+        state
+            .wm
+            .add_window(output_id, "term", "Terminal")
+            .expect("add window");
+        crate::flush_events(&mut state);
+
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let mut probe = ForeignProbe::default();
+
+        let mut pump = |display: &mut Display<State>, state: &mut State, probe: &mut ForeignProbe| {
+            for _ in 0..8 {
+                let _ = conn.flush();
+                let _ = display.dispatch_clients(state).unwrap_or(0);
+                let _ = display.flush_clients();
+                if let Some(guard) = conn.prepare_read() {
+                    let _ = guard.read();
+                }
+                let _ = queue.dispatch_pending(probe);
+            }
+        };
+        pump(&mut display, &mut state, &mut probe);
+        assert_eq!(probe.handles.len(), 1, "bind replays the open window: {:?}", probe.log);
+        assert!(probe.log.iter().any(|e| e == "toplevel"), "log: {:?}", probe.log);
+        assert!(
+            probe.log.iter().any(|e| e == "title=Terminal"),
+            "log: {:?}",
+            probe.log
+        );
+        assert!(
+            probe.log.iter().any(|e| e == "app_id=term"),
+            "log: {:?}",
+            probe.log
+        );
+        assert!(probe.log.iter().any(|e| e == "done"), "log: {:?}", probe.log);
+
+        state
+            .wm
+            .add_window(output_id, "files", "Files")
+            .expect("add second window");
+        crate::flush_events(&mut state);
+        pump(&mut display, &mut state, &mut probe);
+        assert_eq!(probe.handles.len(), 2, "sync delivers the new window: {:?}", probe.log);
+        assert!(
+            probe.log.iter().any(|e| e == "title=Files"),
+            "log: {:?}",
+            probe.log
+        );
+    }
+
     // e13s01: while locked, keyboard focus must never land on a normal
     // window — not via keyboard_focus_set, not via the generic
     // update_keyboard_focus policy a stray layer commit might trigger.
