@@ -3390,6 +3390,37 @@ impl State {
                 if let Some(scale) = config.output_scale(&name) {
                     surface.output.change_current_state(None, None, Some(scale), None);
                     info!("output {name} scale set to {}", scale.fractional_scale());
+                    // e19s01: fractional-scale clients on this output
+                    // learn the new preferred scale with the change.
+                    let output_id = self
+                        .wm
+                        .outputs()
+                        .find(|o| o.name == name)
+                        .map(|o| o.id);
+                    if let Some(output_id) = output_id {
+                        for id in self.wm.window_ids() {
+                            let on_output = self
+                                .wm
+                                .window(id)
+                                .is_some_and(|window| window.output == output_id);
+                            if on_output
+                                && let Some(toplevel) = crate::toplevel_for_window(self, id)
+                            {
+                                let surface = toplevel.wl_surface().clone();
+                                smithay::wayland::compositor::with_states(&surface, |states| {
+                                    if let Some(data) = states
+                                        .data_map
+                                        .get::<
+                                            smithay::wayland::fractional_scale::FractionalScaleStateUserData,
+                                        >()
+                                    {
+                                        data.borrow_mut()
+                                            .set_preferred_scale(scale.fractional_scale());
+                                    }
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }

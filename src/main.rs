@@ -68,6 +68,10 @@ use smithay::{
             PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
             XdgShellState, XdgToplevelSurfaceData,
         },
+        cursor_shape::CursorShapeManagerState,
+        fractional_scale::{
+            FractionalScaleHandler, FractionalScaleManagerState, FractionalScaleStateUserData,
+        },
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shm::{ShmHandler, ShmState},
@@ -90,6 +94,28 @@ use wayland_server::{
 };
 
 impl OutputHandler for State {}
+
+/// e19s01: tell fractional-scale clients the output's current preferred
+/// scale as soon as they object to a surface; later changes ride
+/// `apply_configured_scales` in udev.rs.
+/// e19s01: cursor-shape's delegate also requires the tablet-seat hook;
+/// eswm has no tablet manager global yet, so tool images are ignored.
+impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
+
+impl FractionalScaleHandler for State {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let scale = window_id_of(&surface)
+            .and_then(|id| self.wm.window(id))
+            .and_then(|window| self.layer_outputs.get(&window.output))
+            .map(|output| output.current_scale().fractional_scale())
+            .unwrap_or(1.0);
+        with_states(&surface, |states| {
+            if let Some(data) = states.data_map.get::<FractionalScaleStateUserData>() {
+                data.borrow_mut().set_preferred_scale(scale);
+            }
+        });
+    }
+}
 
 impl BufferHandler for State {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
@@ -1012,6 +1038,8 @@ wayland_server::delegate_dispatch!(
         foreign_toplevel::protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1: ()
     ] => foreign_toplevel::ForeignToplevelState
 );
+smithay::delegate_fractional_scale!(State);
+smithay::delegate_cursor_shape!(State);
 
 /// e17s02: presentation requests land via `set_mode` with the pure
 /// routing helper; closed handles never reach the wm.
@@ -1810,6 +1838,12 @@ pub(crate) struct State {
     layer_shell_state: WlrLayerShellState,
     /// e17s01: wlr foreign toplevel manager (taskbar window lists).
     foreign_toplevel_state: foreign_toplevel::ForeignToplevelState,
+    /// e19s01: fractional-scale manager (preferred-scale hints).
+    #[allow(dead_code)] // global registration only; smithay drives events
+    fractional_scale_state: FractionalScaleManagerState,
+    /// e19s01: cursor-shape manager (named cursor requests).
+    #[allow(dead_code)] // global registration only; smithay drives requests
+    cursor_shape_state: CursorShapeManagerState,
     // These protocol states are never read directly, but dropping them would
     // leave live globals pointing at freed handler data, so they are owned here
     // for their lifetime side effect. (Yes, that is an unusual kind of field.)
@@ -2026,6 +2060,8 @@ fn new_state(
     let session_lock_state = SessionLockManagerState::new::<State, _>(dh, |_| true);
     let idle_inhibit_state = IdleInhibitManagerState::new::<State>(dh);
     let foreign_toplevel_state = foreign_toplevel::ForeignToplevelState::new::<State>(dh);
+    let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
+    let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
 
     // Tests fabricate one 1280x800 virtual output. The DRM backend attaches real
     // outputs per connector instead (and does not call this with true).
@@ -2073,6 +2109,8 @@ fn new_state(
         xdg_shell_state: XdgShellState::new::<State>(dh),
         layer_shell_state,
         foreign_toplevel_state,
+        fractional_scale_state,
+        cursor_shape_state,
         decoration_state,
         shm_state,
         viewporter_state,
