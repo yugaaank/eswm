@@ -3518,6 +3518,128 @@ mod tests {
         );
     }
 
+    use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1 as ForeignHandleClient;
+    use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1 as ForeignManagerClient;
+
+    /// e17s02 fixture client: binds the manager and a seat, records
+    /// handle events in arrival order.
+    #[derive(Default)]
+    struct ForeignClientProbe {
+        seat: Option<wayland_client::protocol::wl_seat::WlSeat>,
+        handles: Vec<ForeignHandleClient>,
+        log: Vec<String>,
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
+        for ForeignClientProbe
+    {
+        fn event(
+            state: &mut Self,
+            registry: &wayland_client::protocol::wl_registry::WlRegistry,
+            event: wayland_client::protocol::wl_registry::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            qh: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
+                match interface.as_str() {
+                    "zwlr_foreign_toplevel_manager_v1" => {
+                        let _manager =
+                            registry.bind::<ForeignManagerClient, (), Self>(name, version, qh, ());
+                    }
+                    "wl_seat" => {
+                        state.seat = Some(
+                            registry.bind::<wayland_client::protocol::wl_seat::WlSeat, (), Self>(
+                                name, version, qh, (),
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_seat::WlSeat, ()>
+        for ForeignClientProbe
+    {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_seat::WlSeat,
+            _: wayland_client::protocol::wl_seat::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<ForeignManagerClient, ()> for ForeignClientProbe {
+        fn event(
+            state: &mut Self,
+            _: &ForeignManagerClient,
+            event: crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::Event;
+            if let Event::Toplevel { toplevel } = event {
+                state.handles.push(toplevel);
+                state.log.push("toplevel".to_string());
+            }
+        }
+
+        wayland_client::event_created_child!(ForeignClientProbe, ForeignManagerClient, [
+            crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE =>
+                (ForeignHandleClient, ())
+        ]);
+    }
+
+    impl wayland_client::Dispatch<ForeignHandleClient, ()> for ForeignClientProbe {
+        fn event(
+            state: &mut Self,
+            _: &ForeignHandleClient,
+            event: crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::Event;
+            match event {
+                Event::Title { title } => state.log.push(format!("title={title}")),
+                Event::AppId { app_id } => state.log.push(format!("app_id={app_id}")),
+                Event::State { state: flags } => state.log.push(format!("state={flags:?}")),
+                Event::Done => state.log.push("done".to_string()),
+                Event::Closed => state.log.push("closed".to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    fn foreign_pump(
+        display: &mut Display<State>,
+        state: &mut State,
+        conn: &wayland_client::Connection,
+        queue: &mut wayland_client::EventQueue<ForeignClientProbe>,
+        probe: &mut ForeignClientProbe,
+    ) {
+        for _ in 0..8 {
+            let _ = conn.flush();
+            let _ = display.dispatch_clients(state).unwrap_or(0);
+            let _ = display.flush_clients();
+            if let Some(guard) = conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(probe);
+        }
+    }
+
     // e17s01t5: a real wlr client binds the manager and must receive the
     // pre-existing toplevel (title/app_id/done), then a second window
     // appearing after a sync tick.
@@ -3661,6 +3783,137 @@ mod tests {
             probe.log.iter().any(|e| e == "title=Files"),
             "log: {:?}",
             probe.log
+        );
+    }
+
+    // e17s02t3: an activate request from a real client must switch to
+    // the window's workspace and focus it (focus_window alone refuses
+    // off-workspace windows, so this pins the switch-first routing).
+    #[test]
+    fn foreign_activate_request_switches_workspace_and_focuses() {
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let output_id = state.wm.focused_output_id().expect("virtual output");
+        let id_one = state
+            .wm
+            .add_window(output_id, "one", "One")
+            .expect("add window one");
+        let id_two = state
+            .wm
+            .add_window(output_id, "two", "Two")
+            .expect("add window two");
+        assert!(state.wm.add_workspace(output_id, 2, "2"));
+        assert!(state.wm.move_window_to_workspace(id_two, 2));
+        crate::flush_events(&mut state);
+
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let mut probe = ForeignClientProbe::default();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert_eq!(probe.handles.len(), 2, "both windows listed: {:?}", probe.log);
+        let seat = probe.seat.clone().expect("client must see wl_seat");
+
+        probe.handles[1].activate(&seat);
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+
+        let two = state.wm.window(id_two).expect("window two");
+        assert!(two.focused, "activate must focus across workspaces");
+        assert_eq!(two.workspace, 2);
+        assert!(
+            !state.wm.window(id_one).unwrap().focused,
+            "the other window loses focus"
+        );
+    }
+
+    // e17s02t3: close and presentation requests from a real client land
+    // in the wm; after close the handle is inert (no resurrection, no
+    // panic), and minimize set is idempotent.
+    #[test]
+    fn foreign_close_and_presentation_requests_apply() {
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let output_id = state.wm.focused_output_id().expect("virtual output");
+        let id = state
+            .wm
+            .add_window(output_id, "term", "Terminal")
+            .expect("add window");
+        crate::flush_events(&mut state);
+
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let mut probe = ForeignClientProbe::default();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert_eq!(probe.handles.len(), 1, "window listed: {:?}", probe.log);
+        let handle = probe.handles[0].clone();
+        let seat = probe.seat.clone().expect("client must see wl_seat");
+
+        handle.set_maximized();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert_eq!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Maximized
+        );
+        handle.unset_maximized();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert_eq!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Normal
+        );
+
+        handle.set_minimized();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(state.wm.window(id).unwrap().minimized);
+        handle.set_minimized();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(
+            state.wm.window(id).unwrap().minimized,
+            "setting minimized twice must not toggle back"
+        );
+        handle.unset_minimized();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(!state.wm.window(id).unwrap().minimized);
+
+        handle.set_fullscreen(None);
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert_eq!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Fullscreen
+        );
+        handle.unset_fullscreen();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert_eq!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Normal
+        );
+
+        handle.close();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(state.wm.window(id).is_none(), "close request removes the window");
+
+        handle.activate(&seat);
+        handle.close();
+        foreign_pump(&mut display, &mut state, &conn, &mut queue, &mut probe);
+        assert!(
+            state.wm.window(id).is_none(),
+            "requests on a closed handle are no-ops"
         );
     }
 
