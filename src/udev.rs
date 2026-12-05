@@ -3335,14 +3335,21 @@ impl State {
         output.change_current_state(Some(wl_mode), None, scale, Some((x, y).into()));
 
         // register real output geometry + workspaces 1..=9 into the window manager
+        // Geometry is LOGICAL (physical / scale), or arrangement at
+        // fractional scales overflows right/bottom (BUG-2026-12-06).
         let mode_size = wl_mode.size;
+        let (logical_w, logical_h) = wm::logical_size(
+            mode_size.w.max(0) as u32,
+            mode_size.h.max(0) as u32,
+            scale.map(|s| s.fractional_scale()).unwrap_or(1.0),
+        );
         let wm_output = self.wm.add_output(
             output_name.as_str(),
             wm::Rect {
                 x,
                 y,
-                width: mode_size.w as u32,
-                height: mode_size.h as u32,
+                width: logical_w,
+                height: logical_h,
             },
         );
         for i in 1..=9 {
@@ -3448,46 +3455,83 @@ impl State {
 
     /// Apply configured scales to outputs created before the Lua config was
     /// loaded (e08s03t5). Hotplugged outputs get their scale at setup instead.
-    pub(crate) fn apply_configured_scales(&self) {
-        let Some(udev) = self.udev.as_ref() else { return };
-        let config = self.input_config.lock().unwrap();
-        for backend in udev.backends.values() {
-            for surface in backend.surfaces.values() {
-                let name = surface.output.name();
-                if let Some(scale) = config.output_scale(&name) {
-                    surface.output.change_current_state(None, None, Some(scale), None);
-                    info!("output {name} scale set to {}", scale.fractional_scale());
-                    // e19s01: fractional-scale clients on this output
-                    // learn the new preferred scale with the change.
-                    let output_id = self
-                        .wm
-                        .outputs()
-                        .find(|o| o.name == name)
-                        .map(|o| o.id);
-                    if let Some(output_id) = output_id {
-                        for id in self.wm.window_ids() {
-                            let on_output = self
-                                .wm
-                                .window(id)
-                                .is_some_and(|window| window.output == output_id);
-                            if on_output
-                                && let Some(toplevel) = crate::toplevel_for_window(self, id)
-                            {
-                                let surface = toplevel.wl_surface().clone();
-                                smithay::wayland::compositor::with_states(&surface, |states| {
-                                    if let Some(data) = states
-                                        .data_map
-                                        .get::<
-                                            smithay::wayland::fractional_scale::FractionalScaleStateUserData,
-                                        >()
-                                    {
-                                        data.borrow_mut()
-                                            .set_preferred_scale(scale.fractional_scale());
-                                    }
-                                });
-                            }
-                        }
+    /// BUG-2026-12-06: a scale change also recomputes the WM's LOGICAL
+    /// output geometry (physical / scale) and re-arranges, or layout
+    /// keeps overflowing the shrunken logical area.
+    pub(crate) fn apply_configured_scales(&mut self) {
+        // Collect first: applying needs &mut self.wm below.
+        let mut planned: Vec<(
+            String,
+            smithay::output::Scale,
+            smithay::output::Output,
+            Size<i32, Physical>,
+        )> = Vec::new();
+        {
+            let Some(udev) = self.udev.as_ref() else { return };
+            let config = self.input_config.lock().unwrap();
+            for backend in udev.backends.values() {
+                for surface in backend.surfaces.values() {
+                    let name = surface.output.name();
+                    if let Some(scale) = config.output_scale(&name) {
+                        let mode_size = surface
+                            .output
+                            .current_mode()
+                            .map(|mode| mode.size)
+                            .unwrap_or_default();
+                        planned.push((name, scale, surface.output.clone(), mode_size));
                     }
+                }
+            }
+        }
+        for (name, scale, output, mode_size) in planned {
+            output.change_current_state(None, None, Some(scale), None);
+            info!("output {name} scale set to {}", scale.fractional_scale());
+            let Some(output_id) = self.wm.output_id_by_name(&name) else {
+                continue;
+            };
+            let (old_x, old_y) = self
+                .wm
+                .output(output_id)
+                .map(|o| (o.geometry.x, o.geometry.y))
+                .unwrap_or((0, 0));
+            let (logical_w, logical_h) = wm::logical_size(
+                mode_size.w.max(0) as u32,
+                mode_size.h.max(0) as u32,
+                scale.fractional_scale(),
+            );
+            if self.wm.set_output_geometry(
+                output_id,
+                wm::Rect {
+                    x: old_x,
+                    y: old_y,
+                    width: logical_w,
+                    height: logical_h,
+                },
+            ) {
+                self.wm.arrange_output(output_id);
+            }
+            // e19s01: fractional-scale clients on this output learn the
+            // new preferred scale with the change.
+            for id in self.wm.window_ids() {
+                let on_output = self
+                    .wm
+                    .window(id)
+                    .is_some_and(|window| window.output == output_id);
+                if on_output
+                    && let Some(toplevel) = crate::toplevel_for_window(self, id)
+                {
+                    let surface = toplevel.wl_surface().clone();
+                    smithay::wayland::compositor::with_states(&surface, |states| {
+                        if let Some(data) = states
+                            .data_map
+                            .get::<
+                                smithay::wayland::fractional_scale::FractionalScaleStateUserData,
+                            >()
+                        {
+                            data.borrow_mut()
+                                .set_preferred_scale(scale.fractional_scale());
+                        }
+                    });
                 }
             }
         }
@@ -4027,6 +4071,7 @@ impl State {
             }
             map.arrange();
             let origin = output.current_location();
+            let out_scale = output.current_scale().fractional_scale();
             // Output rect in logical coords for the layer-cover test
             // (e16s01); no mode means unknown size, which covers nothing.
             let output_frame = {
@@ -4054,8 +4099,8 @@ impl State {
                 let tree = render_elements_from_surface_tree(
                     &mut renderer,
                     layer.wl_surface(),
-                    global_loc.to_physical_precise_round(1.0),
-                    1.0,
+                    global_loc.to_physical_precise_round(out_scale),
+                    out_scale,
                     1.0,
                     Kind::Unspecified,
                 );
@@ -4168,8 +4213,8 @@ impl State {
                                 (t.2 as f64 * deco_scale).round() as i32,
                             )),
                             Scale {
-                                x: t.6.0 * t.7.scale as f64,
-                                y: t.6.1 * t.7.scale as f64,
+                                x: t.6.0 * t.7.scale as f64 * deco_scale,
+                                y: t.6.1 * t.7.scale as f64 * deco_scale,
                             },
                         ));
                     }
@@ -4180,7 +4225,7 @@ impl State {
                                 (loc.x as f64 * deco_scale).round() as i32,
                                 (loc.y as f64 * deco_scale).round() as i32,
                             )),
-                            Scale { x: 1.0, y: 1.0 },
+                            Scale { x: deco_scale, y: deco_scale },
                         ));
                     }
                     snapshot_shared_backdrop(
@@ -4379,7 +4424,7 @@ impl State {
                 // frame. Clipping keeps their content inside the border.
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
-                let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };
+                let stretch = Scale { x: fill_scale.0 * transform.scale as f64 * deco_scale, y: fill_scale.1 * transform.scale as f64 * deco_scale };
                 let rect = transform.visual_rect;
                 let commit_seq = self.wm.window(*id).map(|w| w.surface_commit_seq).unwrap_or(0);
                 let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
@@ -4406,7 +4451,10 @@ impl State {
                     render_elements_from_surface_tree(
                         &mut renderer,
                         ws,
-                        (*x, *y),
+                        (
+                            (*x as f64 * deco_scale).round() as i32,
+                            (*y as f64 * deco_scale).round() as i32,
+                        ),
                         stretch,
                         surface_alpha,
                         Kind::Unspecified,
@@ -4601,7 +4649,7 @@ impl State {
                     window_surface_alpha(transform.alpha, *focused, window_opacity_active, window_opacity_inactive);
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
-                let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };
+                let stretch = Scale { x: fill_scale.0 * transform.scale as f64 * deco_scale, y: fill_scale.1 * transform.scale as f64 * deco_scale };
                 let rect = transform.visual_rect;
                 let commit_seq = self.wm.window(*id).map(|w| w.surface_commit_seq).unwrap_or(0);
                 let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
@@ -4643,7 +4691,10 @@ impl State {
                     render_elements_from_surface_tree(
                         &mut renderer,
                         ws,
-                        (*x, *y),
+                        (
+                            (*x as f64 * deco_scale).round() as i32,
+                            (*y as f64 * deco_scale).round() as i32,
+                        ),
                         stretch,
                         surface_alpha,
                         Kind::Unspecified,

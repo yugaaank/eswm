@@ -1287,6 +1287,19 @@ impl DecorationConfig {
     }
 }
 
+/// Logical size of a physical mode at fractional `scale`
+/// (BUG-2026-12-06-FRACTIONAL-SCALE). Non-finite/non-positive
+/// scales mean 1.0; results never drop below 1px.
+pub fn logical_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    if !scale.is_finite() || scale <= 0.0 {
+        return (width.max(1), height.max(1));
+    }
+    (
+        ((width as f64 / scale).round() as u32).max(1),
+        ((height as f64 / scale).round() as u32).max(1),
+    )
+}
+
 impl WindowManager {
     pub fn new() -> Self {
         Self {
