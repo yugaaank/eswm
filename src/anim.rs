@@ -446,13 +446,22 @@ mod tests {
         assert!(closing.offset_at(half, travel) < travel);
         assert_eq!(closing.offset_at(full, travel), travel);
         assert_eq!(closing.alpha_at(half), 1.0, "a slide moves, it does not fade");
-        assert_eq!(closing.scale_at(half), 1.0, "a slide keeps its size");
+        assert_eq!(closing.scale_at(start), 1.0, "a dropping window starts full size");
+        assert!(
+            closing.scale_at(half) < 1.0,
+            "a dropping window shrinks as it goes down"
+        );
+        assert!(closing.scale_at(half) > 0.2);
+        assert_eq!(closing.scale_at(full), 0.2, "it ends as a small remainder");
 
         let opening = PresenceMotion::new_slide(Presence::Opening, start);
         assert_eq!(opening.offset_at(start, travel), travel);
         assert!(opening.offset_at(half, travel) < travel);
         assert!(opening.offset_at(half, travel) > 0);
         assert_eq!(opening.offset_at(full, travel), 0);
+        assert_eq!(opening.scale_at(start), 0.2, "restoring grows back from small");
+        assert!(opening.scale_at(half) > 0.2 && opening.scale_at(half) < 1.0);
+        assert_eq!(opening.scale_at(full), 1.0);
 
         let fade = PresenceMotion::new(Presence::Closing, start);
         assert_eq!(fade.kind, PresenceKind::Fade);
