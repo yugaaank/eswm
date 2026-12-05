@@ -91,6 +91,12 @@ No hardcoded keybinds; empty config = no keybinds. See `config.example.lua` for 
   ```
 - Socket: `$XDG_RUNTIME_DIR/eswm-<wayland-display>.sock` (default `eswm-test`).
 - Logs: `$XDG_STATE_HOME/eswm/eswm.log`, `spawn.log`.
+- Wlr taskbars/docks: `zwlr_foreign_toplevel_manager_v1` (version 3) is
+  advertised, so waybar's wlr taskbar and Quickshell's ToplevelManager list
+  open windows live with title/app_id/state. The fullscreen state bit is
+  sent only to clients bound at version 2+, and the v3 `parent` event is
+  never sent (eswm tracks no toplevel parentage). Lists are read-only for
+  now; taskbar activate/close actions are not yet wired.
 
 ## Configuration
 

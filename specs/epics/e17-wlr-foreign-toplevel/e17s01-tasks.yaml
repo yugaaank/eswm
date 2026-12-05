@@ -63,7 +63,7 @@ tasks:
   verify: grep -q zwlr_foreign_toplevel_manager_v1 README.md
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: low
     categories: [e17-wlr-foreign-toplevel, docs]
