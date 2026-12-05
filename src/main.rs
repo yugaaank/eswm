@@ -3378,6 +3378,47 @@ mod tests {
         );
     }
 
+    // e17s01t1: the wlr foreign toplevel manager global must be advertised
+    // so wlr-native taskbars can find it (smithay only ships the ext one).
+    #[test]
+    fn foreign_toplevel_global_is_advertised() {
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let dispatched = display.dispatch_clients(&mut state).unwrap_or(0);
+            let _ = display.flush_clients();
+            if dispatched == 0 {
+                break;
+            }
+        }
+        if let Some(guard) = conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let mut probe = RegistryProbe::default();
+        let _ = queue.dispatch_pending(&mut probe);
+        assert!(
+            probe
+                .interfaces
+                .iter()
+                .any(|name| name == "zwlr_foreign_toplevel_manager_v1"),
+            "client must see zwlr_foreign_toplevel_manager_v1 (saw {:?})",
+            probe.interfaces
+        );
+    }
+
     // e13s01: while locked, keyboard focus must never land on a normal
     // window — not via keyboard_focus_set, not via the generic
     // update_keyboard_focus policy a stray layer commit might trigger.
