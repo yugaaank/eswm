@@ -62,6 +62,8 @@ es.dsp.set_shadow_offset(0, 8)                     -- x, y drop (positive y = do
 es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha = peak edge opacity
 es.dsp.set_window_opacity_inactive(1.0)            -- unfocused window alpha; <1 dims inactive windows
 es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders/titlebar; 0 = flat
+es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px for dimmed inactive windows; 0 = off
+-- es.dsp.set_blur_app_ids({ "Alacritty" })        -- apps that always frost, even focused
 -- Layer surfaces (bars/panels) share this shadow, except skip-listed
 -- namespaces (their visible shape is a pill, not the rect). An entry
 -- skips its whole family (entry and entry:...). Replace via es.config;

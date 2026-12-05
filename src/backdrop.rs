@@ -311,4 +311,43 @@ mod tests {
         assert_eq!(backdrop_texture_size(2, 2, 4), (1, 1));
         assert_eq!(backdrop_texture_size(800, 600, 0), (800, 600), "downscale < 1 means 1");
     }
+
+    #[test]
+    fn blur_rects_skip_undamaged_regions() {
+        // The cache contract (e18s02t4): identical keys reuse the
+        // snapshot — no re-render, no alloc, no fence. Any commit or
+        // rect change in the below-stack invalidates it.
+        let base = BackdropKey {
+            windows: vec![(7, 42, 100, 50, 800, 600)],
+            layers: vec![(3, 0, 0, 1920, 40)],
+        };
+        assert!(
+            !backdrop_needs_refresh(&base, &base.clone()),
+            "unchanged backdrop reuses the snapshot"
+        );
+        let mut committed = base.clone();
+        committed.windows[0].1 = 43;
+        assert!(
+            backdrop_needs_refresh(&base, &committed),
+            "a new client commit under the frost refreshes"
+        );
+        let mut moved = base.clone();
+        moved.windows[0].2 = 120;
+        assert!(
+            backdrop_needs_refresh(&base, &moved),
+            "a moved below-window refreshes"
+        );
+        let mut layer_moved = base.clone();
+        layer_moved.layers[0].4 = 48;
+        assert!(
+            backdrop_needs_refresh(&base, &layer_moved),
+            "a layer rect change refreshes"
+        );
+        let empty = BackdropKey::default();
+        assert!(
+            backdrop_needs_refresh(&empty, &base),
+            "the first eligible frame snapshots"
+        );
+        assert!(!backdrop_needs_refresh(&empty, &BackdropKey::default()));
+    }
 }

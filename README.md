@@ -215,6 +215,11 @@ es.config {
 }
 ```
 
+Dimmed inactive windows can also frost their backdrop instead of showing
+it sharp: `backdrop_blur` (radius in px, 0 = off) blurs a shared downscaled
+snapshot of everything behind them, refreshed only when that content
+changes. `blur_app_ids` lists apps that frost even while focused.
+
 ## Layout mode
 
 `set_layout_mode("tiling")` (default) -> new windows are tiled.
