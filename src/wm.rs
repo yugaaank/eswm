@@ -1110,15 +1110,12 @@ pub const MIN_WINDOW_WIDTH: u32 = 200;
 pub const MIN_WINDOW_HEIGHT: u32 = 150;
 
 /// Layer-shell namespaces that get no compositor rect shadow by default
-/// (e16s01): transparent Quickshell pill surfaces whose visible shape is
-/// not the rectangle — they draw their own shadow with MultiEffect.
+/// (e16s01, family semantics per BUG-2026-12-06): the whole `quickshell`
+/// family — transparent Quickshell pill/card surfaces whose visible
+/// shape is not the rectangle; they draw their own effects. Matching is
+/// by family (`quickshell` also covers `quickshell:settings-card` etc.).
 /// `es.config` can replace this list wholesale.
-pub const DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES: [&str; 4] = [
-    "quickshell:island",
-    "quickshell:islandAway",
-    "quickshell:overview",
-    "quickshell:reloadPopup",
-];
+pub const DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES: [&str; 1] = ["quickshell"];
 
 /// Window decoration values shared between the Lua config API and the WM.
 /// Lua mutates these via `es.dsp.set_*`; the renderer reads them each frame.
@@ -1173,9 +1170,9 @@ pub struct DecorationConfig {
     pub shadow_offset_y: i32,
     /// Shadow colour (RGBA). Alpha is the peak opacity at the window edge.
     pub shadow_color: [u8; 4],
-    /// Layer-surface namespaces skipped by layer shadows (e16s01). Exact
-    /// matches only; empty means every layer gets one. Defaults to
-    /// `DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES`.
+    /// Layer-surface namespaces skipped by layer shadows (e16s01). An
+    /// entry skips its whole `entry:...` family; empty means every layer
+    /// gets one. Defaults to `DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES`.
     pub layer_shadow_skip_namespaces: Vec<String>,
 }
 

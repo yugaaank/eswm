@@ -61,9 +61,10 @@ es.dsp.set_shadow_blur(32)                         -- softness in px
 es.dsp.set_shadow_offset(0, 8)                     -- x, y drop (positive y = down)
 es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha = peak edge opacity
 -- Layer surfaces (bars/panels) share this shadow, except skip-listed
--- namespaces (their visible shape is a pill, not the rect). Replace the
--- whole list via es.config; {} skips nothing.
--- es.config { layer_shadow_skip_namespaces = { "quickshell:island", "quickshell:islandAway", "quickshell:overview", "quickshell:reloadPopup" } }
+-- namespaces (their visible shape is a pill, not the rect). An entry
+-- skips its whole family (entry and entry:...). Replace via es.config;
+-- {} skips nothing.
+-- es.config { layer_shadow_skip_namespaces = { "quickshell" } }
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar when > 0
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows

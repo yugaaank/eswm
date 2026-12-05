@@ -120,12 +120,19 @@ pub fn shadow_geometry(
     })
 }
 
-/// Whether `namespace` is on the layer-shadow skip list. Exact match only:
-/// `quickshell:island` must not quietly swallow some future
-/// `quickshell:islandProMax` — if a pill surface earns a skip, it gets
-/// listed like an adult.
+/// Whether `namespace` is on the layer-shadow skip list. Entries name
+/// namespace *families*: `quickshell` skips the bare namespace and every
+/// `quickshell:...` descendant, but never `quickshellian` — the colon is
+/// the fence. (The e16 exact list named island/islandAway/… and missed
+/// every surface actually deployed, settings-card included; exact names
+/// are how pill surfaces sneak back in.)
 pub fn layer_shadow_skipped(namespace: &str, skip: &[String]) -> bool {
-    skip.iter().any(|ns| ns == namespace)
+    skip.iter().any(|entry| {
+        namespace == entry
+            || namespace
+                .strip_prefix(entry.as_str())
+                .is_some_and(|rest| rest.starts_with(':'))
+    })
 }
 
 /// Whether `frame` encloses the whole `output` rect. A wallpaper layer
