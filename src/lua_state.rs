@@ -1776,6 +1776,73 @@ mod tests {
     }
 
     #[test]
+    fn config_window_glass_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.window_opacity_inactive, 1.0, "inactive opacity defaults off");
+            assert_eq!(d.decoration_sheen, 0.2, "sheen defaults to a subtle glow");
+        }
+
+        lua.load(
+            r#"es.config { window_opacity_inactive = 0.85, decoration_sheen = 0.35 }"#,
+        )
+        .exec()
+        .expect("glass config");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.window_opacity_inactive, 0.85);
+            assert_eq!(d.decoration_sheen, 0.35);
+        }
+
+        // Out-of-range and wrong-type values fail by key name and
+        // leave the live config untouched.
+        for (source, key) in [
+            (r#"es.config { window_opacity_inactive = -0.5 }"#, "window_opacity_inactive"),
+            (r#"es.config { window_opacity_inactive = 1.5 }"#, "window_opacity_inactive"),
+            (r#"es.config { window_opacity_inactive = "dim" }"#, "window_opacity_inactive"),
+            (r#"es.config { decoration_sheen = -0.1 }"#, "decoration_sheen"),
+            (r#"es.config { decoration_sheen = 2 }"#, "decoration_sheen"),
+            (r#"es.config { decoration_sheen = "sheeny" }"#, "decoration_sheen"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err("expected rejection")
+                .to_string();
+            assert!(err.contains(key), "error must name the key: {source} -> {err}");
+        }
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.window_opacity_inactive, 0.85, "failed configs changed nothing");
+            assert_eq!(d.decoration_sheen, 0.35);
+        }
+
+        // The imperative setters cover the same knobs, same range.
+        lua.load(
+            r#"
+            es.dsp.set_window_opacity_inactive(0.7)
+            es.dsp.set_decoration_sheen(0.0)
+            "#,
+        )
+        .exec()
+        .expect("dsp glass setters");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.window_opacity_inactive, 0.7);
+            assert_eq!(d.decoration_sheen, 0.0);
+        }
+        assert!(
+            lua.load(r#"es.dsp.set_window_opacity_inactive(1.5)"#).exec().is_err(),
+            "dsp setter enforces the same range"
+        );
+        assert!(
+            lua.load(r#"es.dsp.set_decoration_sheen(-1)"#).exec().is_err(),
+            "dsp setter enforces the same range"
+        );
+    }
+
+    #[test]
     fn config_table_nested_settings_apply_atomically() {
         let (lua, _keybinds, input_config, decoration, _cmd_rx) = test_api();
         lua.load(
