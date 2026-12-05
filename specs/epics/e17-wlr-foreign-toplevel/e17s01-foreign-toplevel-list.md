@@ -209,6 +209,13 @@ PENDING_OPERATOR until recorded:
 | 3 | Renaming a window (title change) updates the entry live | PENDING_OPERATOR |
 | 4 | Maximize/fullscreen from keyboard reflects in the client's window state | PENDING_OPERATOR |
 
+Code-complete 2026-12-06 on branch `e17-wlr-foreign-toplevel`, operator
+§18 pending: RED/GREEN pairs `efac497`/`aee5af3` (vendor + codegen +
+global), `85c95cd`/`347cb11` (diff sync), `2756770`/`d1633fc` (bind
+replay fixture), docs `0e44fd0`. Preflight green: clippy `--all-targets`
+(baseline warnings only), 432 inline tests, build. Task t8 stays
+failing until the operator records the §18 rows above.
+
 ## 19. Definition of done
 
 - [ ] XML vendored, bindings generated, global advertised at v3.
