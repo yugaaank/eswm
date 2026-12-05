@@ -421,7 +421,8 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // Announce the session before any client can ask a portal where it lives.
     // The guard restores only our own values on every exit path; a clean quit
     // is the common one, but an early error must not strand a stale display.
-    let identity = crate::session_env::SessionIdentity::new(&crate::socket_name());
+    let identity = crate::session_env::SessionIdentity::new(&crate::socket_name())
+        .with_compat_signature(&crate::ipc::compat_signature());
     let _session_scope = crate::session_env::SessionScope::install(identity.clone());
     let export_scope = crate::session_env::export_to_user_session(&identity);
     if export_scope.is_some() {
@@ -869,7 +870,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
 
 // IPC command channel (hyprctl compat). No Lua here: the DRM path does not
 // initialize the historical Hyprland/Tacit compatibility path.
-let sig = std::env::var("TACIT_COMP_SIG").unwrap_or_else(|_| "eswm".into());
+let sig = ipc::compat_signature();
 state.ipc = Some(ipc::Ipc::new(sig));
 
 // Lua config API (es.dsp.exec_cmd, es.bind, etc.)

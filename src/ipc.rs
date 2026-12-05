@@ -34,8 +34,14 @@ use crate::State;
 /// One window/surface we track (toplevel or layer surface).
 #[derive(Clone)]
 pub struct ClientData {
-    /// "0x..." stable per session (Hyprland-style address)
+    /// "0x..." stable per session (Hyprland-style address), derived from the
+    /// wm window id so it does not shift when neighbours come and go.
     pub address: String,
+    /// e13s03: the wm WindowId behind this client (0 = unregistered yet).
+    /// Compat selectors (address:/class:) resolve through this field — an
+    /// address that silently re-points at a different window after a close
+    /// would be a focus-the-wrong-app bug wearing a trench coat.
+    pub id: u64,
     pub class: String,
     pub title: String,
     pub initial_class: String,
@@ -142,8 +148,9 @@ pub enum CompCmd {
     Reload,
     /// `hyprctl dispatch workspace N`
     GotoWorkspace(i32),
-    /// `hyprctl dispatch [pin] closewindow <addr>`
-    CloseWindow(String),
+    /// `hyprctl dispatch [pin] closewindow <addr>` — resolved to a wm id at
+    /// the compat parser, so the applier never guesses from strings.
+    CloseWindow(u64),
     /// eswm dock: focus / restore the window with this id (activate dock entry)
     FocusWindow(u64),
     /// eswm dock: toggle minimized (mapped) state of the window with this id
@@ -202,13 +209,32 @@ pub fn apply_cmd(state: &mut State, ipc: &Ipc, cmd: CompCmd) {
                 crate::apply_layout(state);
             }
         }
-        CompCmd::CloseWindow(_addr) => {
-            // Hyprland addresses are synthetic (index-based) and the wm does
-            // not store them. Use the native control socket instead:
-            // window.close {id}
+        CompCmd::CloseWindow(id) => {
+            // Same path as the native control socket's window.close: ask the
+            // client’s toplevel to close itself. No silent no-ops anymore —
+            // `hyprctl dispatch closewindow` used to reply "ok" and do
+            // absolutely nothing, which is politeness as a bug.
+            if let Some(toplevel) = state
+                .xdg_shell_state
+                .toplevel_surfaces()
+                .iter()
+                .find(|t| t.alive() && crate::window_id_of(t.wl_surface()) == Some(id))
+                .cloned()
+            {
+                toplevel.send_close();
+            }
         }
         CompCmd::FocusWindow(id) => {
-            state.wm.focus_window(id);
+            // Mirror control.rs window.focus: a window on another workspace
+            // gets its workspace switched first, or the focus silently
+            // lands nowhere and the user thinks the shortcut is broken.
+            let target = state.wm.window(id).map(|w| (w.output, w.workspace));
+            if let Some((output, workspace)) = target
+                && !state.wm.focus_window(id)
+            {
+                state.wm.focus_workspace(output, workspace);
+                state.wm.focus_window(id);
+            }
             crate::apply_layout(state);
         }
         CompCmd::ToggleMinimize(id) => {
@@ -242,8 +268,13 @@ pub fn refresh_snapshot(state: &crate::State) {
     let mut clients = Vec::new();
     for (i, surface) in state.xdg_shell_state.toplevel_surfaces().iter().enumerate() {
         let (class, title) = toplevel_class_title(surface.wl_surface());
+        // e13s03: address derives from the wm id, not the enumerate index —
+        // index-based addresses silently re-pointed at a different window
+        // whenever an earlier one closed.
+        let id = crate::window_id_of(surface.wl_surface()).unwrap_or(0);
         clients.push(ClientData {
-            address: client_address(i),
+            address: client_address(id),
+            id,
             class: class.clone(),
             title: title.clone(),
             initial_class: class,
@@ -293,10 +324,19 @@ fn toplevel_class_title(surface: &WlSurface) -> (String, String) {
     })
 }
 
-/// Hyprland-style "0x<hex>" address; stable within a session via enumerate
-/// index (true pointer addresses come with the M5 window-state rewrite).
-fn client_address(i: usize) -> String {
-    format!("0x{:x}", 1000 + i)
+/// Hyprland-style "0x<hex>" address; stable within a session because it is
+/// derived from the wm window id (true pointer addresses come with the M5
+/// window-state rewrite). Pure function of the id, so the compat parser can
+/// also resolve bare addresses without a snapshot round-trip if ever needed.
+fn client_address(id: u64) -> String {
+    format!("0x{:x}", 1000 + id)
+}
+
+/// The one compat-socket signature, shared by the IPC listener, the session
+/// identity export (e13s03) and everything that needs to find our socket.
+/// One signature, one socket — hyprctl included.
+pub fn compat_signature() -> String {
+    std::env::var("TACIT_COMP_SIG").unwrap_or_else(|_| "eswm".into())
 }
 
 fn hypr_dir(sig: &str) -> PathBuf {
@@ -397,8 +437,20 @@ pub fn handle_request(request: &str, snap: &Arc<Mutex<Snapshot>>, cmd_tx: &flume
     let j = raw_flags.contains('j');
     let r = raw_flags.contains('r');
     let cmd = req.trim().to_owned();
-    let path = cmd.split_whitespace().next().unwrap_or_default().to_owned();
-    let args = cmd[path.len()..].trim().to_owned();
+    let mut path = cmd.split_whitespace().next().unwrap_or_default().to_owned();
+    let mut args = cmd[path.len()..].trim().to_owned();
+
+    // e13s03: real hyprctl sends `dispatch focuswindow …` with the dispatcher
+    // name as a second token. Peek under the dispatch umbrella so the plain
+    // command arms below match both spellings — compat that only understands
+    // the shortcut forms is compat in name only.
+    if path == "dispatch" {
+        let mut parts = args.split_whitespace();
+        if let Some(sub) = parts.next() {
+            path = sub.to_owned();
+            args = parts.collect::<Vec<_>>().join(" ");
+        }
+    }
 
     let snap = snap.lock().unwrap();
     match (j, r, path.as_str()) {
@@ -454,9 +506,20 @@ pub fn handle_request(request: &str, snap: &Arc<Mutex<Snapshot>>, cmd_tx: &flume
             let _ = cmd_tx.send(CompCmd::GotoWorkspace(ws));
             "ok".to_string()
         }
-        (false, _, "closewindow") => {
-            let args = args.trim().to_string();
-            let _ = cmd_tx.send(CompCmd::CloseWindow(args));
+        (false, _, "closewindow") | (false, _, "killwindow") => {
+            // killwindow is Hyprland's harsher SIGKILL-flavoured sibling;
+            // eswm has no per-window kill yet, so both land as a polite
+            // close request. Resolved to an id here — the applier never
+            // guesses from strings.
+            if let Some(id) = resolve_window_id(&snap, &args) {
+                let _ = cmd_tx.send(CompCmd::CloseWindow(id));
+            }
+            "ok".to_string()
+        }
+        (false, _, "focuswindow") => {
+            if let Some(id) = resolve_window_id(&snap, &args) {
+                let _ = cmd_tx.send(CompCmd::FocusWindow(id));
+            }
             "ok".to_string()
         }
         (false, _, "startup") | (false, _, "startupscripts") => "ok".into(),
@@ -480,6 +543,26 @@ pub fn handle_request(request: &str, snap: &Arc<Mutex<Snapshot>>, cmd_tx: &flume
         // exits 0 and eswm depends on those failing soft
         _ => "invalid request".to_string(),
     }
+}
+
+/// Hyprland window selectors we understand: `address:0x…`, a bare `0x…`
+/// address, and `class:<name>` (first exact class match). Unknown selectors
+/// resolve to None and callers stay silent — firing at the wrong window
+/// because we guessed is worse than not firing at all.
+fn resolve_window_id(snap: &Snapshot, selector: &str) -> Option<u64> {
+    let selector = selector.trim();
+    if let Some(class) = selector.strip_prefix("class:") {
+        return snap
+            .clients
+            .iter()
+            .find(|c| !c.layer && c.class == class)
+            .map(|c| c.id);
+    }
+    let address = selector.strip_prefix("address:").unwrap_or(selector);
+    snap.clients
+        .iter()
+        .find(|c| !c.layer && c.address == address)
+        .map(|c| c.id)
 }
 
 fn parse_ws(args: &str) -> i32 {
@@ -727,6 +810,7 @@ mod tests {
         Snapshot {
             clients: vec![ClientData {
                 address: "0x1".into(),
+                id: 7,
                 class: "foot".into(),
                 title: "t".into(),
                 initial_class: "foot".into(),
@@ -881,5 +965,42 @@ mod tests {
         let s = Arc::new(Mutex::new(snap()));
         assert!(handle_request("j/workspaces", &s, &tx()).starts_with('['));
         assert_eq!(handle_request("/unknown", &s, &tx()), "invalid request");
+    }
+
+    // e13s03: real hyprctl sends `dispatch focuswindow address:0x…`; the
+    // compat parser must resolve the selector to the wm id, not guess.
+    #[test]
+    fn dispatch_focuswindow_resolves_address() {
+        let s = Arc::new(Mutex::new(snap())); // one client: address 0x1, id 7
+        let (tx, rx) = flume::bounded(4);
+        assert_eq!(
+            handle_request("dispatch focuswindow address:0x1", &s, &tx),
+            "ok"
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(CompCmd::FocusWindow(7))),
+            "focuswindow must reach the window the address names"
+        );
+    }
+
+    #[test]
+    fn dispatch_closewindow_resolves_class_and_rejects_unknown() {
+        let s = Arc::new(Mutex::new(snap()));
+        let (tx, rx) = flume::bounded(4);
+        assert_eq!(handle_request("dispatch closewindow class:foot", &s, &tx), "ok");
+        assert!(
+            matches!(rx.try_recv(), Ok(CompCmd::CloseWindow(7))),
+            "closewindow must reach the window the class names"
+        );
+        // Unknown selector: still "ok" for hyprctl's sake, but no command —
+        // firing at a guessed window is worse than not firing.
+        assert_eq!(
+            handle_request("dispatch focuswindow address:0xdead", &s, &tx),
+            "ok"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "unknown addresses must not produce commands"
+        );
     }
 }

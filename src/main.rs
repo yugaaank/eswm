@@ -2242,7 +2242,8 @@ fn spawn_program(prog: &str, args: &[&str]) -> std::io::Result<u32> {
     let log = open_spawn_log_file(&log_path).ok();
     let terminal = spawn_terminal_name();
 
-    let identity = session_env::SessionIdentity::new(&socket_name());
+    let identity = session_env::SessionIdentity::new(&socket_name())
+        .with_compat_signature(&crate::ipc::compat_signature());
     let mut command = Command::new(prog);
     command
         .args(args)
