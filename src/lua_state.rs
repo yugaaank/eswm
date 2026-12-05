@@ -125,6 +125,7 @@ struct ConfigValues {
     shadow_offset_x: Option<i32>,
     shadow_offset_y: Option<i32>,
     shadow_color: Option<[u8; 4]>,
+    layer_shadow_skip_namespaces: Option<Vec<String>>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -133,7 +134,7 @@ const CONFIG_KEYS: &[&str] = &[
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
-    "shadow_color",
+    "shadow_color", "layer_shadow_skip_namespaces",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -228,6 +229,39 @@ fn config_color(table: &Table, key: &str) -> Result<Option<[u8; 4]>, mlua::Error
         *byte = n as u8;
     }
     Ok(Some(rgba))
+}
+
+/// A Lua array of strings (e16s01: layer-shadow skip namespaces). Entries
+/// are trimmed — a namespace padded with spaces is a typo, not a namespace
+/// — and blanks are rejected outright instead of matching nothing forever.
+fn config_string_list(table: &Table, key: &str) -> Result<Option<Vec<String>>, mlua::Error> {
+    let value = config_field(table, key)?;
+    let mlua::Value::Table(list) = &value else {
+        if matches!(value, mlua::Value::Nil) {
+            return Ok(None);
+        }
+        return Err(config_err(key, "list of namespace strings", &value));
+    };
+    let mut names = Vec::new();
+    let mut index = 1;
+    loop {
+        let entry = list.get::<mlua::Value>(index)?;
+        if matches!(entry, mlua::Value::Nil) {
+            break;
+        }
+        let mlua::Value::String(text) = entry else {
+            return Err(config_err(key, "list of namespace strings", &entry));
+        };
+        let name = text.to_str()?.trim().to_string();
+        if name.is_empty() {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key '{key}': entries must be non-empty namespace strings"
+            )));
+        }
+        names.push(name);
+        index += 1;
+    }
+    Ok(Some(names))
 }
 
 fn config_table_field(table: &Table, key: &str) -> Result<Option<Table>, mlua::Error> {
@@ -381,6 +415,8 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.shadow_offset_x = config_int(table, "shadow_offset_x")?;
     values.shadow_offset_y = config_int(table, "shadow_offset_y")?;
     values.shadow_color = config_color(table, "shadow_color")?;
+    values.layer_shadow_skip_namespaces =
+        config_string_list(table, "layer_shadow_skip_namespaces")?;
     if let Some(blur) = values.shadow_blur
         && blur > crate::shadow::MAX_BLUR
     {
@@ -491,6 +527,7 @@ fn apply_config_values(
         if let Some(v) = values.shadow_offset_x { dec.shadow_offset_x = v; }
         if let Some(v) = values.shadow_offset_y { dec.shadow_offset_y = v; }
         if let Some(v) = values.shadow_color { dec.shadow_color = v; }
+        if let Some(v) = values.layer_shadow_skip_namespaces { dec.layer_shadow_skip_namespaces = v; }
         if let Some((w, h)) = values.min_size {
             dec.min_window_width = w;
             dec.min_window_height = h;
