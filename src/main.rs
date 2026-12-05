@@ -779,6 +779,13 @@ impl State {
             {
                 tracing::warn!("failed to apply reloaded XKB keymap: {err}");
             }
+            // e13s04 operator note: geometry-affecting config (inner/outer
+            // gaps, borders, titlebar height) must take effect on reload
+            // itself. Without an immediate re-tile the new gaps sat in the
+            // decoration config doing nothing until some unrelated event
+            // happened to re-run layout — a reload that reloads nothing.
+            crate::apply_layout(self);
+            self.redraw_needed = true;
         }
         result
     }
@@ -4241,6 +4248,52 @@ mod tests {
             value["ok"],
             json!({"reloaded": true}),
             "reload must succeed through the native reply shape, got: {response}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // e13s04 operator note: geometry-affecting config (inner/outer gaps)
+    // must take effect on reload itself — re-tile + repaint immediately,
+    // not at the next unrelated layout event.
+    #[test]
+    fn config_reload_applies_geometry() {
+        let mut state = clean_state();
+        let dir = std::env::temp_dir().join(format!(
+            "eswm-cfg-reload-geometry-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp config dir");
+        let config_path = dir.join("config.lua");
+        std::fs::write(&config_path, "es.dsp.set_inner_gap(24)\nes.dsp.set_outer_gap(8)\n")
+            .expect("write config");
+        state.lua_config_path = Some(config_path);
+        state.lua = Some(mlua::Lua::new());
+        state.commands = Some(crate::control::CommandChannel::new());
+        let lua = state.lua.clone().expect("lua state");
+        let cmd_tx = state.commands.as_ref().unwrap().tx.clone();
+        crate::lua_state::register_api(
+            &lua,
+            &cmd_tx,
+            state.lua_keybinds.clone(),
+            state.lua_hooks.clone(),
+            state.window_rules.clone(),
+            state.decoration.clone(),
+            state.dock_entries.clone(),
+            state.input_config.clone(),
+        )
+        .expect("register lua api");
+
+        state.redraw_needed = false;
+        let response = handle_request(&mut state, r#"{"id": 12, "cmd": "config.reload"}"#);
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"], json!({"reloaded": true}), "got: {response}");
+        let decoration = state.decoration.borrow();
+        assert_eq!(decoration.inner, 24, "inner gap from reloaded config");
+        assert_eq!(decoration.outer, 8, "outer gap from reloaded config");
+        drop(decoration);
+        assert!(
+            state.redraw_needed,
+            "reload must repaint so new geometry shows immediately"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
