@@ -1,0 +1,34 @@
+story: e13s05
+epic: e13-proper-de-phase1
+date: "2026-12-05"
+agent_verification: local + operator confirmation
+operator_uat: PASS_OPERATOR
+ci_run: false
+ci_watch: false
+push: false
+summary: |
+  All four e13s05 tasks pass. Operator live UAT on DRM confirmed working
+  (2026-12-05): keyboard_layout_changed event observed on the event stream
+  after keymap reload. This completes epic e13 (all five stories done).
+
+tasks:
+  - {id: e13s05t1, verify: PASS}
+  - {id: e13s05t2, verify: PASS}
+  - {id: e13s05t3, verify: PASS}
+  - {id: e13s05t4, verify: PASS_OPERATOR}
+
+gates:
+  clippy_all_targets: PASS
+  cargo_test: "PASS - 424 compositor + 2 esctl passed, 0 failed"
+  cargo_build: PASS
+  git_diff_check: PASS
+
+uat_rows:
+  - {id: 1, check: "event subscriber connected", status: PASS_OPERATOR}
+  - {id: 2, check: "layout switch emits one keyboard_layout_changed event with new name", status: PASS_OPERATOR}
+  - {id: 3, check: "wire name unchanged across config reload", status: PASS_OPERATOR}
+
+notes:
+  - "Evidence: operator confirmation 'working' 2026-12-05 on live DRM."
+  - "Emission sites: startup keymap apply and reload keymap apply (the only keymap change paths today; no runtime layout cycling exists)."
+  - "No CI run, no CI watch and no push were made for this story."

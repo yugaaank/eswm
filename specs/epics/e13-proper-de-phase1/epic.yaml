@@ -1,7 +1,7 @@
 id: e13
 slug: proper-de-phase1
 title: "Proper DE Parity — Phase 1 (Tacit Shell Blockers)"
-status: in_progress
+status: completed
 wsjf_rank: 12
 bcps_total: 20
 core_value: |
@@ -42,6 +42,6 @@ stories:
     title: "Keyboard-layout state events"
     bcps: 3
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e13s05-keyboard-layout-events.md
     tasks: e13s05-tasks.yaml
