@@ -3590,6 +3590,49 @@ mod tests {
         );
     }
 
+    // e19s01t1: fractional-scale and cursor-shape globals must be
+    // advertised so GTK4/Qt6 clients get preferred scales and shapes.
+    #[test]
+    fn fractional_and_cursor_globals_are_advertised() {
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let dispatched = display.dispatch_clients(&mut state).unwrap_or(0);
+            let _ = display.flush_clients();
+            if dispatched == 0 {
+                break;
+            }
+        }
+        if let Some(guard) = conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let mut probe = RegistryProbe::default();
+        let _ = queue.dispatch_pending(&mut probe);
+        for expected in [
+            "wp_fractional_scale_manager_v1",
+            "wp_cursor_shape_manager_v1",
+        ] {
+            assert!(
+                probe.interfaces.iter().any(|name| name == expected),
+                "client must see {expected} (saw {:?})",
+                probe.interfaces
+            );
+        }
+    }
+
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1 as ForeignHandleClient;
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1 as ForeignManagerClient;
 
