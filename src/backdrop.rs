@@ -35,6 +35,49 @@ static BACKDROP_BLUR_SHADER: &str = include_str!("shaders/backdrop_blur.frag");
 /// blur at reduced res, upscale once).
 pub const BACKDROP_DOWNSCALE: i32 = 4;
 
+/// Whether a window gets a frosted backdrop (e18s02): blur must be
+/// enabled (radius > 0) and the window either listed by app_id or
+/// inactive-dimmed (opacity < 1.0). Focused unlisted windows stay sharp.
+pub fn window_backdrop_blur_gates_on_config(
+    focused: bool,
+    inactive_opacity: f32,
+    blur_radius: f32,
+    app_id: &str,
+    blur_app_ids: &[String],
+) -> bool {
+    blur_radius > 0.0
+        && (blur_app_ids.iter().any(|listed| listed == app_id)
+            || (!focused && inactive_opacity < 1.0))
+}
+
+/// Snapshot texture dimensions for a `width`×`height` surface at
+/// `downscale`: ceil-divided, never zero, downscale < 1 means 1.
+pub fn backdrop_texture_size(width: u32, height: u32, downscale: i32) -> (u32, u32) {
+    let ds = downscale.max(1) as u32;
+    (
+        width.div_ceil(ds).max(1),
+        height.div_ceil(ds).max(1),
+    )
+}
+
+/// Cache key for the shared snapshot: every below-stack surface that
+/// contributes pixels, with the commit sequence and rect that would
+/// change its rendering. Layer commits are not tracked (v1: layer
+/// animations behind a frosted window lag until a window commit or
+/// rect change refreshes the snapshot).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackdropKey {
+    /// (window id, surface commit seq, x, y, w, h) in logical px.
+    pub windows: Vec<(u64, u64, i32, i32, i32, i32)>,
+    /// (surface protocol id, x, y, w, h) in logical px.
+    pub layers: Vec<(u32, i32, i32, i32, i32)>,
+}
+
+/// Whether the cached snapshot is stale for `current`.
+pub fn backdrop_needs_refresh(cached: &BackdropKey, current: &BackdropKey) -> bool {
+    cached != current
+}
+
 struct BackdropShader(GlesTexProgram);
 
 fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
@@ -181,12 +224,12 @@ impl Element for BlurElement {
 
     fn damage_since(
         &self,
-        _scale: Scale<f64>,
-        _commit: Option<CommitCounter>,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        // The snapshot changes whenever anything below the window does;
-        // claim the whole rect every frame the element exists.
-        DamageSet::from_slice(&[self.geometry])
+        // The shared snapshot's freshness is gated by BackdropKey in
+        // the frame path; element damage follows the texture buffer.
+        self.inner.damage_since(scale, commit)
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
@@ -244,7 +287,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_backdrop_blur_gates_on_config() {
+    fn window_backdrop_blur_gates_on_config_cases() {
         let listed = vec!["Alacritty".to_string()];
         // Radius off: never blur, whatever else is configured.
         assert!(!window_backdrop_blur_gates_on_config(false, 0.85, 0.0, "term", &listed));

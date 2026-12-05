@@ -1181,10 +1181,12 @@ pub struct DecorationConfig {
     /// Specular sheen strength on border/titlebar decorations (e18s01),
     /// 0.0..=1.0. 0.0 = flat, as before.
     pub decoration_sheen: f32,
-    /// SPIKE e18s02t1: backdrop blur radius in px for inactive-dimmed
-    /// windows. 0.0 = off (today's behavior). Throwaway until the spike
-    /// verdict lands in specs/archive/spikes/SPIKE-backdrop-blur.md.
+    /// Backdrop blur radius in px for eligible windows (e18s02).
+    /// 0.0 = off (today's behavior). Eligibility: listed app_id, or
+    /// inactive while `window_opacity_inactive < 1.0`.
     pub backdrop_blur: f32,
+    /// App ids whose windows always get a frosted backdrop (e18s02).
+    pub blur_app_ids: Vec<String>,
 }
 
 impl Default for DecorationConfig {
@@ -1231,6 +1233,7 @@ impl DecorationConfig {
             window_opacity_inactive: 1.0,
             decoration_sheen: 0.2,
             backdrop_blur: 0.0,
+            blur_app_ids: Vec::new(),
         }
     }
 }

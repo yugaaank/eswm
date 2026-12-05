@@ -129,6 +129,7 @@ struct ConfigValues {
     window_opacity_inactive: Option<f64>,
     decoration_sheen: Option<f64>,
     backdrop_blur: Option<f64>,
+    blur_app_ids: Option<Vec<String>>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -138,7 +139,7 @@ const CONFIG_KEYS: &[&str] = &[
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
-    "decoration_sheen", "backdrop_blur",
+    "decoration_sheen", "backdrop_blur", "blur_app_ids",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -424,6 +425,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.window_opacity_inactive = config_number(table, "window_opacity_inactive")?;
     values.decoration_sheen = config_number(table, "decoration_sheen")?;
     values.backdrop_blur = config_number(table, "backdrop_blur")?;
+    values.blur_app_ids = config_string_list(table, "blur_app_ids")?;
     if let Some(v) = values.backdrop_blur
         && !(0.0..=200.0).contains(&v)
     {
@@ -557,6 +559,7 @@ fn apply_config_values(
         if let Some(v) = values.window_opacity_inactive { dec.window_opacity_inactive = v as f32; }
         if let Some(v) = values.decoration_sheen { dec.decoration_sheen = v as f32; }
         if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
+        if let Some(v) = values.blur_app_ids { dec.blur_app_ids = v; }
         if let Some((w, h)) = values.min_size {
             dec.min_window_width = w;
             dec.min_window_height = h;
@@ -1074,6 +1077,41 @@ pub fn register_api(
         }
     })?;
     dsp_table.set("set_decoration_sheen", dsp_set_decoration_sheen)?;
+
+    // es.dsp.set_backdrop_blur(r) -> backdrop frost radius in px; 0 = off.
+    let dsp_set_backdrop_blur = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, value: f64| -> Result<(), mlua::Error> {
+            if !(0.0..=200.0).contains(&value) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "backdrop_blur must be within 0.0..=200.0, got {value}"
+                )));
+            }
+            decoration.borrow_mut().backdrop_blur = value as f32;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_backdrop_blur", dsp_set_backdrop_blur)?;
+
+    // es.dsp.set_blur_app_ids({...}) -> app ids that always get frosted backdrops.
+    let dsp_set_blur_app_ids = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, ids: Vec<String>| -> Result<(), mlua::Error> {
+            let mut cleaned = Vec::with_capacity(ids.len());
+            for id in ids {
+                let id = id.trim().to_string();
+                if id.is_empty() {
+                    return Err(mlua::Error::RuntimeError(
+                        "blur_app_ids entries must be non-empty strings".into(),
+                    ));
+                }
+                cleaned.push(id);
+            }
+            decoration.borrow_mut().blur_app_ids = cleaned;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_blur_app_ids", dsp_set_blur_app_ids)?;
 
     // es.dsp.set_titlebar_height(n) -> titlebar strip height in px; 0 = none
     let dsp_set_titlebar_height = lua.create_function({
@@ -1901,6 +1939,49 @@ mod tests {
         assert!(
             lua.load(r#"es.dsp.set_decoration_sheen(-1)"#).exec().is_err(),
             "dsp setter enforces the same range"
+        );
+
+        // e18s02: backdrop blur radius + app list ride the same pipeline.
+        lua.load(r#"es.config { backdrop_blur = 24.0, blur_app_ids = { "Alacritty" } }"#)
+            .exec()
+            .expect("backdrop config");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.backdrop_blur, 24.0);
+            assert_eq!(d.blur_app_ids, vec!["Alacritty".to_string()]);
+        }
+        let err = lua
+            .load(r#"es.config { backdrop_blur = 300 }"#)
+            .exec()
+            .expect_err("expected rejection")
+            .to_string();
+        assert!(err.contains("backdrop_blur"), "error must name the key: {err}");
+        assert_eq!(decoration.borrow().backdrop_blur, 24.0, "failed config changed nothing");
+
+        lua.load(
+            r#"
+            es.dsp.set_backdrop_blur(12.0)
+            es.dsp.set_blur_app_ids({ "term", "  code  " })
+            "#,
+        )
+        .exec()
+        .expect("dsp backdrop setters");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.backdrop_blur, 12.0);
+            assert_eq!(
+                d.blur_app_ids,
+                vec!["term".to_string(), "code".to_string()],
+                "setter trims entries like the config parser"
+            );
+        }
+        assert!(
+            lua.load(r#"es.dsp.set_backdrop_blur(300)"#).exec().is_err(),
+            "dsp setter enforces the same range"
+        );
+        assert!(
+            lua.load(r#"es.dsp.set_blur_app_ids({ "  " })"#).exec().is_err(),
+            "blank app ids are rejected"
         );
     }
 

@@ -96,6 +96,10 @@ type UdevRenderer<'a> = MultiRenderer<
     GbmGlesBackend<GlesRenderer, DrmDeviceFd>,
 >;
 
+/// A below-band layer surface kept for backdrop snapshots (e18s02):
+/// its wl_surface, output location and size in logical px.
+type BelowLayerSurface = (WlSurface, Point<i32, Logical>, Size<i32, Logical>);
+
 render_elements! {
     pub EswmRenderElements<R> where
         R: Renderer + ImportAll + ImportMem + AsGlRenderer;
@@ -229,6 +233,11 @@ pub struct UdevData {
     /// Compositor-owned offscreen textures of live windows so close-snapshot
     /// fade-outs still paint after the client destroys its wl_surface/buffer.
     cached_window_textures: std::cell::RefCell<HashMap<wm::WindowId, CachedWindowTexture>>,
+    /// e18s02: shared backdrop snapshot cache (one downscaled texture
+    /// per output, refreshed only when `backdrop_key` changes).
+    backdrop_texture: Option<GlesTexture>,
+    backdrop_key: crate::backdrop::BackdropKey,
+    backdrop_size: Size<i32, Physical>,
 }
 
 struct CachedWindowTexture {
@@ -499,6 +508,9 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         last_input_at: None,
         intercepted_keys: HashSet::new(),
         cached_window_textures: std::cell::RefCell::new(HashMap::new()),
+        backdrop_texture: None,
+        backdrop_key: crate::backdrop::BackdropKey::default(),
+        backdrop_size: Size::from((0, 0)),
     };
 
     // Shared protocol/global/socket setup from main.rs.
@@ -1121,27 +1133,44 @@ fn draws_window_decorations(has_window: bool, is_popup: bool) -> bool {
 /// Capture a live window's surface tree into a compositor-owned offscreen
 /// texture so close-snapshot fade-outs still have pixels after the client
 /// destroys its `wl_surface`/`wl_buffer`.
-/// SPIKE e18s02t1: snapshot the surfaces below a window into a
-/// downscaled offscreen texture (the backdrop for the blur
-/// composite). `below` entries carry snapshot-space locations and
-/// stretches already divided by the downscale factor. Modeled on
-/// `capture_window_texture`; throwaway until the spike verdict.
-fn snapshot_backdrop(
+/// e18s02: (re)render the below-stack surfaces into the shared
+/// downscaled snapshot texture. The texture is allocated once and
+/// reused across frames; no fence wait — snapshot and composite are
+/// enqueued on the same GL context in one frame submission, so
+/// command ordering guarantees the composite sees this frame's
+/// snapshot (the spike's per-frame `sync.wait()` was a top lag cause).
+/// `below` entries carry output-physical locations/stretches; the
+/// downscale is applied here.
+fn snapshot_shared_backdrop(
     renderer: &mut UdevRenderer<'_>,
-    win_size_phys: Size<i32, Physical>,
-    below: &[(WlSurface, (i32, i32), Scale<f64>)],
+    cache: &mut Option<GlesTexture>,
+    cache_size: &mut Size<i32, Physical>,
+    output_phys: Size<i32, Physical>,
+    below: &[(WlSurface, Point<i32, Physical>, Scale<f64>)],
 ) -> Option<GlesTexture> {
-    let ds = crate::backdrop::BACKDROP_DOWNSCALE;
-    let tex_w = (win_size_phys.w / ds).max(1);
-    let tex_h = (win_size_phys.h / ds).max(1);
+    let ds_i = crate::backdrop::BACKDROP_DOWNSCALE;
+    let ds = ds_i as f64;
+    let (tex_w, tex_h) = crate::backdrop::backdrop_texture_size(
+        output_phys.w.max(0) as u32,
+        output_phys.h.max(0) as u32,
+        ds_i,
+    );
+    let tex_size = Size::<i32, Physical>::from((tex_w as i32, tex_h as i32));
     let gl = renderer.gl_renderer();
     let mut elements: Vec<WaylandSurfaceRenderElement<_>> = Vec::new();
     for (ws, loc, stretch) in below {
+        let loc_tex = (
+            (loc.x as f64 / ds).round() as i32,
+            (loc.y as f64 / ds).round() as i32,
+        );
         elements.extend(render_elements_from_surface_tree(
             gl,
             ws,
-            *loc,
-            *stretch,
+            loc_tex,
+            Scale {
+                x: stretch.x / ds,
+                y: stretch.y / ds,
+            },
             1.0,
             Kind::Unspecified,
         ));
@@ -1149,17 +1178,26 @@ fn snapshot_backdrop(
     if elements.is_empty() {
         return None;
     }
-    let buf_size: Size<i32, smithay::utils::Buffer> = Size::from((tex_w, tex_h));
-    let phys_size: Size<i32, Physical> = Size::from((tex_w, tex_h));
-    let mut tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(gl, Fourcc::Abgr8888, buf_size).ok()?;
-    let damage = [Rectangle::from_size(phys_size)];
+    if cache.is_none() || *cache_size != tex_size {
+        *cache = Offscreen::<GlesTexture>::create_buffer(
+            gl,
+            Fourcc::Abgr8888,
+            Size::<i32, smithay::utils::Buffer>::from((tex_size.w, tex_size.h)),
+        )
+        .ok();
+        *cache_size = tex_size;
+    }
+    let mut tex = cache.clone()?;
+    let damage = [Rectangle::from_size(tex_size)];
     {
         let mut target = gl.bind(&mut tex).ok()?;
-        let mut frame = gl.render(&mut target, phys_size, Transform::Normal).ok()?;
+        let mut frame = gl.render(&mut target, tex_size, Transform::Normal).ok()?;
         let _ = frame.clear(Color32F::TRANSPARENT, &damage);
         draw_render_elements(&mut frame, 1.0, &elements, &damage).ok()?;
-        let sync = frame.finish().ok()?;
-        let _ = sync.wait();
+        // No fence wait: snapshot and composite are submitted on the
+        // same GL context in one frame, so ordering is guaranteed.
+        // The sync point just needs to live until the block ends.
+        let _sync_point = frame.finish().ok()?;
     }
     Some(tex)
 }
@@ -3848,6 +3886,7 @@ impl State {
         let window_opacity_inactive = dec.window_opacity_inactive;
         let decoration_sheen = dec.decoration_sheen;
         let backdrop_blur = dec.backdrop_blur;
+        let blur_app_ids = dec.blur_app_ids.clone();
         drop(dec);
 
         // Layer surfaces (wallpapers, fuzzel): positioned by their LayerMap
@@ -3855,8 +3894,8 @@ impl State {
         // below (elements list is top-to-bottom, cursor is pushed first).
         let mut layer_elements_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_elements_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
-        // SPIKE e18s02t1: below-band layer surfaces for backdrop snapshots.
-        let mut below_layer_surfaces: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
+        // Below-band layer surfaces for backdrop snapshots (e18s02).
+        let mut below_layer_surfaces: Vec<BelowLayerSurface> = Vec::new();
         let focused = self.wm.focused_output_id();
         let tagged: Vec<(wm::OutputId, smithay::desktop::LayerSurface)> = self
             .layer_wrappers
@@ -3900,7 +3939,8 @@ impl State {
                     origin.y + geom.loc.y,
                 ));
                 if matches!(layer.layer(), WlrLayer::Bottom | WlrLayer::Background) {
-                    below_layer_surfaces.push((layer.wl_surface().clone(), global_loc));
+                    below_layer_surfaces
+                        .push((layer.wl_surface().clone(), global_loc, geom.size));
                 }
                 let tree = render_elements_from_surface_tree(
                     &mut renderer,
@@ -3960,6 +4000,91 @@ impl State {
         // uniforms instead of a megabyte of pixels per pointer motion
         // (BUG-2026-12-01T00-00-01-RESIZE-LAG).
         let deco_scale = output.current_scale().fractional_scale();
+
+        // e18s02: shared backdrop snapshot for frosted windows. One
+        // downscaled texture per output, refreshed only when the
+        // backdrop key (below-surface commits + rects) changes — the
+        // spike's per-window snapshots cost 59ms frames; this does
+        // the same work once per damaged frame at most.
+        let mut blur_eligible: std::collections::HashSet<wm::WindowId> =
+            std::collections::HashSet::new();
+        let mut backdrop_texture: Option<GlesTexture> = None;
+        if backdrop_blur > 0.0 {
+            for t in &placed {
+                let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
+                if crate::backdrop::window_backdrop_blur_gates_on_config(
+                    t.4,
+                    window_opacity_inactive,
+                    backdrop_blur,
+                    app_id,
+                    &blur_app_ids,
+                ) {
+                    blur_eligible.insert(t.3);
+                }
+            }
+            if !blur_eligible.is_empty()
+                && let Some(out_size) = mode_size
+            {
+                let mut key = crate::backdrop::BackdropKey::default();
+                for t in &placed {
+                    if blur_eligible.contains(&t.3) {
+                        continue;
+                    }
+                    let commit = self
+                        .wm
+                        .window(t.3)
+                        .map(|w| w.surface_commit_seq)
+                        .unwrap_or(0);
+                    key.windows
+                        .push((t.3, commit, t.1, t.2, t.5.width as i32, t.5.height as i32));
+                }
+                for (surf, loc, size) in &below_layer_surfaces {
+                    key.layers
+                        .push((surf.id().protocol_id(), loc.x, loc.y, size.w, size.h));
+                }
+                let needs = udev.backdrop_texture.is_none()
+                    || crate::backdrop::backdrop_needs_refresh(&udev.backdrop_key, &key);
+                if needs {
+                    let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
+                        Vec::new();
+                    for t in &placed {
+                        if blur_eligible.contains(&t.3) {
+                            continue;
+                        }
+                        below.push((
+                            t.0.clone(),
+                            Point::from((
+                                (t.1 as f64 * deco_scale).round() as i32,
+                                (t.2 as f64 * deco_scale).round() as i32,
+                            )),
+                            Scale {
+                                x: t.6.0 * t.7.scale as f64,
+                                y: t.6.1 * t.7.scale as f64,
+                            },
+                        ));
+                    }
+                    for (surf, loc, _size) in &below_layer_surfaces {
+                        below.push((
+                            surf.clone(),
+                            Point::from((
+                                (loc.x as f64 * deco_scale).round() as i32,
+                                (loc.y as f64 * deco_scale).round() as i32,
+                            )),
+                            Scale { x: 1.0, y: 1.0 },
+                        ));
+                    }
+                    snapshot_shared_backdrop(
+                        &mut renderer,
+                        &mut udev.backdrop_texture,
+                        &mut udev.backdrop_size,
+                        out_size,
+                        &below,
+                    );
+                    udev.backdrop_key = key;
+                }
+                backdrop_texture = udev.backdrop_texture.clone();
+            }
+        }
         // Hover state is derived, not stored: the pointer location already
         // lives in UdevData and every motion sets redraw_needed, so the frame
         // that follows a move is the frame that shows the hover.
@@ -4292,12 +4417,10 @@ impl State {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }
                 }
-                // SPIKE e18s02t1: frosted backdrop under dimmed inactive
-                // windows. Throwaway prototype — see
-                // specs/archive/spikes/SPIKE-backdrop-blur.md.
-                if backdrop_blur > 0.0
-                    && !*focused
-                    && window_opacity_inactive < 1.0
+                // e18s02: frosted backdrop under eligible windows,
+                // sampled from the shared snapshot (spike verdict in
+                // specs/archive/spikes/SPIKE-backdrop-blur.md).
+                if blur_eligible.contains(id)
                     && has_window
                     && !is_popup
                     && mode.presentation != wm::Presentation::Fullscreen
@@ -4311,39 +4434,20 @@ impl State {
                         ((rect.height as f64 * deco_scale).round() as i32).max(1),
                     ));
                     let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
-                    let pos = placed.iter().position(|t| t.3 == *id).unwrap_or(placed.len());
-                    let mut below: Vec<(WlSurface, (i32, i32), Scale<f64>)> = Vec::new();
-                    for (ws2, x2, y2, _, _, _, fill2, tr2) in &placed[pos + 1..] {
-                        below.push((
-                            ws2.clone(),
-                            (
-                                (((*x2 as f64 * deco_scale - win_loc.x as f64) / ds).round()
-                                    as i32),
-                                (((*y2 as f64 * deco_scale - win_loc.y as f64) / ds).round()
-                                    as i32),
-                            ),
-                            Scale {
-                                x: fill2.0 * tr2.scale as f64 / ds,
-                                y: fill2.1 * tr2.scale as f64 / ds,
-                            },
-                        ));
-                    }
-                    for (surf, loc) in &below_layer_surfaces {
-                        below.push((
-                            surf.clone(),
-                            (
-                                (((loc.x as f64 * deco_scale - win_loc.x as f64) / ds).round()
-                                    as i32),
-                                (((loc.y as f64 * deco_scale - win_loc.y as f64) / ds).round()
-                                    as i32),
-                            ),
-                            Scale { x: 1.0 / ds, y: 1.0 / ds },
-                        ));
-                    }
-                    if let Some(tex) = snapshot_backdrop(&mut renderer, win_size, &below) {
+                    if let Some(backdrop_tex) = backdrop_texture.clone() {
+                        let src_rect = Rectangle::<f64, Logical>::new(
+                            Point::from((
+                                win_loc.x as f64 / ds,
+                                win_loc.y as f64 / ds,
+                            )),
+                            Size::from((
+                                win_size.w as f64 / ds,
+                                win_size.h as f64 / ds,
+                            )),
+                        );
                         let buffer = TextureBuffer::from_texture(
                             renderer.gl_renderer(),
-                            tex,
+                            backdrop_tex,
                             1,
                             Transform::Normal,
                             None,
@@ -4352,7 +4456,7 @@ impl State {
                             (win_loc.x as f64, win_loc.y as f64),
                             &buffer,
                             Some(1.0),
-                            None,
+                            Some(src_rect),
                             Some(Size::<i32, Logical>::from((
                                 rect.width as i32,
                                 rect.height as i32,
