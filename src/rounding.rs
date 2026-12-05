@@ -51,12 +51,34 @@ pub fn ring_plan(
     fullscreen: bool,
     popup: bool,
 ) -> RingPlan {
+    ring_plan_with_bottom(
+        radius,
+        radius,
+        border_size,
+        titlebar_height,
+        fullscreen,
+        popup,
+    )
+}
+
+/// `ring_plan` with independent bottom-corner radii. Maximizing a window
+/// flattens its bottom two corners (they meet the screen edge) while the top
+/// stays rounded, and the animation interpolates only the bottom pair.
+pub fn ring_plan_with_bottom(
+    radius: u32,
+    bottom_radius: u32,
+    border_size: u32,
+    titlebar_height: u32,
+    fullscreen: bool,
+    popup: bool,
+) -> RingPlan {
     if radius == 0 || fullscreen || popup {
         return RingPlan::default();
     }
     let Some(inner_radius) = radius.checked_sub(border_size) else {
         return RingPlan::default();
     };
+    let bottom_radius = bottom_radius.min(radius);
     let mut inner = Corners::all(inner_radius);
     // A titlebar shorter than the arc owns the top of the hole: clamp both
     // sides to the same limit so the titlebar and the ring meet seamlessly.
@@ -64,12 +86,22 @@ pub fn ring_plan(
         inner.tl = titlebar_height;
         inner.tr = titlebar_height;
     }
+    inner.bl = bottom_radius.saturating_sub(border_size);
+    inner.br = bottom_radius.saturating_sub(border_size);
     let titlebar = if titlebar_height > 0 {
         Corners { tl: inner.tl, tr: inner.tr, bl: 0, br: 0 }
     } else {
         Corners::default()
     };
-    RingPlan { outer: Corners::all(radius), titlebar, inner }
+    RingPlan {
+        outer: Corners {
+            bl: bottom_radius,
+            br: bottom_radius,
+            ..Corners::all(radius)
+        },
+        titlebar,
+        inner,
+    }
 }
 
 /// Corner radii for the client surface itself, which the shader clips.
@@ -80,6 +112,10 @@ pub fn ring_plan(
 /// hole (`radius - border_size`) so the surface arc nests inside the border's
 /// outer arc. `radius <= border_size` stays degenerate and disables rounding,
 /// matching `ring_plan`.
+/// Corner radii for the client surface with the bottom pair left at the
+/// configured radius. Kept for callers that do not animate a maximize; the
+/// render path uses `client_corners_with_bottom`.
+#[allow(dead_code)]
 pub fn client_corners(
     radius: u32,
     border_size: u32,
@@ -87,7 +123,34 @@ pub fn client_corners(
     fullscreen: bool,
     popup: bool,
 ) -> Corners {
-    let plan = ring_plan(radius, border_size, titlebar_height, fullscreen, popup);
+    client_corners_with_bottom(
+        radius,
+        radius,
+        border_size,
+        titlebar_height,
+        fullscreen,
+        popup,
+    )
+}
+
+/// `client_corners` with independent bottom-corner radii, matching
+/// `ring_plan_with_bottom` so the client arc always nests in the ring hole.
+pub fn client_corners_with_bottom(
+    radius: u32,
+    bottom_radius: u32,
+    border_size: u32,
+    titlebar_height: u32,
+    fullscreen: bool,
+    popup: bool,
+) -> Corners {
+    let plan = ring_plan_with_bottom(
+        radius,
+        bottom_radius,
+        border_size,
+        titlebar_height,
+        fullscreen,
+        popup,
+    );
     if plan.inner == Corners::default() {
         return Corners::default();
     }
@@ -196,5 +259,41 @@ mod tests {
         assert_eq!(client_corners(0, 2, 24, false, false), Corners::default());
         // border == radius leaves a square hole, so the client is square too.
         assert_eq!(client_corners(2, 2, 24, false, false), Corners::default());
+    }
+
+    #[test]
+    fn bottom_radius_flattens_only_the_bottom_corners() {
+        // Maximized: bottom pair is 0, top keeps the configured radius.
+        let plan = ring_plan_with_bottom(12, 0, 0, 24, false, false);
+        assert_eq!(plan.outer, Corners { tl: 12, tr: 12, bl: 0, br: 0 });
+        assert_eq!(plan.inner, Corners { tl: 12, tr: 12, bl: 0, br: 0 });
+        assert_eq!(
+            plan.titlebar,
+            Corners { tl: 12, tr: 12, bl: 0, br: 0 },
+            "the titlebar keeps its rounded top edge"
+        );
+
+        // Mid-animation: bottom is part-way, top is untouched.
+        let half = ring_plan_with_bottom(12, 6, 0, 24, false, false);
+        assert_eq!(half.outer.bl, 6);
+        assert_eq!(half.outer.br, 6);
+        assert_eq!(half.outer.tl, 12);
+        assert_eq!(half.titlebar.tl, 12);
+
+        // The client follows the ring's bottom hole, top stays interior.
+        assert_eq!(
+            client_corners_with_bottom(12, 0, 0, 24, false, false),
+            Corners { tl: 0, tr: 0, bl: 0, br: 0 }
+        );
+        assert_eq!(
+            client_corners_with_bottom(12, 6, 0, 24, false, false),
+            Corners { tl: 0, tr: 0, bl: 6, br: 6 }
+        );
+
+        // Fullscreen and zero radius still disable everything.
+        assert_eq!(
+            ring_plan_with_bottom(12, 0, 0, 24, true, false),
+            RingPlan::default()
+        );
     }
 }

@@ -3743,6 +3743,17 @@ impl State {
                 // window to frame, so it skips decorations yet still paints.
                 let decorated = draws_window_decorations(has_window, is_popup);
                 let mode = self.wm.window(*id).map(|w| w.mode).unwrap_or(wm::ClientMode::tiled());
+                // A maximized window is edge-to-edge: no border for it, and
+                // its bottom corners flatten as it expands. Both are per
+                // window, so the global decoration config is untouched.
+                let now = Instant::now();
+                let maximized = mode.presentation == wm::Presentation::Maximized;
+                let win_border = if maximized { 0 } else { border_size };
+                let bottom_radius = self
+                    .wm
+                    .window(*id)
+                    .map(|w| (corner_radius as f32 * w.bottom_corner_scale_at(now)).round() as u32)
+                    .unwrap_or(corner_radius);
                 // Presence animation moves the visible frame; the final rect in
                 // `rect` remains authoritative for clients and input.
                 let rect = transform.visual_rect;
@@ -3757,20 +3768,20 @@ impl State {
                 let mut border_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
                 // Border ring, titlebar, then surface. The ring is drawn last
                 // (on top) so it frames both the titlebar and the client.
-                if decorated && mode.presentation != wm::Presentation::Fullscreen && border_size > 0 {
+                if decorated && mode.presentation != wm::Presentation::Fullscreen && win_border > 0 {
                     let color = if *focused {
                         with_alpha(color_focused, alpha)
                     } else {
                         with_alpha(color_unfocused, alpha)
                     };
-                    let plan = crate::rounding::ring_plan(
-                        corner_radius, border_size, titlebar_height, false, is_popup,
+                    let plan = crate::rounding::ring_plan_with_bottom(
+                        corner_radius, bottom_radius, win_border, titlebar_height, false, is_popup,
                     );
                     // One shader element replaces the four strips and the baked
                     // ring. Its inner hole is `radius - thickness`, i.e. the
                     // client arc, so the ring and the surface stay nested.
-                    let frame = border_frame(rect, border_size, titlebar_height);
-                    let frame_h = frame.bottom.y + border_size as i32 - frame.top.y;
+                    let frame = border_frame(rect, win_border, titlebar_height);
+                    let frame_h = frame.bottom.y + win_border as i32 - frame.top.y;
                     let geometry = Rectangle::<i32, Physical>::new(
                         Point::from((frame.top.x, frame.top.y)),
                         Size::from((frame.top.width as i32, frame_h)),
@@ -3779,7 +3790,7 @@ impl State {
                         &mut renderer,
                         geometry,
                         plan.outer,
-                        border_size,
+                        win_border,
                         color,
                         deco_scale,
                     ) {
@@ -3857,7 +3868,7 @@ impl State {
                     // the whole rect, rounding only the top corners to follow
                     // the ring's inner arc.
                     let plan = crate::rounding::ring_plan(
-                        corner_radius, border_size, titlebar_height, false, false,
+                        corner_radius, win_border, titlebar_height, false, false,
                     );
                     let tb_geometry = Rectangle::<i32, Physical>::new(
                         Point::from((rect.x, rect.y - titlebar_height as i32)),
@@ -3931,7 +3942,7 @@ impl State {
                             ws,
                             target_rect,
                             xdg_offset,
-                            *fill_scale,
+                            self.wm.window(*id).map(|w| w.fill_scale).unwrap_or((1.0, 1.0)),
                         )
                     {
                         udev.cached_window_textures.borrow_mut().insert(
@@ -3967,9 +3978,10 @@ impl State {
                         self.wm.window(*id).map(|w| w.mode.presentation),
                         Some(wm::Presentation::Fullscreen)
                     );
-                    let radii = crate::rounding::client_corners(
+                    let radii = crate::rounding::client_corners_with_bottom(
                         corner_radius,
-                        border_size,
+                        bottom_radius,
+                        win_border,
                         titlebar_height,
                         fullscreen,
                         false,
@@ -4000,6 +4012,17 @@ impl State {
                 let commit_seq = self.wm.window(*id).map(|w| w.surface_commit_seq).unwrap_or(0);
                 let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
                 let xdg_offset = self.wm.window(*id).map(|w| w.xdg_offset).unwrap_or((0, 0));
+                let now = Instant::now();
+                let maximized = self
+                    .wm
+                    .window(*id)
+                    .is_some_and(|w| w.mode.presentation == wm::Presentation::Maximized);
+                let win_border = if maximized { 0 } else { border_size };
+                let bottom_radius = self
+                    .wm
+                    .window(*id)
+                    .map(|w| (corner_radius as f32 * w.bottom_corner_scale_at(now)).round() as u32)
+                    .unwrap_or(corner_radius);
                 if !has_window
                     && !is_popup
                     && let Some(cached) = udev.cached_window_textures.borrow().get(id)
@@ -4040,7 +4063,7 @@ impl State {
                             ws,
                             target_rect,
                             xdg_offset,
-                            *fill_scale,
+                            self.wm.window(*id).map(|w| w.fill_scale).unwrap_or((1.0, 1.0)),
                         )
                     {
                         udev.cached_window_textures.borrow_mut().insert(
@@ -4075,9 +4098,10 @@ impl State {
                         self.wm.window(*id).map(|w| w.mode.presentation),
                         Some(wm::Presentation::Fullscreen)
                     );
-                    let radii = crate::rounding::client_corners(
+                    let radii = crate::rounding::client_corners_with_bottom(
                         corner_radius,
-                        border_size,
+                        bottom_radius,
+                        win_border,
                         titlebar_height,
                         fullscreen,
                         false,

@@ -397,6 +397,13 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             let target_rect = window.target_rect;
             let focused = window.focused;
             let (fill_x, fill_y) = window.fill_scale;
+            // A maximize animation grows the frame on every side while the
+            // client still has its old buffer. Fold the frame/buffer ratio into
+            // the surface stretch so the content expands with the frame instead
+            // of sitting still inside it. Settled windows return (1.0, 1.0).
+            let geom = window.geometry_stretch_at(anim_now);
+            let surface_x = fill_x * geom.0;
+            let surface_y = fill_y * geom.1;
             // e15s03: geometry transitions interpolate the base rect; e15s04
             // shifts it horizontally for workspace switches. e15s02 then
             // slides it vertically (minimize/restore) or scales/fades it
@@ -424,8 +431,8 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
                 .map(|motion| anim::animated_transform(base_rect, motion.alpha_at(anim_now), motion.scale_at(anim_now)))
                 .unwrap_or_else(|| anim::animated_transform(base_rect, 1.0, 1.0));
             let visual_rect = transform.visual_rect;
-            let sx = fill_x * transform.scale as f64;
-            let sy = fill_y * transform.scale as f64;
+            let sx = surface_x * transform.scale as f64;
+            let sy = surface_y * transform.scale as f64;
             // render position = visual_rect - xdg_offset * scale, so a scaled
             // client's window geometry still starts at the frame corner.
             let render_x = visual_rect.x - (window.xdg_offset.0 as f64 * sx).round() as i32;
@@ -439,7 +446,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
                 id,
                 focused,
                 target_rect,
-                (fill_x, fill_y),
+                (surface_x, surface_y),
                 transform,
             ));
         }
@@ -4860,5 +4867,48 @@ mod tests {
         for needle in ["problem", "behavior", "alternatives"] {
             assert!(lower.contains(needle), "feature issue form is missing {needle}");
         }
+    }
+
+    #[test]
+    fn maximize_animation_grows_the_frame_on_all_sides_and_stretches_the_client() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().unwrap();
+        let id = state
+            .wm
+            .add_window(output, "max-app", "Max")
+            .expect("add window");
+        apply_layout(&mut state);
+        let before = state.wm.window(id).unwrap().target_rect;
+
+        assert!(state.wm.toggle_maximized(id));
+        apply_layout(&mut state);
+        let target = state.wm.window(id).unwrap().target_rect;
+        assert!(target.x <= before.x && target.y <= before.y);
+        assert!(target.x + target.width as i32 >= before.x + before.width as i32);
+        assert!(target.y + target.height as i32 >= before.y + before.height as i32);
+
+        let motion = state
+            .wm
+            .geometry_motion(id)
+            .expect("maximize starts a geometry animation");
+        let mid = motion.start + crate::anim::anim_duration() / 2;
+        let visual = state.wm.visual_rect_at(id, mid).unwrap();
+        // Every edge has moved outward, not just the right/bottom ones.
+        assert!(visual.x < before.x || visual.x == before.x);
+        assert!(visual.y < before.y || visual.y == before.y);
+        assert!(visual.x + visual.width as i32 > before.x + before.width as i32);
+        assert!(visual.y + visual.height as i32 > before.y + before.height as i32);
+
+        // The client surface is stretched into the animating frame instead of
+        // sitting still inside a growing border.
+        let (sx, sy) = state.wm.window(id).unwrap().geometry_stretch_at(mid);
+        assert!(sx > 0.0 && sx < 1.0, "frame is smaller than the final target");
+        assert!(sy > 0.0 && sy < 1.0);
+        let (sx_end, sy_end) = state
+            .wm
+            .window(id)
+            .unwrap()
+            .geometry_stretch_at(motion.start + crate::anim::anim_duration());
+        assert_eq!((sx_end, sy_end), (1.0, 1.0), "settled window is unstretched");
     }
 }

@@ -151,6 +151,24 @@ impl InputRegion {
     }
 }
 
+/// One maximize or restore transition: when it started and which direction.
+/// Progress is time-derived, so no cleanup pass is needed when it expires.
+#[derive(Clone, Copy, Debug)]
+pub struct MaximizeMotion {
+    pub start: Instant,
+    pub maximizing: bool,
+}
+
+impl MaximizeMotion {
+    pub fn progress_at(&self, now: Instant) -> f32 {
+        crate::anim::progress(self.start, now)
+    }
+
+    pub fn is_done(&self, now: Instant) -> bool {
+        self.progress_at(now) >= 1.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Window {
     pub id: WindowId,
@@ -191,6 +209,10 @@ pub struct Window {
     /// e15s03: render-only geometry transition (maximize, fullscreen, reflow).
     /// Never overwrites `target_rect` or sends intermediate configures.
     pub geometry_motion: Option<crate::anim::Animation<Rect>>,
+    /// Maximize/restore animation marker. Unlike `geometry_motion` it survives
+    /// as a finished record, so a maximized window can keep flat bottom corners
+    /// with no extra bookkeeping, and a restore can grow them back.
+    pub maximize_motion: Option<MaximizeMotion>,
     /// Incremented on each client surface commit so the renderer knows when
     /// to refresh a window's cached close-snapshot texture.
     pub surface_commit_seq: u64,
@@ -204,6 +226,39 @@ impl Window {
             Some(motion) if !motion.is_done(now) => motion.value_at(now),
             _ => self.target_rect,
         }
+    }
+
+    /// Fraction of the configured bottom corner radius still visible at `now`.
+    /// Maximizing flattens the bottom two corners; restoring grows them back.
+    /// The top corners are untouched, so a window with a titlebar keeps its
+    /// rounded top edge. An expired record reads its final value: 0 while
+    /// maximized, 1 once restored.
+    pub fn bottom_corner_scale_at(&self, now: Instant) -> f32 {
+        match self.maximize_motion {
+            Some(motion) => {
+                let p = motion.progress_at(now);
+                if motion.maximizing { 1.0 - p } else { p }
+            }
+            None => 1.0,
+        }
+    }
+
+    /// Per-axis stretch that keeps the client surface filling the animating
+    /// frame during a maximize/restore. The frame grows on all four sides while
+    /// the client only sees the final configure, so without this the content
+    /// would sit still inside a growing border. `(1.0, 1.0)` when settled.
+    pub fn geometry_stretch_at(&self, now: Instant) -> (f64, f64) {
+        let Some(motion) = self.maximize_motion else {
+            return (1.0, 1.0);
+        };
+        if motion.is_done(now) || self.target_rect.width == 0 || self.target_rect.height == 0 {
+            return (1.0, 1.0);
+        }
+        let visual = self.visual_rect_at(now);
+        (
+            visual.width as f64 / self.target_rect.width as f64,
+            visual.height as f64 / self.target_rect.height as f64,
+        )
     }
 
     /// Start or restart a render-only geometry transition toward `target`.
@@ -2145,6 +2200,7 @@ impl WindowManager {
                 // opening transition starts with the Window itself.
                 presence: Some(anim::PresenceMotion::new(Presence::Opening, Instant::now())),
                 geometry_motion: None,
+                maximize_motion: None,
                 surface_commit_seq: 0,
             },
         );
@@ -2307,6 +2363,10 @@ impl WindowManager {
                 if let Some(w) = self.windows.get_mut(&id)
                     && let Some(saved) = w.saved_rect.take() {
                         w.mode = w.mode.without_presentation();
+                        w.maximize_motion = Some(MaximizeMotion {
+                            start: Instant::now(),
+                            maximizing: false,
+                        });
                         w.animate_target_rect(saved, Instant::now());
                         // Deliberately leave `rect` at the maximized size: it is
                         // the "already applied" marker apply_layout compares
@@ -2329,6 +2389,10 @@ impl WindowManager {
                     .unwrap_or(Placement::Tiled);
                 if let Some(w) = self.windows.get_mut(&id) {
                     w.saved_rect = Some(w.target_rect);
+                    w.maximize_motion = Some(MaximizeMotion {
+                        start: Instant::now(),
+                        maximizing: true,
+                    });
                 }
                 self.set_mode(id, ClientMode::new(placement, Presentation::Maximized))
             }
@@ -2735,27 +2799,20 @@ impl WindowManager {
             .find(|window| matches!(window.mode.presentation, Presentation::Fullscreen | Presentation::Maximized));
         if let Some(window) = maximized {
             // Fullscreen takes the entire output. Maximized fills the work area
-            // (respects waybar/quickshell exclusive zones) minus the outer gap,
-            // so borders/titlebar still show and the window doesn't cover panels.
-            // For maximized windows, target_rect accounts for titlebar height so
-            // the entire window (borders + titlebar + surface) fits within
-            // work_area minus the outer gap — the titlebar does not extend above
-            // work_area and cover waybar/quickshell panels.
+            // (respects waybar/quickshell exclusive zones). A maximized window
+            // is edge-to-edge: outer/inner gaps and its border are ignored, for
+            // that window only, so no sliver of desktop shows around it. The
+            // titlebar still occupies the top strip inside the work area.
             let rect = if window.mode.presentation == Presentation::Fullscreen {
                 output_state.geometry
             } else {
                 let base = self.work_area_for_output(output);
-                let bp = self.border_size as i32;
                 let tb_h = self.titlebar_height as i32;
                 Rect {
-                    x: base.x + self.outer as i32 + bp,
-                    y: base.y + self.outer as i32 + bp + tb_h,
-                    width: base.width.saturating_sub(2 * self.outer).saturating_sub(2 * bp as u32),
-                    height: base
-                        .height
-                        .saturating_sub(2 * self.outer)
-                        .saturating_sub(tb_h as u32)
-                        .saturating_sub(2 * bp as u32),
+                    x: base.x,
+                    y: base.y + tb_h,
+                    width: base.width,
+                    height: base.height.saturating_sub(tb_h as u32),
                 }
             };
             self.set_target_rect(window.id, rect);
@@ -5138,5 +5195,51 @@ mod tests {
         let r2 = manager.window(w2).unwrap().target_rect;
         assert_eq!(r1, Rect { x: 0, y: 100, width: 1000, height: 700 });
         assert_eq!(r2, Rect { x: 1000, y: 50, width: 800, height: 550 });
+    }
+
+    #[test]
+    fn maximized_window_fills_the_work_area_without_gaps_or_border() {
+        let (mut manager, output) = manager();
+        manager.set_outer(10);
+        manager.set_inner(10);
+        manager.set_border_size(2);
+        manager.set_titlebar_height(20);
+        let window = manager.add_window(output, "kitty", "one").unwrap();
+        let base = manager.work_area_for_output(output);
+
+        assert!(manager.toggle_maximized(window));
+        let target = manager.window(window).unwrap().target_rect;
+
+        assert_eq!(target.x, base.x, "no outer gap on the left");
+        assert_eq!(target.width, base.width, "no outer gap or border on the sides");
+        assert_eq!(target.y, base.y + 20, "titlebar still sits inside the work area");
+        assert_eq!(target.height, base.height - 20);
+
+        // The override is per window: a second, normal window keeps its gaps.
+        let other = manager.add_window(output, "other", "two").unwrap();
+        manager.set_mode(other, ClientMode::floating());
+        let other_rect = manager.window(other).unwrap().target_rect;
+        assert!(other_rect.width < base.width, "normal windows still follow the gaps");
+    }
+
+    #[test]
+    fn maximize_flattens_bottom_corners_then_restore_grows_them_back() {
+        let (mut manager, output) = manager();
+        let window = manager.add_window(output, "kitty", "one").unwrap();
+        let full = crate::anim::anim_duration();
+
+        assert!(manager.toggle_maximized(window));
+        let w = manager.window(window).unwrap();
+        let start = w.maximize_motion.unwrap().start;
+        assert_eq!(w.bottom_corner_scale_at(start), 1.0);
+        let mid = w.bottom_corner_scale_at(start + full / 2);
+        assert!(mid < 1.0 && mid > 0.0, "bottom corners flatten gradually");
+        assert_eq!(w.bottom_corner_scale_at(start + full), 0.0);
+
+        assert!(manager.toggle_maximized(window));
+        let w = manager.window(window).unwrap();
+        let start = w.maximize_motion.unwrap().start;
+        assert_eq!(w.bottom_corner_scale_at(start), 0.0);
+        assert_eq!(w.bottom_corner_scale_at(start + full), 1.0, "restore rounds them again");
     }
 }
