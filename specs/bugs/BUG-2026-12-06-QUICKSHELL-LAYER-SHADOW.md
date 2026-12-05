@@ -71,5 +71,5 @@ artifact to a lesser degree (e.g. notification toasts).
 - `cargo test --bin eswm config_layer_shadow_skip_validates_and_applies`
   — new default list.
 - Full preflight green (clippy baseline warnings only, all tests, build).
-- Live DRM UAT: pending operator. Expected: no dark rect behind any
-  Quickshell surface; waybar-style rect bars keep their shadow.
+- Live DRM UAT PASS_OPERATOR 2026-12-06: operator confirmed the dark
+  rectangle behind Quickshell surfaces is gone on the fixed build.

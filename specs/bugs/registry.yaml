@@ -974,5 +974,6 @@ bug-2026-12-06-quickshell-layer-shadow:
   verify: |
     cargo test --bin eswm layer_shadow_skipped_matches_exact_list;
     cargo test --bin eswm config_layer_shadow_skip_validates_and_applies;
-    full preflight green. Live DRM UAT pending operator (no dark rect
-    behind Quickshell surfaces; rect bars keep shadows).
+    full preflight green. Live DRM UAT PASS_OPERATOR 2026-12-06:
+    operator confirmed no dark rect behind Quickshell surfaces on the
+    fixed build.

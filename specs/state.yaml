@@ -116,6 +116,10 @@ handoff:
   next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: BUG-2026-12-06-QUICKSHELL-LAYER-SHADOW
+    note: "BUG CLOSED 2026-12-06: operator confirmed the Quickshell dark-rectangle shadow is fixed on the branch build (family skip matching + default [quickshell], commits 1dc04a9 RED test + a08b0a9 fix). quick-fix guardrails aborted (logic/multi-file) so the full TDD bug chain was used; bug doc + registry record PASS_OPERATOR. Fix rides the e17 branch merge to main."
+    verified_by: operator
+    added: "specs/bugs/BUG-2026-12-06-QUICKSHELL-LAYER-SHADOW.md, specs/bugs/registry.yaml"
   - story: e17s01
     note: "E17S01 CLOSED 2026-12-06: operator ran the live DRM session and confirmed all four §18 rows PASS_OPERATOR (waybar/Quickshell list correct, live open/close, rename tracking, keyboard maximize/fullscreen reflected). Story marked completed; e17s02 now active on the same branch. Agent records the operator report without claiming a visual pass of its own."
     verified_by: operator
