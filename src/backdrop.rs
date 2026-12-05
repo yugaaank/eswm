@@ -238,3 +238,34 @@ impl<R: Renderer + AsGlRenderer> RenderElement<R> for BlurElement {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_backdrop_blur_gates_on_config() {
+        let listed = vec!["Alacritty".to_string()];
+        // Radius off: never blur, whatever else is configured.
+        assert!(!window_backdrop_blur_gates_on_config(false, 0.85, 0.0, "term", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(true, 0.85, 0.0, "Alacritty", &listed));
+        // Inactive + dimmed (opacity < 1): frosted glass.
+        assert!(window_backdrop_blur_gates_on_config(false, 0.85, 24.0, "term", &listed));
+        // Inactive but opaque: nothing to frost behind.
+        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 24.0, "term", &listed));
+        // Focused + listed app: blurs even while active.
+        assert!(window_backdrop_blur_gates_on_config(true, 1.0, 24.0, "Alacritty", &listed));
+        // Focused + unlisted: sharp.
+        assert!(!window_backdrop_blur_gates_on_config(true, 0.85, 24.0, "term", &listed));
+        // List matching is exact.
+        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 24.0, "Alacritty2", &listed));
+    }
+
+    #[test]
+    fn backdrop_texture_size_downscales_with_floor() {
+        assert_eq!(backdrop_texture_size(1920, 1080, 4), (480, 270));
+        assert_eq!(backdrop_texture_size(101, 53, 4), (26, 14), "rounds up, never zero");
+        assert_eq!(backdrop_texture_size(2, 2, 4), (1, 1));
+        assert_eq!(backdrop_texture_size(800, 600, 0), (800, 600), "downscale < 1 means 1");
+    }
+}
