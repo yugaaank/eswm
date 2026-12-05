@@ -1687,6 +1687,63 @@ mod tests {
     }
 
     #[test]
+    fn config_layer_shadow_skip_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        assert_eq!(
+            decoration.borrow().layer_shadow_skip_namespaces,
+            vec![
+                "quickshell:island".to_string(),
+                "quickshell:islandAway".to_string(),
+                "quickshell:overview".to_string(),
+                "quickshell:reloadPopup".to_string(),
+            ],
+            "the default skip list ships in standard()"
+        );
+
+        lua.load(
+            r#"es.config { layer_shadow_skip_namespaces = { "waybar", "  panel  " } }"#,
+        )
+        .exec()
+        .expect("a replacement skip list must apply");
+        assert_eq!(
+            decoration.borrow().layer_shadow_skip_namespaces,
+            vec!["waybar".to_string(), "panel".to_string()],
+            "a present list replaces the defaults, entries trimmed"
+        );
+
+        lua.load(r#"es.config { layer_shadow_skip_namespaces = {} }"#)
+            .exec()
+            .expect("an empty skip list must apply");
+        assert!(
+            decoration.borrow().layer_shadow_skip_namespaces.is_empty(),
+            "an empty list skips nothing"
+        );
+
+        // Bad shapes fail by key name and leave the live list untouched.
+        for source in [
+            r#"es.config { layer_shadow_skip_namespaces = "waybar" }"#,
+            r#"es.config { layer_shadow_skip_namespaces = { 1 } }"#,
+            r#"es.config { layer_shadow_skip_namespaces = { "ok", "" } }"#,
+            r#"es.config { layer_shadow_skip_namespaces = { "   " } }"#,
+            r#"es.config { layer_shadow_skip_namespaces = { true } }"#,
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err("expected rejection")
+                .to_string();
+            assert!(
+                err.contains("layer_shadow_skip_namespaces"),
+                "error must name the key: {source} -> {err}"
+            );
+        }
+        assert!(
+            decoration.borrow().layer_shadow_skip_namespaces.is_empty(),
+            "failed configs changed nothing"
+        );
+    }
+
+    #[test]
     fn config_table_nested_settings_apply_atomically() {
         let (lua, _keybinds, input_config, decoration, _cmd_rx) = test_api();
         lua.load(
