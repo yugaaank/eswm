@@ -27,6 +27,7 @@ uniform vec3 color;
 uniform float thickness;
 uniform vec4 radius;
 uniform float scale;
+uniform float sheen;
 
 float rounding_alpha(vec2 coords, vec2 size, vec4 radius) {
     vec2 center;
@@ -73,6 +74,11 @@ void main() {
     // Smithay blends with ONE, ONE_MINUS_SRC_ALPHA, so the output must be
     // premultiplied: rgb * alpha, alpha.
     vec4 mix_color = mix(vec4(0.0, 0.0, 0.0, 0.0), vec4(color * alpha, alpha), outer_alpha * inner_alpha);
+
+    // e18s01 glass sheen: light pooling along the top edge, fading
+    // quadratically down the rect. Additive in premultiplied space.
+    float top_light = sheen * pow(1.0 - v_coords.y, 2.0);
+    mix_color.rgb += vec3(top_light) * (outer_alpha * inner_alpha) * alpha;
 
     #if defined(DEBUG_FLAGS)
     if (tint == 1.0)

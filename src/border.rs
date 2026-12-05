@@ -48,6 +48,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesPixelProgram> {
                 UniformName::new("thickness", UniformType::_1f),
                 UniformName::new("radius", UniformType::_4f),
                 UniformName::new("scale", UniformType::_1f),
+                UniformName::new("sheen", UniformType::_1f),
             ],
         )
         .map_err(|err| tracing::warn!(?err, "border shader compile failed"))
@@ -71,6 +72,8 @@ pub struct BorderUniforms {
     pub radius: [f32; 4],
     /// Device pixels per logical pixel, used for the antialias band.
     pub scale: f32,
+    /// Specular top sheen strength (e18s01 glass decorations). 0 = flat.
+    pub sheen: f32,
 }
 
 /// Map decoration config onto the shader uniforms. `corners` and `thickness`
@@ -82,6 +85,7 @@ pub fn border_uniforms(
     thickness: u32,
     color: [u8; 4],
     scale: f64,
+    sheen: f32,
 ) -> BorderUniforms {
     BorderUniforms {
         color: [
@@ -97,6 +101,7 @@ pub fn border_uniforms(
             corners.bl as f32,
         ],
         scale: scale as f32,
+        sheen,
     }
 }
 
@@ -113,14 +118,16 @@ pub fn border_element<R: AsGlRenderer>(
     thickness: u32,
     color: [u8; 4],
     scale: f64,
+    sheen: f32,
 ) -> Option<PixelElement> {
     let program = program(renderer)?;
-    let u = border_uniforms(corners, thickness, color, scale);
+    let u = border_uniforms(corners, thickness, color, scale, sheen);
     let uniforms = vec![
         Uniform::new("color", u.color),
         Uniform::new("thickness", u.thickness),
         Uniform::new("radius", u.radius),
         Uniform::new("scale", u.scale),
+        Uniform::new("sheen", u.sheen),
     ];
     PixelElement::new(program, geometry, color[3] as f32 / 255.0, uniforms)
 }

@@ -1219,6 +1219,26 @@ fn snapshot_render_element(
 /// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
 /// border, titlebar and glyphs fade with its client surface instead of looking
 /// like a picture frame left behind by a fleeing painting.
+/// e18s01: the alpha a window surface (and its shadow) renders at —
+/// presence-animation alpha composed with the inactive dim. Focused
+/// windows never dim; decorations keep presence alpha alone so the
+/// focus cue (border color) stays readable on a dimmed window.
+fn window_surface_alpha(presence_alpha: f32, focused: bool, inactive_opacity: f32) -> f32 {
+    let presence = if presence_alpha.is_finite() {
+        presence_alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let dim = if focused {
+        1.0
+    } else if inactive_opacity.is_finite() {
+        inactive_opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    presence * dim
+}
+
 fn with_alpha(color: [u8; 4], alpha: f32) -> [u8; 4] {
     let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 1.0 };
     let value = (color[3] as f32 * alpha).round().clamp(0.0, 255.0) as u8;
@@ -3781,6 +3801,8 @@ impl State {
         let shadow_offset = (dec.shadow_offset_x, dec.shadow_offset_y);
         let shadow_color = dec.shadow_color;
         let layer_shadow_skip_namespaces = dec.layer_shadow_skip_namespaces.clone();
+        let window_opacity_inactive = dec.window_opacity_inactive;
+        let decoration_sheen = dec.decoration_sheen;
         drop(dec);
 
         // Layer surfaces (wallpapers, fuzzel): positioned by their LayerMap
@@ -3928,6 +3950,8 @@ impl State {
                 // `rect` remains authoritative for clients and input.
                 let rect = transform.visual_rect;
                 let alpha = transform.alpha;
+                let surface_alpha =
+                    window_surface_alpha(alpha, *focused, window_opacity_inactive);
                 // Smithay draws input[0] last (on top), so the focused window
                 // (first in `placed`) paints on top overall. Within each window
                 // the order is [borders, titlebar, surface]: borders pushed
@@ -3963,6 +3987,7 @@ impl State {
                         win_border,
                         color,
                         deco_scale,
+                        decoration_sheen,
                     ) {
                         border_elements.push(EswmRenderElements::Pixel(elem));
                     }
@@ -4029,6 +4054,7 @@ impl State {
                                 0,
                                 with_alpha(crate::glyph::hover_fill(tb_px), alpha),
                                 deco_scale,
+                                0.0,
                             ) {
                                 button_elements.push(EswmRenderElements::Pixel(elem));
                             }
@@ -4054,6 +4080,7 @@ impl State {
                         0,
                         tb_px,
                         deco_scale,
+                        decoration_sheen,
                     ) {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }
@@ -4085,7 +4112,7 @@ impl State {
                         &cached.texture,
                         dst,
                         deco_scale,
-                        transform.alpha,
+                        surface_alpha,
                     );
                     elements.push(EswmRenderElements::Snapshot(elem));
                     continue;
@@ -4096,7 +4123,7 @@ impl State {
                         ws,
                         (*x, *y),
                         stretch,
-                        transform.alpha,
+                        surface_alpha,
                         Kind::Unspecified,
                     );
                 if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
@@ -4210,16 +4237,18 @@ impl State {
                         &mut renderer,
                         &geom,
                         shadow_color,
-                        alpha,
+                        surface_alpha,
                     ) {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }
                 }
             }
         } else {
-            for (ws, x, y, id, _, _, fill_scale, transform) in &placed {
+            for (ws, x, y, id, focused, _, fill_scale, transform) in &placed {
                 let is_popup = *id == crate::POPUP_FAKE_ID;
                 let has_window = self.wm.window(*id).is_some();
+                let surface_alpha =
+                    window_surface_alpha(transform.alpha, *focused, window_opacity_inactive);
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
                 let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };
@@ -4255,7 +4284,7 @@ impl State {
                         &cached.texture,
                         dst,
                         deco_scale,
-                        transform.alpha,
+                        surface_alpha,
                     );
                     elements.push(EswmRenderElements::Snapshot(elem));
                     continue;
@@ -4266,7 +4295,7 @@ impl State {
                         ws,
                         (*x, *y),
                         stretch,
-                        transform.alpha,
+                        surface_alpha,
                         Kind::Unspecified,
                     );
                 if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
@@ -4376,7 +4405,7 @@ impl State {
                         &mut renderer,
                         &geom,
                         shadow_color,
-                        transform.alpha,
+                        surface_alpha,
                     ) {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }
