@@ -270,6 +270,14 @@ the operator records results):
 | 5 | Setting `layer_shadow_skip_namespaces = {}` in config.lua and reloading gives even `quickshell:island` a rect shadow; restoring defaults removes it | PENDING_OPERATOR |
 | 6 | A malformed list (e.g. `{ 1 }`) fails reload loudly and the previous config keeps running | PENDING_OPERATOR |
 
+Code-complete 2026-12-05 on branch `e16-layer-shadows`, operator §18
+pending: RED/GREEN pairs `4be8f75`/`983865d` (decisions + defaults),
+`6e311c1`/`d7efe36` (config key), `32df229`/`29796d7` (geometry gates +
+render wiring), docs `e293fd7`. Preflight green: clippy `--all-targets`
+(baseline warnings only), 428 inline tests, build. Task t8 stays
+failing until the operator records the §18 rows above; no merge or
+push before that.
+
 ## 19. Definition of done
 
 - [ ] `layer_shadow_geometry` and its gate helpers exist with passing
