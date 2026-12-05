@@ -70,6 +70,5 @@ Same class as the quickshell bug, two layers:
 - `cargo test --bin eswm config_layer_shadow_skip_validates_and_applies`
   — new two-entry default.
 - Full preflight green (clippy baseline warnings only, all tests, build).
-- Live DRM UAT: pending operator. Expected: no full-height shadow band
-  from ambxst surfaces; floating components keep a local shadow or
-  none; waybar-style bars unchanged.
+- Live DRM UAT PASS_OPERATOR 2026-12-06: operator confirmed no
+  full-height shadow band from ambxst surfaces on the fixed build.

@@ -117,6 +117,10 @@ handoff:
   next_skill: survey-context
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: BUG-2026-12-06-LAYER-SHADOW-SPAN
+    note: "BUG CLOSED 2026-12-06: operator confirmed no full-height shadow band from ambxst surfaces on the fixed build (ambxst default skip family + layer_spans_full_height guard; commits 292a098 RED test + e3688a4 fix). quick-fix guardrails aborted (logic/multi-file) so the full TDD bug chain was used. Fix rides branch fix-layer-shadow-span pending merge decision."
+    verified_by: operator
+    added: "specs/bugs/BUG-2026-12-06-LAYER-SHADOW-SPAN.md, specs/bugs/registry.yaml"
   - story: e17
     note: "E17 MERGED AND PUSHED 2026-12-06: operator authorised merge + push. Main fast-forwarded e0895c1..1baead8 (20 commits: e17s01 protocol/sync, e17s02 requests, BUG-2026-12-06 quickshell family shadow fix) after a fresh green preflight (clippy baseline warnings only, 436 tests, build). Branch e17-wlr-foreign-toplevel deleted. CI is manual-trigger only, so the push runs no CI and release.ci_verified stays false. All release-plan epics are now completed; no epic is planned next."
     verified_by: operator

@@ -1009,4 +1009,4 @@ bug-2026-12-06-layer-shadow-span:
     cargo test --bin eswm layer_shadow_geometry_gates_on_skip_cover_and_enable;
     cargo test --bin eswm layer_shadow_skipped_matches_exact_list;
     cargo test --bin eswm config_layer_shadow_skip_validates_and_applies;
-    full preflight green. Live DRM UAT pending operator.
+    full preflight green. Live DRM UAT PASS_OPERATOR 2026-12-06.
