@@ -177,3 +177,20 @@ Fix: send frame callbacks to `lock_surfaces` too. Also stopped clearing
 `intercepted_keys` in `clear_pointer_gestures` — that broke
 press/release symmetry for intercepted binds (Super+L release reached
 hyprlock as a stray release). 426 tests pass; live retest pending.
+
+### 2026-12-05 follow-up — still invisible: missing lock-surface configure
+
+Retest after the frame-callback fix: still invisible. hyprlock's spawn
+log showed no `configure with serial …` line at all. Root cause: smithay
+never sizes lock surfaces itself — `SessionLockHandler::new_surface`
+must call `surface.with_pending_state(|s| s.size = Some(output_size))`
+and `send_configure()` (smithay's later `send_configure()` then no-ops).
+eswm's handler did neither, so its `send_configure()` found no pending
+state and sent nothing; hyprlock's `readyForFrame` stayed false and it
+never committed a buffer. The frame-callback omission was real but
+secondary (hyprlock had nothing to pace yet).
+
+Fix in `new_surface`: set pending size from the wm output geometry and
+send the configure. The handshake test now also asserts the client
+receives `configure(1280x800)` for the virtual output. Live retest
+pending.

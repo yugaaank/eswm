@@ -1278,6 +1278,20 @@ impl SessionLockHandler for State {
             return;
         };
         tracing::info!("lock surface registered for output {name} id={output_id}");
+        // e13s01: smithay never sizes lock surfaces itself — the handler
+        // must set the pending size and send the configure, or the client
+        // waits forever for a configure that never comes (hyprlock sat
+        // invisible behind the desktop, password prompt and all).
+        if let Some(size) = self
+            .wm
+            .output(output_id)
+            .map(|o| (o.geometry.width, o.geometry.height))
+        {
+            surface.with_pending_state(|state| {
+                state.size = Some(size.into());
+            });
+            surface.send_configure();
+        }
         self.lock_surfaces.insert(output_id, surface);
         // e13s01: the lock surface is the keyboard's new home address.
         if self.session_locked {
@@ -3109,6 +3123,7 @@ mod tests {
             output: Option<WlOutput>,
             locked: bool,
             finished: bool,
+            configure: Option<(u32, u32)>,
         }
 
         impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
@@ -3222,13 +3237,21 @@ mod tests {
 
         impl wayland_client::Dispatch<ExtSessionLockSurfaceV1, ()> for LockProbe {
             fn event(
-                _: &mut Self,
+                state: &mut Self,
                 _: &ExtSessionLockSurfaceV1,
-                _: wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::Event,
+                event: wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::Event,
                 _: &(),
                 _: &wayland_client::Connection,
                 _: &wayland_client::QueueHandle<Self>,
             ) {
+                if let wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::Event::Configure {
+                    width,
+                    height,
+                    ..
+                } = event
+                {
+                    state.configure = Some((width, height));
+                }
             }
         }
 
@@ -3300,6 +3323,14 @@ mod tests {
             state.lock_surfaces.len(),
             1,
             "lock surface must be registered for the virtual output"
+        );
+        // e13s01 regression: smithay never sizes lock surfaces itself; the
+        // handler must send a configure with the output size or real lock
+        // clients (hyprlock) wait forever and never draw.
+        assert_eq!(
+            probe.configure,
+            Some((1280, 800)),
+            "lock surface must receive a configure with the virtual output size"
         );
 
         state.mark_session_output_cleared("winit");
