@@ -1,7 +1,7 @@
 spec: specs/epics/e13-proper-de-phase1/e13s02-idle-inhibit.md
 story_id: e13s02
 title: 'Idle inhibit (zwp_idle_inhibit_v1)'
-status: pending
+status: in_progress
 bcps: 3
 tasks:
 - id: e13s02t1
@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm tests::idle_inhibit_blocks_idle
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e13-proper-de-phase1, wayland, idle, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::idle_inhibit_blocks_idle && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e13-proper-de-phase1, wayland, idle, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm tests::idle_inhibit_removed_with_surface
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e13-proper-de-phase1, wayland, idle, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::idle_inhibit_removed_with_surface && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e13-proper-de-phase1, wayland, idle, tdd-green]
