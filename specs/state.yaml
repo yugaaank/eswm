@@ -117,6 +117,10 @@ handoff:
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
   - story: e19s01
+    note: "E19S01 CODE COMPLETE, UAT PENDING 2026-12-06: wp_fractional_scale_manager_v1 (preferred scale on bind + apply_configured_scales updates) and wp_cursor_shape_manager_v1 (smithay shape->Named(CursorIcon) through existing SeatHandler hook; all 36 theme names eagerly loaded; hover updater now restores last client-requested cursor instead of clobbering to default). RED/GREEN pairs 3a94196/d1ab9c6, 67db2fc/2c00d1d. Preflight green: 444 tests. t5 operator UAT (wayland-info, GTK4 sharp at 1.25, shape changes) remains open."
+    verified_by: agent
+    added: "src/main.rs fractional/cursor states + handler + delegates, src/udev.rs preferred-scale hook + cursor_theme_name/ALL_CURSOR_ICONS + client_cursor_image preservation"
+  - story: e19s01
     note: "E19 KICKOFF 2026-12-06: operator approved starting on the gap-audit recommendations. Epic e19 wires seven smithay-0.7-shipped protocol states eswm doesn't advertise (fractional-scale, cursor-shape, idle-notify, keyboard-shortcuts-inhibit, alpha-modifier, single-pixel, security-context) as three integration stories, each operator-UAT-gated. Branch e19-protocol-parity stacked on e18-transparency-glass (c62ab5a); the whole stack (shadow fix + e18 + e19) merges together later — /usr/bin/eswm reinstall still pending from the operator side. Preflight green on the stacked tip (442 tests)."
     verified_by: operator
     added: "specs/product/SCOPE_LATEST.yaml, specs/IMPACT_LATEST.md, specs/epics/e19-protocol-parity/"

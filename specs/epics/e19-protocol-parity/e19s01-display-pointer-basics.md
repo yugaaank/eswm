@@ -161,6 +161,14 @@ rows PENDING_OPERATOR:
 | 2 | At output scale 1.25 a GTK4 client renders sharp (no blurry fallback) | PENDING_OPERATOR |
 | 3 | Pointer shapes change over links/edges/text in a requesting client (e.g. browser/devtools) | PENDING_OPERATOR |
 
+Code-complete 2026-12-06 on branch `e19-protocol-parity`, operator §18
+pending: RED/GREEN pairs `3a94196`/`d1ab9c6` (globals + preferred-scale
+wiring), `67db2fc`/`2c00d1d` (theme-name map for all 36 shapes, eager
+theme loading, client-shape preservation in the hover updater).
+Preflight green: clippy `--all-targets` (baseline warnings only), 444
+inline tests, build. Task t5 stays failing until the operator records
+the §18 rows above.
+
 ## 19. Definition of done
 
 - [ ] Both globals advertised; preferred-scale follows set_output_scale.
