@@ -350,4 +350,24 @@ mod tests {
         );
         assert!(!backdrop_needs_refresh(&empty, &BackdropKey::default()));
     }
+
+    #[test]
+    fn backdrop_source_window_excludes_focused() {
+        // BUG-2026-12-06-FROST-FOCUSED-GHOST: the focused window stacks
+        // above every inactive frosted window, so it must never be a
+        // backdrop source — its smeared edges read as a grown shadow.
+        assert!(
+            !backdrop_source_window(true, false),
+            "focused windows never contribute to the backdrop"
+        );
+        assert!(!backdrop_source_window(true, true));
+        assert!(
+            !backdrop_source_window(false, true),
+            "eligible (frosted) windows never contribute either"
+        );
+        assert!(
+            backdrop_source_window(false, false),
+            "plain inactive windows are the backdrop"
+        );
+    }
 }

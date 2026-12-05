@@ -1010,3 +1010,29 @@ bug-2026-12-06-layer-shadow-span:
     cargo test --bin eswm layer_shadow_skipped_matches_exact_list;
     cargo test --bin eswm config_layer_shadow_skip_validates_and_applies;
     full preflight green. Live DRM UAT PASS_OPERATOR 2026-12-06.
+
+bug-2026-12-06-frost-focused-ghost:
+  id: bug-2026-12-06-frost-focused-ghost
+  title: Frosted inactive windows show a smeared ghost of the active window (its shadow looks enlarged)
+  severity: medium
+  status: fixed
+  reported_by: operator
+  date: "2026-12-06"
+  fixed_in: local-branch e18-transparency-glass
+  file: specs/bugs/BUG-2026-12-06-FROST-FOCUSED-GHOST.md
+  files:
+    - src/backdrop.rs
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-06-FROST-FOCUSED-GHOST.md
+  description: |
+    The shared backdrop snapshot included the focused window's surface
+    even though it stacks above every inactive frosted window. Blur
+    taps smeared its edges outward through neighboring frost, reading
+    as the active window's shadow growing softer and bigger.
+  fix_plan: |
+    backdrop_source_window(focused, eligible) pure helper: only
+    unfocused, non-eligible windows contribute to the snapshot (and
+    to BackdropKey). Focused window excluded from both.
+  verify: |
+    cargo test --bin eswm backdrop_source_window_excludes_focused;
+    full preflight green. Live DRM UAT pending operator.
