@@ -1,0 +1,22 @@
+id: e17-wlr-foreign-toplevel
+date: "2026-12-05"
+status: planned
+summary: |
+  Future work recorded from the e13s03 re-scope: implement
+  zwlr_foreign_toplevel_manager_v1 so wlr clients (Quickshell's
+  ToplevelManager, waybar) can list and drive eswm windows natively.
+  e13s03 shipped the IPC route instead (Tacit migrates to eswm-native IPC);
+  this epic exists for generic wlr clients and for Tacit before its migration.
+
+context:
+  - "Quickshell 0.3.1 binds zwlr_foreign_toplevel_manager_v1 (qs::wayland::toplevel::wlr::ToplevelManager); it does not bind ext_foreign_toplevel_list_v1."
+  - "smithay 0.7 ships only the ext variant, which is read-only in v1 (no activate/close requests)."
+  - "wayland-protocols 0.32 does not ship the wlr XML; implementation needs the protocol XML vendored plus wayland-scanner codegen (no build.rs in eswm today)."
+
+plan:
+  - "Vendor zwlr-foreign-toplevel-management-unstable-v1.xml (wlroots, MIT) and generate server bindings with wayland-scanner."
+  - "ForeignToplevelListManagerState analog: one handle per wm window, lifecycle synced with add/remove; title/app_id/state events on change; done after each batch."
+  - "Requests: activate(seat) -> wm focus with workspace switch; close -> send_close; set/unset maximized/minimized/fullscreen routed to existing wm methods; set_rectangle ignored (advisory)."
+  - "Handles inert after close_window: requests on closed handles are no-ops, never cross-window."
+
+skip_list_exceptions: []

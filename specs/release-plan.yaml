@@ -155,6 +155,20 @@ epics:
       are unchanged. Deferred: Lua config, spring curves, gesture scrubbing,
       popup/layer/cursor animation and multi-output choreography.
 
+  - id: e17
+    slug: wlr-foreign-toplevel
+    title: "Wlr Foreign Toplevel Manager (zwlr_foreign_toplevel_manager_v1)"
+    wsjf_rank: 16
+    status: planned
+    stories: []
+    description: |
+      Implement the wlr foreign-toplevel-management protocol so Quickshell's
+      ToplevelManager and other wlr clients can list eswm windows and
+      activate/close them natively. Needs vendored protocol XML + wayland-
+      scanner codegen (smithay 0.7 ships only the read-only ext variant).
+      e13s03 shipped the IPC route for Tacit's eswm-native migration;
+      this covers generic wlr clients and pre-migration Tacit.
+
   - id: e16
     slug: layer-shadows
     title: "Layer-Surface Rect Shadows (Option 1)"

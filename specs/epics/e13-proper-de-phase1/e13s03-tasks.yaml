@@ -1,69 +1,51 @@
 spec: specs/epics/e13-proper-de-phase1/e13s03-foreign-toplevel.md
 story_id: e13s03
 title: 'Foreign toplevel list (ext_foreign_toplevel_list_v1)'
-status: pending
+status: in_progress
 bcps: 5
 tasks:
 - id: e13s03t1
-  description: 'RED: add an inline test requiring the ext_foreign_toplevel_list_v1 global to be registered'
-  verify: cargo test --bin eswm tests::foreign_toplevel_global_registered
-  risk: P0
+  description: 'RED: add an inline test requiring the session identity to export HYPRLAND_INSTANCE_SIGNATURE for the compat socket'
+  verify: cargo test --bin eswm compat_signature
+  risk: P1
   security: low
-  status: failing
+  status: passing
   allure:
-    severity: critical
-    categories: [e13-proper-de-phase1, wayland, foreign-toplevel, tdd-red]
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, tdd-red]
 - id: e13s03t2
-  description: 'GREEN: add ForeignToplevelListState to State, delegate ForeignToplevelListHandler and register the global'
-  verify: 'cargo test --bin eswm tests::foreign_toplevel_global_registered && cargo clippy --all-targets'
-  risk: P0
+  description: 'GREEN: SessionIdentity::with_compat_signature + ipc::compat_signature wired at both identity call sites'
+  verify: 'cargo test --bin eswm compat_signature && cargo clippy --all-targets'
+  risk: P1
   security: low
-  status: failing
+  status: passing
   allure:
-    severity: critical
-    categories: [e13-proper-de-phase1, wayland, foreign-toplevel, tdd-green]
+    severity: high
+    categories: [e13-proper-de-phase1, ipc, tdd-green]
 - id: e13s03t3
-  description: 'RED: add an inline test that a handle is created on window add and sent closed on window remove'
-  verify: cargo test --bin eswm tests::foreign_toplevel_tracks_windows
+  description: 'RED: add inline tests that dispatch focuswindow/closewindow resolve address and class selectors to the matching window id, unknown selectors stay silent'
+  verify: cargo test --bin eswm dispatch_
   risk: P0
-  security: low
-  status: failing
+  security: medium
+  status: passing
   allure:
     severity: critical
-    categories: [e13-proper-de-phase1, wm, foreign-toplevel, tdd-red]
+    categories: [e13-proper-de-phase1, ipc, tdd-red]
 - id: e13s03t4
-  description: 'GREEN: sync handle lifecycle with add_window/remove_window and commit metadata updates'
-  verify: 'cargo test --bin eswm tests::foreign_toplevel_tracks_windows && cargo clippy --all-targets'
+  description: 'GREEN: dispatch-prefix normalization, selector resolution, stable id-based client addresses, real close/focus application with workspace switch; no cross-window activation'
+  verify: 'cargo test --bin eswm dispatch_ && cargo clippy --all-targets'
   risk: P0
-  security: low
-  status: failing
+  security: medium
+  status: passing
   allure:
     severity: critical
-    categories: [e13-proper-de-phase1, wm, foreign-toplevel, tdd-green]
+    categories: [e13-proper-de-phase1, ipc, tdd-green]
 - id: e13s03t5
-  description: 'RED: add an inline test that activate and close requests reach the matching window through wm'
-  verify: cargo test --bin eswm tests::foreign_toplevel_requests_activate_close
-  risk: P0
-  security: medium
-  status: failing
-  allure:
-    severity: critical
-    categories: [e13-proper-de-phase1, wm, foreign-toplevel, tdd-red]
-- id: e13s03t6
-  description: 'GREEN: route activate/close requests through existing wm methods with id lookup; no cross-window activation, no new security findings in affected paths'
-  verify: 'cargo test --bin eswm tests::foreign_toplevel_requests_activate_close && cargo clippy --all-targets'
-  risk: P0
-  security: medium
-  status: failing
-  allure:
-    severity: critical
-    categories: [e13-proper-de-phase1, wm, foreign-toplevel, tdd-green]
-- id: e13s03t7
-  description: 'OPERATOR UAT: connect a foreign-toplevel client and follow story section 18'
+  description: 'OPERATOR UAT: real hyprctl against the live session (clients -j, dispatch focuswindow, dispatch closewindow) per story section 18'
   verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s03-foreign-toplevel.md §18'
   risk: P1
   security: low
   status: failing
   allure:
     severity: high
-    categories: [e13-proper-de-phase1, foreign-toplevel, operator-uat]
+    categories: [e13-proper-de-phase1, ipc, operator-uat]
