@@ -95,8 +95,11 @@ No hardcoded keybinds; empty config = no keybinds. See `config.example.lua` for 
   advertised, so waybar's wlr taskbar and Quickshell's ToplevelManager list
   open windows live with title/app_id/state. The fullscreen state bit is
   sent only to clients bound at version 2+, and the v3 `parent` event is
-  never sent (eswm tracks no toplevel parentage). Lists are read-only for
-  now; taskbar activate/close actions are not yet wired.
+  never sent (eswm tracks no toplevel parentage). Taskbar actions work
+  too: activate (focuses, switching workspace if needed), close, and
+  set/unset maximized/minimized/fullscreen route through the same paths
+  as keyboard input; requests on already-closed windows are ignored, and
+  `set_rectangle` hints are accepted and ignored.
 
 ## Configuration
 
