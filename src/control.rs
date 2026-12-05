@@ -1019,3 +1019,70 @@ mod tests {
         assert_eq!(timeout["id"], 9);
     }
 }
+
+/// e13s03 (re-scoped): in-process commands queued by Lua callbacks and dock
+/// frontends. These run on the compositor thread because they originate
+/// inside it; socket clients use `handle_request` above instead. (The old
+/// hyprctl-compat channel lived here until the Hyprland layer was removed —
+/// one control surface, no translation tax.)
+#[derive(Debug)]
+pub enum CompCmd {
+    /// Reload the Lua config (es.config.reload()).
+    Reload,
+    /// Focus (and un-minimize / switch workspace to) a window — dock activate.
+    FocusWindow(u64),
+    /// Toggle a window's minimized state — dock middle-click.
+    ToggleMinimize(u64),
+    /// Restore default Master/Equal tiling splits on the focused output.
+    ResetTilingSplits,
+}
+
+/// Both ends of the in-process command channel. The sender half is handed to
+/// Lua; the receiver is drained once per tick by the event loop.
+pub struct CommandChannel {
+    pub tx: flume::Sender<CompCmd>,
+    pub rx: flume::Receiver<CompCmd>,
+}
+
+impl CommandChannel {
+    pub fn new() -> Self {
+        let (tx, rx) = flume::unbounded();
+        Self { tx, rx }
+    }
+}
+
+/// Apply one in-process command to live WM state.
+pub fn apply_cmd(state: &mut State, cmd: CompCmd) {
+    match cmd {
+        CompCmd::Reload => {
+            if let Err(err) = state.reload_lua_config() {
+                tracing::warn!("lua config reload failed: {err}");
+            }
+            state.apply_configured_output_positions();
+            crate::queue_config_reloaded(state);
+        }
+        CompCmd::FocusWindow(id) => {
+            // Mirror window.focus above: a window on another workspace gets
+            // its workspace switched first, or the focus silently lands
+            // nowhere and the user thinks the shortcut is broken.
+            let target = state.wm.window(id).map(|w| (w.output, w.workspace));
+            if let Some((output, workspace)) = target
+                && !state.wm.focus_window(id)
+            {
+                state.wm.focus_workspace(output, workspace);
+                state.wm.focus_window(id);
+            }
+            crate::apply_layout(state);
+        }
+        CompCmd::ToggleMinimize(id) => {
+            state.wm.toggle_minimize(id);
+            crate::apply_layout(state);
+        }
+        CompCmd::ResetTilingSplits => {
+            if let Some(output) = state.wm.focused_output_id() {
+                state.wm.reset_tiling_splits(output);
+                crate::apply_layout(state);
+            }
+        }
+    }
+}

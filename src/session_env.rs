@@ -22,18 +22,6 @@ impl SessionIdentity {
         Self { values }
     }
 
-    /// e13s03: also publish the hyprctl-compat instance signature, so the
-    /// real `hyprctl` binary (and Tacit's IPC paths) find eswm's compat
-    /// socket at `$XDG_RUNTIME_DIR/hypr/<sig>/.socket.sock` instead of
-    /// shrugging at a missing Hyprland. The value must match the signature
-    /// `ipc::Ipc::new` was started with — one signature, one socket, no
-    /// guessing games.
-    pub fn with_compat_signature(mut self, signature: &str) -> Self {
-        self.values
-            .insert("HYPRLAND_INSTANCE_SIGNATURE".into(), signature.into());
-        self
-    }
-
     pub fn get(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(String::as_str)
     }
@@ -478,31 +466,18 @@ mod tests {
         assert_eq!(identity.get("XDG_SESSION_DESKTOP"), Some("eswm"));
     }
 
-    // e13s03: the compat signature rides along so `hyprctl` finds eswm.
+    // e13s03: no Hyprland identity leaks into the eswm session. Tacit speaks
+    // esctl/native IPC now; a HYPRLAND_INSTANCE_SIGNATURE pointing at some
+    // compat socket that no longer exists would be a lie with a forwarding
+    // address.
     #[test]
-    fn compat_signature_exports_hyprland_instance_signature() {
-        let identity = super::SessionIdentity::new("eswm-test").with_compat_signature("eswm");
+    fn identity_carries_no_hyprland_signature() {
+        let identity = super::SessionIdentity::new("eswm-test");
         assert_eq!(
             identity.get("HYPRLAND_INSTANCE_SIGNATURE"),
-            Some("eswm"),
-            "hyprctl must be able to locate the compat socket from the session env"
+            None,
+            "eswm session must not advertise a Hyprland identity"
         );
-        // Spawned children inherit it too — Tacit's hyprctl calls ride this.
-        let mut command = std::process::Command::new("true");
-        super::apply_to_command(&identity, &mut command);
-        assert!(
-            command
-                .get_envs()
-                .any(|(name, value)| name == "HYPRLAND_INSTANCE_SIGNATURE"
-                    && value == Some(std::ffi::OsStr::new("eswm"))),
-            "children must inherit the compat signature"
-        );
-        // Portal-broker matching still only cares about the decision keys.
-        let broker = super::PortalBrokerEnv::from_pairs(&[
-            ("WAYLAND_DISPLAY", "eswm-test"),
-            ("XDG_CURRENT_DESKTOP", "eswm"),
-        ]);
-        assert!(broker.matches_identity(&identity));
     }
 
     #[test]

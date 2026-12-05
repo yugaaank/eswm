@@ -4,39 +4,32 @@ set -uo pipefail
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 NAME="${TACIT_COMP_SOCKET:-eswm-test}"
-SIG="${TACIT_COMP_SIG:-eswm}"
-
 export EVT="$RUNTIME_DIR/eswm-${NAME}.events.sock"
 export CTL="$RUNTIME_DIR/eswm-${NAME}.sock"
-export HYPR="$RUNTIME_DIR/hypr/${SIG}"
-export HYPR_CMD="$HYPR/.socket.sock"
-export LEGACY_EVENT="$HYPR/.socket2.sock"
 export LOG="${LOG:-/tmp/opencode/eswm-events.jsonl}"
 export READY_LOG="${READY_LOG:-/tmp/opencode/uat-ready.jsonl}"
 
 usage() {
   cat <<'EOF'
-Usage: start.sh [watch|ready|status|ctl JSON|hcmd TEXT|legacy|help]
+Usage: start.sh [watch|ready|status|ctl JSON|help]
 
   status          print resolved paths and socket modes
   watch           subscribe to the NDJSON event stream (default)
   ready           wait for a fresh listener, then subscribe before the first tick
-  legacy          subscribe to the old .socket2.sock stream
   ctl JSON        send one request to the native control socket
-  hcmd TEXT       send one command to the hyprctl-compat socket
   help            show this text
 
 Examples:
   start.sh status
   start.sh watch
   start.sh ctl '{"id":1,"cmd":"window.list"}'
-  start.sh hcmd 'reload'
+  # day-to-day control is esctl(1): esctl windows / esctl focus <id> / esctl close <id>
 EOF
 }
 
 need_socat() {
   command -v socat >/dev/null 2>&1 || {
-    echo "socat not found (nc -U works for watch/legacy only)" >&2
+    echo "socat not found (nc -U works for watch only)" >&2
     return 1
   }
 }
@@ -58,7 +51,7 @@ probe_control() {
 
 check_sockets() {
   printf 'RUNTIME_DIR=%s\n' "$RUNTIME_DIR"
-  printf 'EVT=%s\nCTL=%s\nHYPR=%s\n\n' "$EVT" "$CTL" "$HYPR"
+  printf 'EVT=%s\nCTL=%s\n\n' "$EVT" "$CTL"
   local bad=0
   for sock in "$EVT" "$CTL"; do
     if [ ! -S "$sock" ]; then
@@ -127,22 +120,11 @@ send_line() {
   printf '%s\n' "$*" | socat - "UNIX-CONNECT:$target"
 }
 
-legacy() {
-  if [ ! -S "$LEGACY_EVENT" ]; then
-    echo "missing socket: $LEGACY_EVENT (is eswm running?)" >&2
-    return 1
-  fi
-  echo "subscribing to $LEGACY_EVENT; Ctrl-C to stop." >&2
-  socat -u "UNIX-CONNECT:$LEGACY_EVENT" -
-}
-
 case "${1:-watch}" in
   status) check_sockets ;;
   watch) watch ;;
   ready) ready ;;
-  legacy) legacy ;;
   ctl) shift; send_line "$CTL" "$@" ;;
-  hcmd) shift; send_line "$HYPR_CMD" "$@" ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

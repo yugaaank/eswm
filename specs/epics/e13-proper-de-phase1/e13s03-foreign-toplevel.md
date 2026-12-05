@@ -13,7 +13,7 @@
 ## 1. Summary
 
 Let shell clients list eswm's managed windows and focus/close them through
-the IPC surface Tacit will migrate to natively (see §5 re-scope note).
+esctl, the native control CLI (see §5 re-scope notes).
 
 ## 2. Problem
 
@@ -23,8 +23,8 @@ clients to discover windows or act on them through eswm.
 
 ## 3. Goal
 
-A shell client running `hyprctl` under the eswm session sees the same window
-list eswm manages and can focus or close a specific window by address.
+A shell client running `esctl` under the eswm session sees the same window
+list eswm manages and can focus or close a specific window by id.
 
 ## 4. Users
 
@@ -33,20 +33,18 @@ list eswm manages and can focus or close a specific window by address.
 
 ## 5. Scope
 
-Re-scoped 2026-12-05 (operator decision): Tacit migrates to eswm-native IPC
-when eswm is complete, so this story delivers the IPC surface Tacit needs
-instead of a Wayland protocol global:
+Re-scoped 2026-12-05 (operator decision, twice): Tacit migrates to
+eswm-native IPC when eswm is complete — and there is no Hyprland layer at
+all. This story therefore delivers esctl and removes the compat layer:
 
-- Session identity exports `HYPRLAND_INSTANCE_SIGNATURE` so the real
-  `hyprctl` binary (and Tacit's existing hyprctl calls) find eswm's compat
-  socket.
-- Compat parser handles `dispatch focuswindow` / `dispatch closewindow`
-  (and `killwindow` as close), resolving Hyprland selectors
-  (`address:0x…`, bare address, `class:…`) to wm window ids.
-- Snapshot clients carry stable wm ids; compat addresses derive from the
-  id so they never silently re-point at a different window.
-- `closewindow` actually closes (it was a no-op replying "ok");
-  `focuswindow` switches workspace when the window lives elsewhere.
+- `src/bin/esctl.rs`: native CLI over the control socket (`state`,
+  `windows`, `focus <id>`, `close <id>`, `workspaces`, `workspace <id>`,
+  `outputs`, raw `cmd` passthrough).
+- Delete `src/ipc.rs` (hyprctl-compat sockets, snapshot, fixtures) and
+  every `HYPRLAND_INSTANCE_SIGNATURE` export; the session identity carries
+  no Hyprland identity.
+- The in-process command channel (Lua reload/dock/splits) moves to
+  `control.rs` unchanged in behaviour.
 
 ## 6. Out of scope
 
@@ -58,7 +56,8 @@ instead of a Wayland protocol global:
   Quickshell actually binds): recorded as future work e17.
 - Maximized/fullscreen request handling beyond state reporting (e13s04 covers
   control parity; client requests already land in e09s05).
-- Tacit-side QML migration onto IPC (separate Tacit change, after eswm).
+- Tacit-side QML migration onto esctl/native IPC (separate Tacit change).
+- Any hyprctl compatibility, in either direction, permanently.
 
 ## 7. Dependencies
 
@@ -94,23 +93,23 @@ truth for the task list.
 
 ## 11. Design
 
-Selector resolution happens once, at the compat parser, against the IPC
-snapshot (which now carries the wm id per client): unknown selectors
-produce no command rather than a guessed focus. The applier only ever
-receives window ids — the same discipline as the native control socket.
+One control dialect: newline-delimited JSON on the native socket
+(`{"id":1,"cmd":"window.focus","args":{"id":7}}`). esctl is a thin, dumb
+client — argument mapping is pure and unit-tested; all policy lives in
+the compositor's existing dispatch.
 
 ## 12. Steps
 
-1. RED: test `session_env::tests::compat_signature_exports_hyprland_instance_signature` requires the export → verify: `cargo test --bin eswm compat_signature`
-2. GREEN: `SessionIdentity::with_compat_signature` + `ipc::compat_signature()` wired at both identity call sites → verify: `cargo test --bin eswm compat_signature && cargo clippy --all-targets`
-3. RED: tests `ipc::tests::dispatch_focuswindow_resolves_address` / `dispatch_closewindow_resolves_class_and_rejects_unknown` require selector routing → verify: `cargo test --bin eswm dispatch_`
-4. GREEN: dispatch-prefix normalization, selector resolution, stable id-based addresses, real close/focus application → verify: `cargo test --bin eswm dispatch_ && cargo clippy --all-targets`
+1. RED: esctl `plan()` mapping tests (native commands, garbage rejection) → verify: `cargo test --bin esctl plan_`
+2. GREEN: `src/bin/esctl.rs` over the native control socket → verify: `cargo test --bin esctl && cargo build`
+3. RED: test `session_env::tests::identity_carries_no_hyprland_signature` requires no Hyprland identity → verify: `cargo test --bin eswm identity_carries_no_hyprland`
+4. GREEN: delete `src/ipc.rs` + fixtures + compat exports; move `CompCmd` channel to `control.rs` → verify: `cargo test && cargo clippy --all-targets`
 5. OPERATOR UAT per §18 → verify: `verify-script: specs/epics/e13-proper-de-phase1/e13s03-foreign-toplevel.md §18`
 
 ## 13. Test plan
 
-Unit: compat signature export, selector resolution (address/class/unknown),
-stable client addresses. Wire: real `hyprctl` against the live session. No CI run.
+Unit: esctl argument mapping, session-identity shape. Wire: real `esctl`
+against the live session. No CI run.
 
 ## 14. Risk
 
@@ -131,26 +130,25 @@ More protocol objects per window; no change to window geometry or focus policy.
 
 ```gherkin
 Feature: Shell window control over IPC
-  Scenario: hyprctl finds eswm
-    Given eswm running on a VT with the session identity installed
-    When a client runs `hyprctl clients -j`
-    Then it lists the managed windows with stable addresses
+  Scenario: esctl lists windows
+    Given eswm running on a VT
+    When a client runs `esctl windows`
+    Then it lists the managed windows with ids, titles and workspaces
 
   Scenario: A shell activates or closes a window
-    Given a client holds a window address from the list
-    When it runs `hyprctl dispatch focuswindow address:0x…`
+    Given a client holds a window id from the list
+    When it runs `esctl focus <id>`
     Then only that window is focused (workspace switched if needed)
-    And an unknown selector changes nothing
+    And `esctl close <id>` closes exactly that window
 ```
 
 ## 18. Verification script (local, no CI)
 
 1. Start eswm on a VT and open two windows.
-2. From a terminal (in or out of the session): `hyprctl clients -j` — confirm both windows with addresses.
-3. `hyprctl dispatch focuswindow address:0x…` for the unfocused window — confirm focus (and workspace) switches to exactly it.
-4. `hyprctl dispatch closewindow address:0x…` — confirm exactly that window closes.
-5. Bonus: check whether Quickshell's Hyprland backend turns on now that
-   `HYPRLAND_INSTANCE_SIGNATURE` is exported (its "cannot connect" warning gone).
+2. From a terminal: `./target/debug/esctl windows` — confirm both windows with ids.
+3. `./target/debug/esctl focus <id>` for the unfocused window — confirm focus (and workspace) switches to exactly it.
+4. `./target/debug/esctl close <id>` — confirm exactly that window closes.
+5. Confirm no Hyprland compat socket exists: `ls $XDG_RUNTIME_DIR/hypr` absent/stale-only.
 6. Record rows PASS_OPERATOR or explicit N/A in a verification YAML.
 
 ## 19. Definition of done

@@ -86,7 +86,7 @@ use tracing::{debug, error, info, trace, warn};
 
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use crate::{send_frames_surface_tree, State, clip::ClippedSurfaceElement, rounded_surface::{AsGlRenderer, RoundedElement}, wm, ipc, lua_state};
+use crate::{send_frames_surface_tree, State, clip::ClippedSurfaceElement, rounded_surface::{AsGlRenderer, RoundedElement}, wm, lua_state};
 use crate::wm::border_frame;
 
 type UdevRenderer<'a> = MultiRenderer<
@@ -421,8 +421,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // Announce the session before any client can ask a portal where it lives.
     // The guard restores only our own values on every exit path; a clean quit
     // is the common one, but an early error must not strand a stale display.
-    let identity = crate::session_env::SessionIdentity::new(&crate::socket_name())
-        .with_compat_signature(&crate::ipc::compat_signature());
+    let identity = crate::session_env::SessionIdentity::new(&crate::socket_name());
     let _session_scope = crate::session_env::SessionScope::install(identity.clone());
     let export_scope = crate::session_env::export_to_user_session(&identity);
     if export_scope.is_some() {
@@ -868,18 +867,14 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         Err(err) => tracing::warn!("event socket disabled: {err}"),
     }
 
-// IPC command channel (hyprctl compat). No Lua here: the DRM path does not
-// initialize the historical Hyprland/Tacit compatibility path.
-let sig = ipc::compat_signature();
-state.ipc = Some(ipc::Ipc::new(sig));
+// In-process command channel for Lua callbacks (reload, dock, splits).
+state.commands = Some(crate::control::CommandChannel::new());
 
 // Lua config API (es.dsp.exec_cmd, es.bind, etc.)
 let lua = crate::lua_state::init().unwrap_or_else(|_| mlua::Lua::new());
-let snapshot = state.ipc.as_ref().unwrap().snapshot.clone();
-let cmd_tx = state.ipc.as_ref().unwrap().cmd_tx.clone();
+let cmd_tx = state.commands.as_ref().unwrap().tx.clone();
 if let Err(e) = crate::lua_state::register_api(
     &lua,
-    snapshot,
     &cmd_tx,
     state.lua_keybinds.clone(),
     state.lua_hooks.clone(),
@@ -908,12 +903,9 @@ state.lua_config_path = Some(lua_config_path.clone());
 // failed startup attempt must not survive into this one.
 crate::lua_state::clear_window_rules(&state.window_rules);
 if lua_config_path.exists()
-    && let Some(lua) = &state.lua {
-        let snapshot = state.ipc.as_ref().unwrap().snapshot.clone();
-        let cmd_tx = state.ipc.as_ref().unwrap().cmd_tx.clone();
-        if let Err(e) = crate::lua_state::_do_file(lua, lua_config_path.to_str().unwrap(), snapshot, &cmd_tx) {
-            tracing::warn!("Failed to load Lua config {}: {e}", lua_config_path.display());
-        }
+    && let Some(lua) = &state.lua
+    && let Err(e) = crate::lua_state::_do_file(lua, lua_config_path.to_str().unwrap()) {
+        tracing::warn!("Failed to load Lua config {}: {e}", lua_config_path.display());
     }
     // Rules must be in the WM before the first client commits; otherwise a
     // configured app_id lands on the default workspace like a lost parcel.
@@ -937,28 +929,24 @@ if lua_config_path.exists()
 
     while !state.udev.as_ref().unwrap().quit.load(Ordering::SeqCst) {
         crate::control::drain(&mut state);
-// Drain IPC commands (hyprctl compat)
-let cmds: Vec<crate::ipc::CompCmd> = if let Some(ipc) = &state.ipc {
+// Drain in-process commands queued by Lua (reload, dock, splits).
+let cmds: Vec<crate::control::CompCmd> = if let Some(channel) = &state.commands {
     let mut cmds = Vec::new();
-    while let Ok(cmd) = ipc.cmd_rx.try_recv() {
+    while let Ok(cmd) = channel.rx.try_recv() {
         cmds.push(cmd);
     }
     cmds
 } else {
     Vec::new()
 };
-let ipc_opt = state.ipc.take();
-if let Some(ref ipc) = ipc_opt {
+let channel_opt = state.commands.take();
+if channel_opt.is_some() {
     for cmd in cmds {
-        ipc::apply_cmd(&mut state, ipc, cmd);
+        crate::control::apply_cmd(&mut state, cmd);
     }
 }
-state.ipc = ipc_opt;
-// Keep the hyprctl-compat snapshot in step with the live output model.
-// Without this the j/monitors reply described a single fictional "winit"
-// screen forever, no matter what was plugged in.
-ipc::refresh_snapshot(&state);
-// e09s03t9: publish the tick's transitions after control and IPC have had
+state.commands = channel_opt;
+// e09s03t9: publish the tick's transitions after control commands have had
 // their say. Late arrivals wait for the next bus instead of sneaking into
 // an already-numbered batch.
 crate::flush_events(&mut state);

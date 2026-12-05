@@ -5,8 +5,8 @@ status: in_progress
 bcps: 5
 tasks:
 - id: e13s03t1
-  description: 'RED: add an inline test requiring the session identity to export HYPRLAND_INSTANCE_SIGNATURE for the compat socket'
-  verify: cargo test --bin eswm compat_signature
+  description: 'RED: add esctl plan() mapping tests (native commands, garbage rejection, no hyprctl dialect)'
+  verify: cargo test --bin esctl plan_
   risk: P1
   security: low
   status: passing
@@ -14,8 +14,8 @@ tasks:
     severity: high
     categories: [e13-proper-de-phase1, ipc, tdd-red]
 - id: e13s03t2
-  description: 'GREEN: SessionIdentity::with_compat_signature + ipc::compat_signature wired at both identity call sites'
-  verify: 'cargo test --bin eswm compat_signature && cargo clippy --all-targets'
+  description: 'GREEN: src/bin/esctl.rs CLI over the native control socket (state/windows/focus/close/workspaces/workspace/outputs/cmd passthrough)'
+  verify: 'cargo test --bin esctl && cargo build'
   risk: P1
   security: low
   status: passing
@@ -23,17 +23,17 @@ tasks:
     severity: high
     categories: [e13-proper-de-phase1, ipc, tdd-green]
 - id: e13s03t3
-  description: 'RED: add inline tests that dispatch focuswindow/closewindow resolve address and class selectors to the matching window id, unknown selectors stay silent'
-  verify: cargo test --bin eswm dispatch_
-  risk: P0
-  security: medium
+  description: 'RED: add a test that the session identity carries no HYPRLAND_INSTANCE_SIGNATURE'
+  verify: cargo test --bin eswm identity_carries_no_hyprland
+  risk: P1
+  security: low
   status: passing
   allure:
-    severity: critical
+    severity: high
     categories: [e13-proper-de-phase1, ipc, tdd-red]
 - id: e13s03t4
-  description: 'GREEN: dispatch-prefix normalization, selector resolution, stable id-based client addresses, real close/focus application with workspace switch; no cross-window activation'
-  verify: 'cargo test --bin eswm dispatch_ && cargo clippy --all-targets'
+  description: 'GREEN: delete src/ipc.rs hyprctl-compat layer + fixtures + compat exports; move CompCmd channel to control.rs; no cross-window activation, no new security findings'
+  verify: 'cargo test && cargo clippy --all-targets'
   risk: P0
   security: medium
   status: passing
@@ -41,7 +41,7 @@ tasks:
     severity: critical
     categories: [e13-proper-de-phase1, ipc, tdd-green]
 - id: e13s03t5
-  description: 'OPERATOR UAT: real hyprctl against the live session (clients -j, dispatch focuswindow, dispatch closewindow) per story section 18'
+  description: 'OPERATOR UAT: real esctl against the live session (windows, focus, close) per story section 18'
   verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s03-foreign-toplevel.md §18'
   risk: P1
   security: low

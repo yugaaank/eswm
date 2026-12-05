@@ -1,6 +1,6 @@
 // Minimal Lua embed for eswm config API (M3/M4).
 // Provides: Lua state init, API registration, and do_file/do_chunk.
-// Bridges `Snapshot` and `CompCmd` so Lua scripts can keybind, reload,
+// Bridges `CompCmd` so Lua scripts can keybind, reload,
 // and query state — matching Hyprland's `hl.bind`, `hl.define_submap`, `hl.dsp.*`, `hl.config{}`.
 
 use std::cell::RefCell;
@@ -272,8 +272,7 @@ pub(crate) fn drain_window_rules(wm: &mut WindowManager, rules: &WindowRules) {
 pub(crate) fn reload_lua_config(
     lua: &Lua,
     path: &Path,
-    snapshot: Arc<Mutex<crate::ipc::Snapshot>>,
-    cmd_tx: &Sender<crate::ipc::CompCmd>,
+    _cmd_tx: &Sender<crate::control::CompCmd>,
     keybinds: &Arc<Mutex<Vec<Keybind>>>,
     hooks: &EventHooks,
     rules: &WindowRules,
@@ -291,7 +290,7 @@ pub(crate) fn reload_lua_config(
         hooks.lock().unwrap().clear();
         rules.lock().unwrap().clear();
     }
-    if let Err(err) = _do_file(lua, path, snapshot, cmd_tx) {
+    if let Err(err) = _do_file(lua, path) {
         *keybinds.lock().unwrap() = old_keybinds;
         *hooks.lock().unwrap() = old_hooks;
         *rules.lock().unwrap() = old_rules;
@@ -520,7 +519,7 @@ fn apply_config_values(
 /// Registers `es` table with `bind`, `define_submap`, `dsp`, `config` submodules,
 /// plus `is_file_exists` and `safe_require` helpers.
 /// 
-/// Also injects `snapshot` (Arc<Mutex<Snapshot>>) and `cmd_tx` (Sender<CompCmd>)
+/// Also injects `cmd_tx` (Sender<CompCmd>)
 /// as upvalues so Lua scripts can query/compose state.
 pub fn init() -> Result<Lua, mlua::Error> {
     let lua = Lua::new();
@@ -652,7 +651,7 @@ fn parse_keybind_string(keybind: &str) -> (Vec<String>, String) {
 /// Adds the `es` table with submodules: `bind`, `define_submap`, `dsp`, `config`,
 /// plus helpers `is_file_exists` and `safe_require`.
 /// 
-/// `snapshot` is shared with the IPC layer (Arc<Mutex<Snapshot>>).
+/// `cmd_tx` is shared with the compositor command channel.
 /// `cmd_tx` is a flume sender for CompCmd; these are injected as upvalues.
 /// `lua_keybinds` is shared with the compositor so keybinds defined in Lua
 /// are checked during key event processing.
@@ -663,8 +662,7 @@ fn parse_keybind_string(keybind: &str) -> (Vec<String>, String) {
 #[allow(clippy::too_many_arguments)]
 pub fn register_api(
     lua: &Lua,
-    _snapshot: Arc<std::sync::Mutex<crate::ipc::Snapshot>>,
-    cmd_tx: &Sender<crate::ipc::CompCmd>,
+    cmd_tx: &Sender<crate::control::CompCmd>,
     lua_keybinds: Arc<std::sync::Mutex<Vec<Keybind>>>,
     lua_hooks: EventHooks,
     window_rules: WindowRules,
@@ -1111,7 +1109,7 @@ pub fn register_api(
     // same action serves Lua, keybinds, and the control socket.
     let cmd_reset_splits = cmd_tx.clone();
     let dsp_reset_tiling_splits = lua.create_function(move |_, _: ()| -> Result<(), mlua::Error> {
-        let _ = cmd_reset_splits.send(crate::ipc::CompCmd::ResetTilingSplits);
+        let _ = cmd_reset_splits.send(crate::control::CompCmd::ResetTilingSplits);
         Ok(())
     })?;
     dsp_table.set("reset_tiling_splits", dsp_reset_tiling_splits)?;
@@ -1142,13 +1140,13 @@ pub fn register_api(
     dock.set("entries", dock_entries_fn)?;
     let cmd_activate = cmd_tx.clone();
     let dock_activate = lua.create_function(move |_, id: u64| -> Result<(), mlua::Error> {
-        let _ = cmd_activate.send(crate::ipc::CompCmd::FocusWindow(id));
+        let _ = cmd_activate.send(crate::control::CompCmd::FocusWindow(id));
         Ok(())
     })?;
     dock.set("activate", dock_activate)?;
     let cmd_toggle = cmd_tx.clone();
     let dock_toggle = lua.create_function(move |_, id: u64| -> Result<(), mlua::Error> {
-        let _ = cmd_toggle.send(crate::ipc::CompCmd::ToggleMinimize(id));
+        let _ = cmd_toggle.send(crate::control::CompCmd::ToggleMinimize(id));
         Ok(())
     })?;
     dock.set("toggle_minimize", dock_toggle)?;
@@ -1161,7 +1159,7 @@ pub fn register_api(
     // Create config table outside closures to avoid lifetime issues
     let config = lua.create_table()?;
     config.set("reload", lua.create_function(move |_, _: ()| -> Result<(), mlua::Error> {
-        let _ = reload_tx.send(crate::ipc::CompCmd::Reload);
+        let _ = reload_tx.send(crate::control::CompCmd::Reload);
         Ok(())
     })?)?;
     config.set("notify", lua.create_function(move |_, _msg: String| -> Result<(), mlua::Error> {
@@ -1213,16 +1211,14 @@ pub fn register_api(
 
 /// Do a Lua script file, with API already registered.
 /// 
-/// `snapshot` and `cmd_tx` are shared with the IPC layer.
-pub fn _do_file(lua: &Lua, script_path: &str, _snapshot: Arc<std::sync::Mutex<crate::ipc::Snapshot>>, _cmd_tx: &Sender<crate::ipc::CompCmd>) -> Result<(), mlua::Error> {
+pub fn _do_file(lua: &Lua, script_path: &str) -> Result<(), mlua::Error> {
     let source = std::fs::read_to_string(script_path)?;
     lua.load(&source).exec()
 }
 
 /// Do a Lua chunk (string), with API already registered.
 /// 
-/// `snapshot` and `cmd_tx` are shared with the IPC layer.
-pub fn _do_chunk(lua: &Lua, source: &str, _snapshot: Arc<std::sync::Mutex<crate::ipc::Snapshot>>, _cmd_tx: &Sender<crate::ipc::CompCmd>) -> Result<(), mlua::Error> {
+pub fn _do_chunk(lua: &Lua, source: &str) -> Result<(), mlua::Error> {
     lua.load(source).exec()
 }
 #[cfg(test)]
@@ -1233,7 +1229,7 @@ mod tests {
     use serde_json::json;
     use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex}};
 
-    type TestApi = (Lua, Arc<Mutex<Vec<Keybind>>>, Arc<Mutex<InputConfig>>, Rc<RefCell<DecorationConfig>>, flume::Receiver<crate::ipc::CompCmd>);
+    type TestApi = (Lua, Arc<Mutex<Vec<Keybind>>>, Arc<Mutex<InputConfig>>, Rc<RefCell<DecorationConfig>>, flume::Receiver<crate::control::CompCmd>);
     fn test_api() -> TestApi {
         test_api_with_extras().0
     }
@@ -1248,9 +1244,8 @@ mod tests {
         (api, hooks, rules)
     }
 
-    fn test_api_with_reload() -> (TestApi, EventHooks, WindowRules, flume::Sender<crate::ipc::CompCmd>) {
+    fn test_api_with_reload() -> (TestApi, EventHooks, WindowRules, flume::Sender<crate::control::CompCmd>) {
         let lua = init().expect("lua init");
-        let snapshot = Arc::new(Mutex::new(crate::ipc::Snapshot::default()));
         let (cmd_tx, cmd_rx) = flume::unbounded();
         let keybinds = Arc::new(Mutex::new(Vec::new()));
         let decoration = Rc::new(RefCell::new(DecorationConfig::default()));
@@ -1260,7 +1255,6 @@ mod tests {
         let rules = Arc::new(Mutex::new(Vec::new()));
         register_api(
             &lua,
-            snapshot,
             &cmd_tx,
             keybinds.clone(),
             hooks.clone(),
@@ -1305,7 +1299,7 @@ mod tests {
         lua.load("es.dsp.reset_tiling_splits()")
             .exec()
             .expect("reset tiling splits");
-        assert!(matches!(cmd_rx.try_recv(), Ok(crate::ipc::CompCmd::ResetTilingSplits)));
+        assert!(matches!(cmd_rx.try_recv(), Ok(crate::control::CompCmd::ResetTilingSplits)));
     }
 
     #[test]
@@ -1973,7 +1967,7 @@ mod tests {
         .expect("write first config");
         reload_lua_config(
             &lua, &path,
-            Arc::new(Mutex::new(crate::ipc::Snapshot::default())), &cmd_tx,
+            &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
         )
         .expect("first load");
@@ -1992,7 +1986,7 @@ mod tests {
         .expect("write second config");
         reload_lua_config(
             &lua, &path,
-            Arc::new(Mutex::new(crate::ipc::Snapshot::default())), &cmd_tx,
+            &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
         )
         .expect("second load");
@@ -2021,7 +2015,7 @@ mod tests {
         .expect("write good config");
         reload_lua_config(
             &lua, &path,
-            Arc::new(Mutex::new(crate::ipc::Snapshot::default())), &cmd_tx,
+            &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
         )
         .expect("first load");
@@ -2037,7 +2031,7 @@ mod tests {
         .expect("write bad config");
         let err = reload_lua_config(
             &lua, &path,
-            Arc::new(Mutex::new(crate::ipc::Snapshot::default())), &cmd_tx,
+            &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
         )
         .expect_err("bad config must fail");
@@ -2054,7 +2048,7 @@ mod tests {
     fn config_reload_lua_command_queues_reload() {
         let ((lua, _keybinds, _input_config, _decoration, cmd_rx), _hooks, _rules, _cmd_tx) = test_api_with_reload();
         lua.load("es.config.reload()").exec().expect("reload command");
-        assert!(matches!(cmd_rx.try_recv(), Ok(crate::ipc::CompCmd::Reload)));
+        assert!(matches!(cmd_rx.try_recv(), Ok(crate::control::CompCmd::Reload)));
     }
 
     // e09s04t6: unimplemented Lua names must fail loudly, not smile and lie.
@@ -2109,7 +2103,6 @@ mod tests {
         let decoration = Rc::new(RefCell::new(DecorationConfig::standard()));
         register_api(
             &lua,
-            Arc::new(Mutex::new(crate::ipc::Snapshot::default())),
             &cmd_tx,
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(Vec::new())),

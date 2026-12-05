@@ -215,7 +215,7 @@ Architecture overview: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (Mermaid d
 - `src/anim.rs`: fixed 150 ms linear animation clock, presence (fade/scale/slide) and workspace-slide motions, render-only.
 - `src/lua_state.rs`: Lua API: `es.bind`, `es.bind_cmd`, `es.config`, `es.dsp.*`.
 - `src/control.rs`: native control socket (`$XDG_RUNTIME_DIR/eswm-<wayland-display>.sock`), newline-delimited JSON.
-- `src/ipc.rs`: hyprctl-compatible socket + `eswm-<wayland-display>.events.sock` NDJSON event stream.
+- `src/bin/esctl.rs`: `esctl` CLI over the native control socket (`esctl windows|focus <id>|close <id>|workspace <id>`, …). The NDJSON event stream lives at `eswm-<wayland-display>.events.sock` (see `src/control.rs`).
 
 Keybinds and autostart are configured entirely in Lua (`~/.config/eswm/config.lua`); there are no hardcoded keybinds and no JSON config.
 

@@ -17,7 +17,6 @@ mod clip;
 mod control;
 mod edid;
 mod glyph;
-mod ipc;
 mod lua_state;
 mod pixel;
 mod rounded_surface;
@@ -27,7 +26,6 @@ mod shadow;
 mod udev;
 mod wm;
 use control::EventKind;
-use ipc::Ipc;
 use serde_json::json;
 
 use smithay::{
@@ -751,22 +749,22 @@ impl State {
         }
     }
 
-    /// Both `es.config.reload()` and the compat socket reload land here. A
-    /// failed Lua file restores binds, hooks, rules and config values before
-    /// the caller emits the legacy reload signal.
+    /// `es.config.reload()` lands here via the in-process command channel.
+    /// A failed Lua file restores binds, hooks, rules and config values
+    /// before the caller queues the reload event.
     pub(crate) fn reload_lua_config(&mut self) -> Result<(), String> {
         let path = self
             .lua_config_path
             .clone()
             .ok_or_else(|| "no lua config path".to_string())?;
         let lua = self.lua.clone().ok_or_else(|| "no lua state".to_string())?;
-        let (snapshot, cmd_tx) = self
-            .ipc
+        let cmd_tx = self
+            .commands
             .as_ref()
-            .map(|ipc| (ipc.snapshot.clone(), ipc.cmd_tx.clone()))
-            .ok_or_else(|| "no IPC channel".to_string())?;
+            .map(|channel| channel.tx.clone())
+            .ok_or_else(|| "no command channel".to_string())?;
         let result = lua_state::reload_lua_config(
-            &lua, &path, snapshot, &cmd_tx,
+            &lua, &path, &cmd_tx,
             &self.lua_keybinds, &self.lua_hooks, &self.window_rules,
             &self.decoration, &self.input_config,
         );
@@ -1652,8 +1650,8 @@ pub(crate) struct State {
     // stays the authoritative tag; this is the fast path for focus/render.
     pub toplevels: std::collections::BTreeMap<wm::WindowId, ToplevelSurface>,
     pub dh: DisplayHandle,
-    // M2: IPC-backed state; snapshot is rebuilt from the shell state each loop iteration
-    ipc: Option<Ipc>,
+    // In-process command channel (Lua reload/dock/splits); drained per tick.
+    commands: Option<control::CommandChannel>,
     // M3: Lua state with Hyprland config API (es.bind, es.define_submap, es.dsp.*, es.config{}, etc.)
     lua: Option<mlua::Lua>,
     // Keybinds defined via Lua es.bind(); checked during key event processing
@@ -1889,7 +1887,7 @@ fn new_state(
         wm,
         toplevels: std::collections::BTreeMap::new(),
         dh: dh.clone(),
-        ipc: None,
+        commands: None,
         lua: None,
         udev: None,
         handle: None,
@@ -2242,8 +2240,7 @@ fn spawn_program(prog: &str, args: &[&str]) -> std::io::Result<u32> {
     let log = open_spawn_log_file(&log_path).ok();
     let terminal = spawn_terminal_name();
 
-    let identity = session_env::SessionIdentity::new(&socket_name())
-        .with_compat_signature(&crate::ipc::compat_signature());
+    let identity = session_env::SessionIdentity::new(&socket_name());
     let mut command = Command::new(prog);
     command
         .args(args)
@@ -2513,15 +2510,13 @@ mod tests {
     }
 
     #[test]
-    fn config_reload_legacy_emission_survives() {
+    fn config_reload_queues_event_even_when_file_missing() {
         let mut state = clean_state();
         state.lua_config_path = Some(PathBuf::from("/tmp/eswm-config-reload-legacy-absent.lua"));
-        let ipc = crate::ipc::Ipc::new("test".into());
-        let mut legacy = ipc.sinks.subscribe_for_test();
-        crate::ipc::apply_cmd(&mut state, &ipc, crate::ipc::CompCmd::Reload);
-        let mut line = String::new();
-        BufReader::new(&mut legacy).read_line(&mut line).expect("legacy line");
-        assert_eq!(line, "configreloaded>>\n");
+        state.commands = Some(crate::control::CommandChannel::new());
+        crate::control::apply_cmd(&mut state, crate::control::CompCmd::Reload);
+        // The reload event is queued even though the Lua file is absent:
+        // subscribers hear about the attempt exactly once, win or lose.
         assert!(queued_layer_events(&state)
             .iter()
             .any(|(kind, _)| *kind == EventKind::ConfigReloaded));
