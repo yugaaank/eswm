@@ -541,4 +541,47 @@ mod tests {
             "opens/updates come first, closes after, unchanged windows silent"
         );
     }
+
+    #[test]
+    fn foreign_mode_for_request_preserves_placement() {
+        use crate::wm::{ClientMode, Placement, Presentation};
+        let tiled = ClientMode::new(Placement::Tiled, Presentation::Normal);
+        assert_eq!(
+            mode_for_request(tiled, PresentationRequest::SetMaximized),
+            ClientMode::new(Placement::Tiled, Presentation::Maximized)
+        );
+        assert_eq!(
+            mode_for_request(tiled, PresentationRequest::SetFullscreen),
+            ClientMode::new(Placement::Tiled, Presentation::Fullscreen)
+        );
+        let floating_max = ClientMode::new(Placement::Floating, Presentation::Maximized);
+        assert_eq!(
+            mode_for_request(floating_max, PresentationRequest::UnsetMaximized),
+            ClientMode::new(Placement::Floating, Presentation::Normal),
+            "unset keeps the placement, clears only the presentation"
+        );
+        let fullscreen = ClientMode::new(Placement::Tiled, Presentation::Fullscreen);
+        assert_eq!(
+            mode_for_request(fullscreen, PresentationRequest::UnsetMaximized),
+            fullscreen,
+            "a stray maximize-unset must not un-fullscreen the window"
+        );
+        assert_eq!(
+            mode_for_request(floating_max, PresentationRequest::UnsetFullscreen),
+            floating_max,
+            "a stray fullscreen-unset must not un-maximize the window"
+        );
+        assert_eq!(
+            mode_for_request(fullscreen, PresentationRequest::UnsetFullscreen),
+            tiled
+        );
+    }
+
+    #[test]
+    fn foreign_minimize_guard_toggles_only_on_change() {
+        assert!(should_toggle_minimize(false, true));
+        assert!(should_toggle_minimize(true, false));
+        assert!(!should_toggle_minimize(true, true), "set on set changes nothing");
+        assert!(!should_toggle_minimize(false, false), "unset on unset changes nothing");
+    }
 }
