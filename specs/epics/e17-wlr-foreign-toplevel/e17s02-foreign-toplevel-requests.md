@@ -207,6 +207,13 @@ Operator (live DRM, VT only), rows PENDING_OPERATOR until recorded:
 | 3 | Taskbar maximize/minimize toggles take effect and the entry’s state follows | PENDING_OPERATOR |
 | 4 | Works at the client’s bound version (v1 Quickshell: no fullscreen claim needed; v2+ fullscreen request if the client offers it) | PENDING_OPERATOR |
 
+Code-complete 2026-12-06 on branch `e17-wlr-foreign-toplevel`, operator
+§18 pending: RED/GREEN pairs `0f1a173`/`39a36ab` (routing helpers +
+activate/inert dispatch), `7d98ddf`/`bc739a3` (close/presentation
+fixtures + routing), docs `54b5449`. Preflight green: clippy
+`--all-targets` (baseline warnings only), 436 inline tests, build.
+Task t6 stays failing until the operator records the §18 rows above.
+
 ## 19. Definition of done
 
 - [ ] Pure routing helpers tested; Dispatch routes all requests.
