@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::anim::{self, Presence};
 use crate::control::{EventBus, EventKind};
@@ -1734,11 +1734,17 @@ impl WindowManager {
         // Clients commit metadata on every frame; only changes are events.
         if title_changed {
             let title = self.windows.get(&id).map(|w| w.title.clone()).unwrap_or_default();
-            self.events.queue(EventKind::WindowTitle, json!({"id": id, "title": title}));
+            self.events.queue(
+                EventKind::WindowTitle,
+                self.window_state_data(id, json!({"id": id, "title": title})),
+            );
         }
         if class_changed {
             let class = self.windows.get(&id).map(|w| w.app_id.clone()).unwrap_or_default();
-            self.events.queue(EventKind::WindowClass, json!({"id": id, "class": class}));
+            self.events.queue(
+                EventKind::WindowClass,
+                self.window_state_data(id, json!({"id": id, "class": class})),
+            );
         }
         true
     }
@@ -2260,15 +2266,41 @@ impl WindowManager {
         self.workspaces.get_mut(&workspace)?.focused = Some(id);
         // One open stage only: a later mapped commit has the same id and
         // coalesces into this frame rather than shouting twice.
-        self.events.queue(EventKind::WindowOpen, json!({"id": id}));
+        self.events
+            .queue(EventKind::WindowOpen, self.window_state_data(id, json!({"id": id})));
         self.focus_window(id);
         self.arrange_output(output);
         Some(id)
     }
 
+    /// e13s04: additive state fields merged into every window event payload
+    /// (`focused`, `mapped`, `maximized`, `fullscreen`). Computed from the
+    /// live window at queue time; a vanished window reports all-false rather
+    /// than inventing state. Old subscribers keep parsing — new keys only.
+    pub(crate) fn window_state_data(&self, id: WindowId, mut data: Value) -> Value {
+        let (focused, mapped, maximized, fullscreen) = match self.windows.get(&id) {
+            Some(window) => (
+                self.focused == Some(id),
+                window.mapped && !window.minimized,
+                window.mode.presentation == Presentation::Maximized,
+                window.mode.presentation == Presentation::Fullscreen,
+            ),
+            None => (false, false, false, false),
+        };
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("focused".into(), focused.into());
+            obj.insert("mapped".into(), mapped.into());
+            obj.insert("maximized".into(), maximized.into());
+            obj.insert("fullscreen".into(), fullscreen.into());
+        }
+        data
+    }
+
     pub fn remove_window(&mut self, id: WindowId) -> Option<Window> {
+        // Capture the close payload before removal, while state still exists.
+        let close_data = self.window_state_data(id, json!({"id": id}));
         let window = self.windows.remove(&id)?;
-        self.events.queue(EventKind::WindowClose, json!({"id": id}));
+        self.events.queue(EventKind::WindowClose, close_data);
         self.dirty = true;
         if let Some(workspace) = self.workspaces.get_mut(&window.workspace) {
             workspace.windows.retain(|window_id| *window_id != id);
@@ -2323,7 +2355,10 @@ impl WindowManager {
         self.focused = Some(id);
         self.focus_history.retain(|w| *w != id);
         self.focus_history.insert(0, id);
-        self.events.queue(EventKind::WindowActive, json!({"id": id}));
+        self.events.queue(
+            EventKind::WindowActive,
+            self.window_state_data(id, json!({"id": id})),
+        );
         if let Some(active) = self.focused_output_id()
             && Some(active) != before_output
         {
@@ -2360,8 +2395,10 @@ impl WindowManager {
             window_state.target_rect = Rect::default();
             window_state.geometry_motion = None;
         }
-        self.events
-            .queue(EventKind::WindowWorkspace, json!({"id": id, "workspace": workspace}));
+        self.events.queue(
+            EventKind::WindowWorkspace,
+            self.window_state_data(id, json!({"id": id, "workspace": workspace})),
+        );
         let moved_output = window.output;
         self.clear_focus_on_output(moved_output);
         // Keep keyboard focus alive via MRU (the moved window left the active
@@ -2471,8 +2508,10 @@ impl WindowManager {
             return false;
         };
         let mode_name = if minimized { "minimized" } else { "normal" };
-        self.events
-            .queue(EventKind::WindowMode, json!({"id": id, "mode": mode_name}));
+        self.events.queue(
+            EventKind::WindowMode,
+            self.window_state_data(id, json!({"id": id, "mode": mode_name})),
+        );
         // e15s02: minimize/restore are presence transitions, not instant
         // visibility flips. State and focus rules below stay unchanged.
         // A slide, not a fade: the window drops below the output and returns.
@@ -2635,8 +2674,10 @@ impl WindowManager {
         let output = window.output;
         self.arrange_output(output);
         if changed {
-            self.events
-                .queue(EventKind::WindowMode, json!({"id": id, "mode": mode.mode_name()}));
+            self.events.queue(
+                EventKind::WindowMode,
+                self.window_state_data(id, json!({"id": id, "mode": mode.mode_name()})),
+            );
         }
         true
     }
@@ -3410,8 +3451,8 @@ mod tests {
         assert_eq!(
             window_events(&manager),
             vec![
-                (EventKind::WindowOpen, json!({"id": id})),
-                (EventKind::WindowActive, json!({"id": id})),
+                (EventKind::WindowOpen, json!({"id": id, "focused": false, "mapped": true, "maximized": false, "fullscreen": false})),
+                (EventKind::WindowActive, json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
             ]
         );
     }
@@ -3424,7 +3465,7 @@ mod tests {
         assert!(manager.remove_window(id).is_some());
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowClose, json!({"id": id}))]
+            vec![(EventKind::WindowClose, json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
         );
     }
 
@@ -3437,7 +3478,7 @@ mod tests {
         assert!(manager.focus_window(first));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowActive, json!({"id": first}))]
+            vec![(EventKind::WindowActive, json!({"id": first, "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
         );
         assert!(second != first, "two windows must have distinct ids");
         let _ = manager.events.flush();
@@ -3454,8 +3495,8 @@ mod tests {
         assert_eq!(
             window_events(&manager),
             vec![
-                (EventKind::WindowTitle, json!({"id": id, "title": "new"})),
-                (EventKind::WindowClass, json!({"id": id, "class": "firefox"})),
+                (EventKind::WindowTitle, json!({"id": id, "title": "new", "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
+                (EventKind::WindowClass, json!({"id": id, "class": "firefox", "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
             ]
         );
         let _ = manager.events.flush();
@@ -3474,7 +3515,7 @@ mod tests {
         assert!(manager.set_mode(id, ClientMode::fullscreen()));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowMode, json!({"id": id, "mode": "fullscreen"}))]
+            vec![(EventKind::WindowMode, json!({"id": id, "mode": "fullscreen", "focused": true, "mapped": true, "maximized": false, "fullscreen": true}))]
         );
         let _ = manager.events.flush();
         assert!(manager.set_mode(id, ClientMode::fullscreen()));
@@ -3489,13 +3530,13 @@ mod tests {
         assert!(manager.toggle_minimize(id));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowMode, json!({"id": id, "mode": "minimized"}))]
+            vec![(EventKind::WindowMode, json!({"id": id, "mode": "minimized", "focused": true, "mapped": false, "maximized": false, "fullscreen": false}))]
         );
         let _ = manager.events.flush();
         assert!(manager.toggle_minimize(id));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowMode, json!({"id": id, "mode": "normal"}))]
+            vec![(EventKind::WindowMode, json!({"id": id, "mode": "normal", "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
         );
     }
 
@@ -3508,7 +3549,7 @@ mod tests {
         assert!(manager.move_window_to_workspace(id, 2));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowWorkspace, json!({"id": id, "workspace": 2}))]
+            vec![(EventKind::WindowWorkspace, json!({"id": id, "workspace": 2, "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
         );
     }
 
@@ -3612,7 +3653,7 @@ mod tests {
         assert_eq!(
             output_events(&manager),
             vec![
-                (EventKind::WindowActive, json!({"id": second_window})),
+                (EventKind::WindowActive, json!({"id": second_window, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
                 (EventKind::MonitorActive, json!({"id": second})),
             ]
         );

@@ -848,10 +848,12 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
         .map(|w| w.app_id.clone())
         .filter(|class| !class.is_empty())
     {
-        state
-            .wm
-            .events
-            .queue(EventKind::WindowClass, json!({"id": id, "class": class}));
+        state.wm.events.queue(
+            EventKind::WindowClass,
+            state
+                .wm
+                .window_state_data(id, json!({"id": id, "class": class})),
+        );
     }
     with_states(surface, |states| {
         states.data_map.insert_if_missing(|| id);
@@ -2597,9 +2599,9 @@ mod tests {
         // photocopier, not a choose-your-own-adventure novel.
         let expected = vec![
             json!({"seq": 1, "kind": "monitor_added", "data": {"id": output, "name": "winit"}}),
-            json!({"seq": 2, "kind": "window_open", "data": {"id": id}}),
-            json!({"seq": 3, "kind": "window_active", "data": {"id": id}}),
-            json!({"seq": 4, "kind": "window_title", "data": {"id": id, "title": "final"}}),
+            json!({"seq": 2, "kind": "window_open", "data": {"id": id, "focused": false, "mapped": true, "maximized": false, "fullscreen": false}}),
+            json!({"seq": 3, "kind": "window_active", "data": {"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false}}),
+            json!({"seq": 4, "kind": "window_title", "data": {"id": id, "title": "final", "focused": true, "mapped": true, "maximized": false, "fullscreen": false}}),
         ];
         for reader in [&mut first, &mut second] {
             for frame in &expected {
@@ -4215,6 +4217,101 @@ mod tests {
         assert_eq!(value["ok"]["outputs"].as_array().unwrap().len(), 1);
         assert_eq!(value["ok"]["workspaces"].as_array().unwrap().len(), 1);
         assert!(value["ok"]["windows"].as_array().unwrap().is_empty());
+    }
+
+    // e13s04t1: config.reload re-executes the Lua config through the control
+    // socket and replies in the native shape.
+    #[test]
+    fn control_config_reload_command() {
+        let mut state = clean_state();
+        let dir = std::env::temp_dir().join(format!(
+            "eswm-cfg-reload-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp config dir");
+        let config_path = dir.join("config.lua");
+        std::fs::write(&config_path, "-- e13s04 reload test config\n").expect("write config");
+        state.lua_config_path = Some(config_path);
+        state.lua = Some(mlua::Lua::new());
+        state.commands = Some(crate::control::CommandChannel::new());
+        let response = handle_request(&mut state, r#"{"id": 9, "cmd": "config.reload"}"#);
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["id"], 9);
+        assert_eq!(
+            value["ok"],
+            json!({"reloaded": true}),
+            "reload must succeed through the native reply shape, got: {response}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // e13s04t3: output.focus moves the focused output to a named output and
+    // errors cleanly on unknown names.
+    #[test]
+    fn control_output_focus_command() {
+        let mut state = clean_state();
+        let second = state.wm.add_output(
+            "HDMI-A-1",
+            wm::Rect { x: 1920, y: 0, width: 1920, height: 1080 },
+        );
+        state.wm.ensure_workspace(second, 1);
+        let first = state.wm.focused_output_id().unwrap();
+        assert_ne!(first, second, "precondition: focus starts on the first output");
+
+        let response = handle_request(
+            &mut state,
+            r#"{"id": 10, "cmd": "output.focus", "args": {"name": "HDMI-A-1"}}"#,
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"]["id"], second, "reply names the focused output: {response}");
+        assert_eq!(value["ok"]["name"], "HDMI-A-1");
+        assert_eq!(
+            state.wm.focused_output_id(),
+            Some(second),
+            "focused output must move to the named output"
+        );
+
+        let missing = handle_request(
+            &mut state,
+            r#"{"id": 11, "cmd": "output.focus", "args": {"name": "DP-9"}}"#,
+        );
+        let value: Value = serde_json::from_str(&missing).unwrap();
+        assert!(
+            value["error"].as_str().unwrap_or_default().contains("no output"),
+            "unknown output must error, got: {missing}"
+        );
+    }
+
+    // e13s04t5: window events carry additive focused/mapped/maximized/
+    // fullscreen fields alongside the existing identity keys.
+    #[test]
+    fn event_window_state_fields() {
+        let mut manager = wm::WindowManager::new();
+        let output = manager.add_output(
+            "eDP-1",
+            wm::Rect { x: 0, y: 0, width: 1920, height: 1080 },
+        );
+        manager.ensure_workspace(output, 1);
+        let id = manager.add_window(output, "kitty", "one").expect("add window");
+        let events = manager.events.flush();
+        let active = events
+            .iter()
+            .find(|event| event.kind == EventKind::WindowActive)
+            .expect("add_window queues WindowActive");
+        assert_eq!(active.data["focused"], true, "active window reports focused");
+        assert!(active.data["mapped"].is_boolean(), "mapped field present: {}", active.data);
+        assert_eq!(active.data["maximized"], false);
+        assert_eq!(active.data["fullscreen"], false);
+
+        assert!(manager.set_mode(id, wm::ClientMode::fullscreen()));
+        let events = manager.events.flush();
+        let mode = events
+            .iter()
+            .find(|event| event.kind == EventKind::WindowMode)
+            .expect("set_mode queues WindowMode");
+        assert_eq!(mode.data["mode"], "fullscreen");
+        assert_eq!(mode.data["fullscreen"], true, "state fields track the mode change");
+        assert_eq!(mode.data["focused"], true);
     }
 
     // e05s01t5: client creates a toplevel; WM then has one window with that app_id.

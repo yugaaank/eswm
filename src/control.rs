@@ -473,6 +473,50 @@ fn dispatch(state: &mut State, cmd: &str, args: &Value) -> Result<Value, String>
         "window.list" => Ok(Value::Array(windows_json(state))),
         "workspace.list" => Ok(Value::Array(workspaces_json(state))),
         "output.list" => Ok(Value::Array(outputs_json(state))),
+        // e13s04: re-execute the saved Lua config. The socket is 0600
+        // same-user, and the config file is the user's own — reloading it
+        // is not a privilege boundary, it is a convenience with a return
+        // address. (Bare "reload" stays denied; this namespaced spelling
+        // is the native command.)
+        "config.reload" => match state.reload_lua_config() {
+            Ok(()) => Ok(json!({"reloaded": true})),
+            Err(message) => Err(message),
+        },
+        // e13s04: focus a named output (pointer output follows, its active
+        // workspace is focused). Unknown names error instead of guessing.
+        "output.focus" => {
+            let target = args
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(|name| {
+                    state
+                        .wm
+                        .outputs()
+                        .find(|o| o.name == name)
+                        .map(|o| (o.id, o.name.clone()))
+                })
+                .or_else(|| {
+                    args.get("id").and_then(Value::as_u64).and_then(|id| {
+                        state
+                            .wm
+                            .output(id)
+                            .map(|o| (o.id, o.name.clone()))
+                    })
+                });
+            let Some((output_id, name)) = target else {
+                let what = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                return Err(format!("no output '{what}'"));
+            };
+            state.wm.set_pointer_output(Some(output_id));
+            if let Some(workspace) = state.wm.output(output_id).map(|o| o.active_workspace) {
+                state.wm.focus_workspace(output_id, workspace);
+            }
+            crate::apply_layout(state);
+            Ok(json!({"id": output_id, "name": name}))
+        }
         "window.focus" => {
             let id = window_id(args)?;
             let window = state.wm.window(id).ok_or_else(|| format!("no window {id}"))?;

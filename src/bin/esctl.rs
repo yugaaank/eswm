@@ -18,6 +18,8 @@ usage:
   esctl workspaces                   list workspaces (JSON array)
   esctl workspace <id>               switch to workspace <id>
   esctl outputs                      list outputs (JSON array)
+  esctl output <name>                focus the named output
+  esctl reload                       re-execute the Lua config
   esctl cmd <native-cmd> [json]      raw passthrough, e.g. esctl cmd window.move '{\"id\":1,\"workspace\":2}'
 
 socket: $XDG_RUNTIME_DIR/eswm-<TACIT_COMP_SOCKET|eswm-test>.sock";
@@ -46,6 +48,14 @@ fn plan(args: &[String]) -> Result<(String, serde_json::Value), String> {
         Some("windows") => Ok(("window.list".into(), serde_json::json!({}))),
         Some("workspaces") => Ok(("workspace.list".into(), serde_json::json!({}))),
         Some("outputs") => Ok(("output.list".into(), serde_json::json!({}))),
+        Some("output") => {
+            let name = args.get(1).ok_or("usage: esctl output <name>")?;
+            Ok((
+                "output.focus".into(),
+                serde_json::json!({"name": name}),
+            ))
+        }
+        Some("reload") => Ok(("config.reload".into(), serde_json::json!({}))),
         Some("focus") => {
             let raw = args.get(1).ok_or("usage: esctl focus <id>")?;
             Ok(("window.focus".into(), serde_json::json!({"id": parse_id(raw)?})))
@@ -160,6 +170,14 @@ mod tests {
         assert_eq!(
             plan(&args(&["cmd", "window.move", "{\"id\":1}"])).unwrap(),
             ("window.move".into(), serde_json::json!({"id": 1}))
+        );
+        assert_eq!(
+            plan(&args(&["output", "eDP-1"])).unwrap(),
+            ("output.focus".into(), serde_json::json!({"name": "eDP-1"}))
+        );
+        assert_eq!(
+            plan(&args(&["reload"])).unwrap(),
+            ("config.reload".into(), serde_json::json!({}))
         );
     }
 
