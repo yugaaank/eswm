@@ -152,9 +152,24 @@ pub fn layer_covers_output(frame: Rect, output: Rect) -> bool {
         && bottom(frame) >= bottom(output)
 }
 
+/// Whether `frame` touches both the top and bottom edges of `output`.
+/// Such surfaces are containers (reservation strips, OSD shells) whose
+/// visible component floats inside them — a rect shadow around the
+/// container bands the whole vertical screen, so callers skip it. A
+/// zero-size output (unknown mode) is spanned by nothing.
+pub fn layer_spans_full_height(frame: Rect, output: Rect) -> bool {
+    if output.height == 0 {
+        return false;
+    }
+    let frame_bottom = frame.y as i64 + frame.height as i64;
+    let output_bottom = output.y as i64 + output.height as i64;
+    frame.y <= output.y && frame_bottom >= output_bottom
+}
+
 /// The full layer-shadow decision in one pure call (e16s01): `None` when
-/// shadows are off, the namespace is skipped, or the frame covers the
-/// output; otherwise the square-cornered geometry behind the surface.
+/// shadows are off, the namespace is skipped, the frame covers the
+/// output, or the frame spans its full height; otherwise the
+/// square-cornered geometry behind the surface.
 /// Keeping every gate here means the render loop never branches on
 /// policy — it just asks, and draws what it is given.
 pub fn layer_shadow_geometry(
@@ -166,7 +181,11 @@ pub fn layer_shadow_geometry(
     blur: u32,
     offset: (i32, i32),
 ) -> Option<ShadowGeometry> {
-    if !enabled || layer_shadow_skipped(namespace, skip) || layer_covers_output(frame, output) {
+    if !enabled
+        || layer_shadow_skipped(namespace, skip)
+        || layer_covers_output(frame, output)
+        || layer_spans_full_height(frame, output)
+    {
         return None;
     }
     shadow_geometry(frame, Corners::all(0), blur, offset)

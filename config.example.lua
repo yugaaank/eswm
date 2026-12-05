@@ -64,7 +64,7 @@ es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha = peak edge op
 -- namespaces (their visible shape is a pill, not the rect). An entry
 -- skips its whole family (entry and entry:...). Replace via es.config;
 -- {} skips nothing.
--- es.config { layer_shadow_skip_namespaces = { "quickshell" } }
+-- es.config { layer_shadow_skip_namespaces = { "quickshell", "ambxst" } }
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar when > 0
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows

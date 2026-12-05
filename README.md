@@ -197,14 +197,15 @@ window shadow (32px blur, 8px down, black at ~59% peak).
 
 Layer-shell surfaces (bars, panels) get the same shadow behind them, using
 the settings above — except namespaces on the skip list, whose visible shape
-is not the rectangle (Quickshell pills draw their own MultiEffect shadow),
-and layers that cover the whole output. Replace the list via `es.config`
+is not the rectangle (shell pills draw their own effects), layers that
+cover the whole output, and layers spanning its full height (transparent
+containers band the whole screen). Replace the list via `es.config`
 (an entry skips that namespace and its `entry:...` family; `{}` skips
 nothing):
 
 ```lua
 es.config {
-  layer_shadow_skip_namespaces = { "quickshell" }, -- the default: the whole Quickshell family
+  layer_shadow_skip_namespaces = { "quickshell", "ambxst" }, -- the default: both shell families
 }
 ```
 

@@ -1110,12 +1110,13 @@ pub const MIN_WINDOW_WIDTH: u32 = 200;
 pub const MIN_WINDOW_HEIGHT: u32 = 150;
 
 /// Layer-shell namespaces that get no compositor rect shadow by default
-/// (e16s01, family semantics per BUG-2026-12-06): the whole `quickshell`
-/// family — transparent Quickshell pill/card surfaces whose visible
-/// shape is not the rectangle; they draw their own effects. Matching is
-/// by family (`quickshell` also covers `quickshell:settings-card` etc.).
-/// `es.config` can replace this list wholesale.
-pub const DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES: [&str; 1] = ["quickshell"];
+/// (e16s01, family semantics per BUG-2026-12-06): the `quickshell` and
+/// `ambxst` families — transparent shell pill/card surfaces whose
+/// visible shape is not the rectangle; they draw their own effects.
+/// Matching is by family (`quickshell` also covers
+/// `quickshell:settings-card` etc.). `es.config` can replace this list
+/// wholesale.
+pub const DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES: [&str; 2] = ["quickshell", "ambxst"];
 
 /// Window decoration values shared between the Lua config API and the WM.
 /// Lua mutates these via `es.dsp.set_*`; the renderer reads them each frame.
