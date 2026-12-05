@@ -5535,6 +5535,54 @@ mod tests {
     }
 
     #[test]
+    fn cursor_shape_maps_to_theme_names() {
+        use smithay::input::pointer::CursorIcon;
+        // Every CursorIcon variant smithay can hand us must resolve to
+        // its xcursor theme name (e19s01) — a missing mapping silently
+        // degrades some client's cursor to the default arrow.
+        for (icon, expected) in [
+            (CursorIcon::Default, "default"),
+            (CursorIcon::ContextMenu, "context-menu"),
+            (CursorIcon::Help, "help"),
+            (CursorIcon::Pointer, "pointer"),
+            (CursorIcon::Progress, "progress"),
+            (CursorIcon::Wait, "wait"),
+            (CursorIcon::Cell, "cell"),
+            (CursorIcon::Crosshair, "crosshair"),
+            (CursorIcon::Text, "text"),
+            (CursorIcon::VerticalText, "vertical-text"),
+            (CursorIcon::Alias, "alias"),
+            (CursorIcon::Copy, "copy"),
+            (CursorIcon::Move, "move"),
+            (CursorIcon::NoDrop, "no-drop"),
+            (CursorIcon::NotAllowed, "not-allowed"),
+            (CursorIcon::Grab, "grab"),
+            (CursorIcon::Grabbing, "grabbing"),
+            (CursorIcon::EResize, "e-resize"),
+            (CursorIcon::NResize, "n-resize"),
+            (CursorIcon::NeResize, "ne-resize"),
+            (CursorIcon::NwResize, "nw-resize"),
+            (CursorIcon::SResize, "s-resize"),
+            (CursorIcon::SeResize, "se-resize"),
+            (CursorIcon::SwResize, "sw-resize"),
+            (CursorIcon::WResize, "w-resize"),
+            (CursorIcon::EwResize, "ew-resize"),
+            (CursorIcon::NsResize, "ns-resize"),
+            (CursorIcon::NeswResize, "nesw-resize"),
+            (CursorIcon::NwseResize, "nwse-resize"),
+            (CursorIcon::ColResize, "col-resize"),
+            (CursorIcon::RowResize, "row-resize"),
+            (CursorIcon::AllScroll, "all-scroll"),
+            (CursorIcon::ZoomIn, "zoom-in"),
+            (CursorIcon::ZoomOut, "zoom-out"),
+            (CursorIcon::DndAsk, "dnd-ask"),
+            (CursorIcon::AllResize, "all-resize"),
+        ] {
+            assert_eq!(cursor_theme_name(icon), expected, "{icon:?}");
+        }
+    }
+
+    #[test]
     fn should_render_truth_table() {
         assert!(!should_render(false, false), "idle, nothing in flight");
         assert!(should_render(true, false), "pending redraw, free to paint");
