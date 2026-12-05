@@ -186,6 +186,18 @@ Values default to a 2px border, 10px gaps, green focused / gray unfocused
 borders, no corner radius, no titlebar, tiling layout mode, and a wide/faint
 window shadow (32px blur, 8px down, black at ~59% peak).
 
+Layer-shell surfaces (bars, panels) get the same shadow behind them, using
+the settings above — except namespaces on the skip list, whose visible shape
+is not the rectangle (Quickshell pills draw their own MultiEffect shadow),
+and layers that cover the whole output. Replace the list (exact namespace
+matches; `{}` skips nothing) via `es.config`:
+
+```lua
+es.config {
+  layer_shadow_skip_namespaces = { "quickshell:island", "quickshell:islandAway", "quickshell:overview", "quickshell:reloadPopup" }, -- the default
+}
+```
+
 ## Layout mode
 
 `set_layout_mode("tiling")` (default) -> new windows are tiled.
