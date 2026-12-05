@@ -1728,12 +1728,7 @@ mod tests {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
         assert_eq!(
             decoration.borrow().layer_shadow_skip_namespaces,
-            vec![
-                "quickshell:island".to_string(),
-                "quickshell:islandAway".to_string(),
-                "quickshell:overview".to_string(),
-                "quickshell:reloadPopup".to_string(),
-            ],
+            vec!["quickshell".to_string()],
             "the default skip list ships in standard()"
         );
 

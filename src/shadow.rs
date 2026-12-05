@@ -277,23 +277,25 @@ mod tests {
 
     #[test]
     fn layer_shadow_skipped_matches_exact_list() {
-        let defaults: Vec<String> = [
-            "quickshell:island",
-            "quickshell:islandAway",
-            "quickshell:overview",
-            "quickshell:reloadPopup",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        assert!(layer_shadow_skipped("quickshell:island", &defaults));
-        assert!(layer_shadow_skipped("quickshell:islandAway", &defaults));
-        assert!(layer_shadow_skipped("quickshell:overview", &defaults));
-        assert!(layer_shadow_skipped("quickshell:reloadPopup", &defaults));
+        let defaults: Vec<String> = ["quickshell"].iter().map(|s| s.to_string()).collect();
         assert!(
-            !layer_shadow_skipped("quickshell:islandExtra", &defaults),
-            "exact match only, no prefix guessing"
+            layer_shadow_skipped("quickshell", &defaults),
+            "the bare family name skips itself"
         );
+        assert!(layer_shadow_skipped("quickshell:island", &defaults));
+        assert!(
+            layer_shadow_skipped("quickshell:settings-card", &defaults),
+            "family members skip too — settings-card snuck past the exact list"
+        );
+        assert!(layer_shadow_skipped(
+            "quickshell:notification-toasts",
+            &defaults
+        ));
+        assert!(
+            !layer_shadow_skipped("quickshellian", &defaults),
+            "no match across the colon boundary"
+        );
+        assert!(!layer_shadow_skipped("myquickshell:x", &defaults));
         assert!(!layer_shadow_skipped("waybar", &defaults));
         assert!(
             !layer_shadow_skipped("quickshell:island", &[]),
@@ -301,6 +303,11 @@ mod tests {
         );
         let custom = vec!["waybar".to_string()];
         assert!(layer_shadow_skipped("waybar", &custom));
+        assert!(
+            layer_shadow_skipped("waybar:panel", &custom),
+            "families apply to custom lists too"
+        );
+        assert!(!layer_shadow_skipped("waybarista", &custom));
         assert!(
             !layer_shadow_skipped("quickshell:island", &custom),
             "a replacement list no longer skips the defaults"

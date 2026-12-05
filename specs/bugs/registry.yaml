@@ -941,3 +941,38 @@ bug-2026-12-03-workspace-switch-freeze:
     Live DRM UAT PASS_OPERATOR 2026-12-03: forward, backward and wrap-around
     switches animate for 150 ms even when the incoming windows start
     offscreen.
+
+bug-2026-12-06-quickshell-layer-shadow:
+  id: bug-2026-12-06-quickshell-layer-shadow
+  title: Quickshell layer surfaces get a huge rect shadow covering half the screen
+  severity: medium
+  status: fixed
+  reported_by: operator
+  date: "2026-12-06"
+  fixed_in: local-branch e17-wlr-foreign-toplevel
+  file: specs/bugs/BUG-2026-12-06-QUICKSHELL-LAYER-SHADOW.md
+  files:
+    - src/shadow.rs
+    - src/wm.rs
+    - src/lua_state.rs
+    - README.md
+    - config.example.lua
+    - specs/bugs/BUG-2026-12-06-QUICKSHELL-LAYER-SHADOW.md
+  description: |
+    e16's default layer-shadow skip list named exact Quickshell pill
+    namespaces (island/islandAway/overview/reloadPopup), but the live
+    surfaces use bare "quickshell" and quickshell:* family names
+    (notification-toasts, volume-trigger, tray-menu, settings,
+    settings-card — per eswm.log). Exact matching skipped none of them,
+    so transparent pill/card surfaces got rect shadow quads whose
+    interior showed through as a dark rectangle covering ~half the
+    screen.
+  fix_plan: |
+    Family-aware skip matching (entry E skips E and E:... descendants,
+    never across the colon boundary) and a single-entry default list
+    ["quickshell"]. Operator es.config replacement semantics unchanged.
+  verify: |
+    cargo test --bin eswm layer_shadow_skipped_matches_exact_list;
+    cargo test --bin eswm config_layer_shadow_skip_validates_and_applies;
+    full preflight green. Live DRM UAT pending operator (no dark rect
+    behind Quickshell surfaces; rect bars keep shadows).
