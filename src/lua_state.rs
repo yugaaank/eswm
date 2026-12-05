@@ -14,7 +14,7 @@ use serde_json::Value;
 use xkbcommon::xkb;
 
 use crate::control::{Event, EventKind};
-use crate::wm::{ClientMode, DecorationConfig, DockEntry, FocusCycleScope, TilingLayout, WindowManager, WindowRule, WorkspaceId, WmMode};
+use crate::wm::{ClientMode, DecorationConfig, DockEntry, FocusCycleScope, MaximizeMode, TilingLayout, WindowManager, WindowRule, WorkspaceId, WmMode};
 
 /// Display/input settings supplied by Lua config. Shared with the compositor
 /// via Arc<Mutex<_>> so setters take effect without reloading the config file.
@@ -107,6 +107,7 @@ struct ConfigValues {
     titlebar_height: Option<u32>,
     dock_height: Option<u32>,
     corner_radius: Option<u32>,
+    maximize_mode: Option<MaximizeMode>,
     min_size: Option<(u32, u32)>,
     border_color_focused: Option<[u8; 4]>,
     border_color_unfocused: Option<[u8; 4]>,
@@ -123,7 +124,7 @@ struct ConfigValues {
 
 const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
-    "titlebar_height", "dock_height", "corner_radius", "min_window_size",
+    "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
     "alt_tab_scope",
@@ -335,6 +336,14 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.titlebar_height = config_uint(table, "titlebar_height")?;
     values.dock_height = config_uint(table, "dock_height")?;
     values.corner_radius = config_uint(table, "corner_radius")?;
+    values.maximize_mode = config_enum(table, "maximize_mode", &["edge", "default"])?
+        .map(|mode| {
+            if mode == "default" {
+                MaximizeMode::Default
+            } else {
+                MaximizeMode::Edge
+            }
+        });
     values.border_color_focused = config_color(table, "border_color_focused")?;
     values.border_color_unfocused = config_color(table, "border_color_unfocused")?;
     values.titlebar_color_focused = config_color(table, "titlebar_color_focused")?;
@@ -447,6 +456,7 @@ fn apply_config_values(
         if let Some(v) = values.titlebar_height { dec.titlebar_height = v; }
         if let Some(v) = values.dock_height { dec.dock_height = v; }
         if let Some(v) = values.corner_radius { dec.corner_radius = v; }
+        if let Some(v) = values.maximize_mode { dec.maximize_mode = v; }
         if let Some((w, h)) = values.min_size {
             dec.min_window_width = w;
             dec.min_window_height = h;
@@ -862,6 +872,27 @@ pub fn register_api(
         }
     })?;
     dsp_table.set("set_corner_radius", dsp_set_corner_radius)?;
+
+    // es.dsp.set_maximize_mode("edge"|"default") -> how maximized windows meet
+    // the screen edge. "edge" ignores gaps/border for that window and flattens
+    // its bottom corners; "default" keeps the normal decoration rules.
+    let dsp_set_maximize_mode = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, mode: String| -> Result<(), mlua::Error> {
+            let maximize_mode = match mode.as_str() {
+                "edge" => MaximizeMode::Edge,
+                "default" => MaximizeMode::Default,
+                _ => {
+                    return Err(mlua::Error::RuntimeError(
+                        "maximize mode must be 'edge' or 'default'".into(),
+                    ));
+                }
+            };
+            decoration.borrow_mut().maximize_mode = maximize_mode;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_maximize_mode", dsp_set_maximize_mode)?;
 
     // es.dsp.set_titlebar_height(n) -> titlebar strip height in px; 0 = none
     let dsp_set_titlebar_height = lua.create_function({
@@ -1466,6 +1497,45 @@ mod tests {
         assert_eq!(
             input_config.lock().unwrap().alt_tab_scope,
             FocusCycleScope::Workspace
+        );
+    }
+
+    #[test]
+    fn config_maximize_mode_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        assert_eq!(
+            decoration.borrow().maximize_mode,
+            MaximizeMode::Edge,
+            "edge-to-edge is the default"
+        );
+
+        lua.load(r#"es.config { maximize_mode = "default" }"#)
+            .exec()
+            .expect("default maximize mode");
+        assert_eq!(decoration.borrow().maximize_mode, MaximizeMode::Default);
+
+        let err = lua
+            .load(r#"es.config { maximize_mode = "sideways" }"#)
+            .exec()
+            .expect_err("unknown maximize mode must error");
+        assert!(
+            err.to_string().contains("maximize_mode"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            decoration.borrow().maximize_mode,
+            MaximizeMode::Default,
+            "a rejected value leaves the live mode untouched"
+        );
+
+        // The dsp setter is the imperative equivalent.
+        lua.load(r#"es.dsp.set_maximize_mode("edge")"#)
+            .exec()
+            .expect("edge maximize mode");
+        assert_eq!(decoration.borrow().maximize_mode, MaximizeMode::Edge);
+        assert!(
+            lua.load(r#"es.dsp.set_maximize_mode("bogus")"#).exec().is_err(),
+            "unknown dsp maximize mode must error"
         );
     }
 

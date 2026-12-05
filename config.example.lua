@@ -53,6 +53,7 @@ es.dsp.set_border_color_unfocused(80, 80, 80, 255) -- gray
 es.dsp.set_titlebar_color_focused(40, 40, 60, 255)   -- dark slate when focused
 es.dsp.set_titlebar_color_unfocused(30, 30, 30, 255) -- dark gray when unfocused
 es.dsp.set_corner_radius(0)                        -- stored; renderer clipping TBD
+es.dsp.set_maximize_mode("edge")                   -- "edge" = no gaps/border + flat bottom corners when maximized; "default" = normal rules
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar when > 0
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows

@@ -107,6 +107,19 @@ pub enum TilingLayout {
     Equal,
 }
 
+/// How a maximized window meets the screen edge.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MaximizeMode {
+    /// This window ignores outer/inner gaps and its border, fills the work
+    /// area edge-to-edge, and its bottom corners flatten (see `maximize_motion`).
+    /// The rest of the desktop keeps its normal gaps.
+    #[default]
+    Edge,
+    /// Follow the normal decoration rules: outer gap, border and all four
+    /// corner radii apply to the maximized window like any other.
+    Default,
+}
+
 /// Which windows Alt+Tab visits. `Workspace` keeps the cycle inside the active
 /// workspace; `Global` walks every workspace (and every output) in the WM.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -699,6 +712,8 @@ pub struct WindowManager {
     pointer_output: Option<OutputId>,
     /// Globally focused window — single source of truth (e09s01t4).
     pub focused: Option<WindowId>,
+    /// How maximized windows are fitted: edge-to-edge or decoration rules.
+    maximize_mode: MaximizeMode,
     /// Most-recently-used focus order; front = most recent.
     focus_history: Vec<WindowId>,
     /// Set when any state changes; arrange_output lays out only when dirty.
@@ -1111,6 +1126,8 @@ pub struct DecorationConfig {
     /// Corner radius (px). Stored and exposed to config; rounded-corner
     /// clipping in the renderer is a separate rendering task.
     pub corner_radius: u32,
+    /// How maximized windows meet the screen edge (gaps/border or edge-to-edge).
+    pub maximize_mode: MaximizeMode,
     /// Titlebar height (px). eswm draws a titlebar strip with buttons at the
     /// top of each window when > 0; clients draw below it.
     pub titlebar_height: u32,
@@ -1151,6 +1168,7 @@ impl DecorationConfig {
             border_color_focused: [200, 200, 200, 255],
             border_color_unfocused: [60, 60, 60, 255],
             corner_radius: 0,
+            maximize_mode: MaximizeMode::Edge,
             titlebar_height: 0,
             // Muted grey, not the old near-white: a titlebar is chrome, and
             // chrome that shouts is chrome you want to remove. The glyph ink
@@ -1817,6 +1835,17 @@ impl WindowManager {
     pub fn set_border_size(&mut self, size: u32) {
         self.border_size = size;
         self.dirty = true;
+    }
+
+    pub fn set_maximize_mode(&mut self, mode: MaximizeMode) {
+        if self.maximize_mode != mode {
+            self.maximize_mode = mode;
+            self.dirty = true;
+        }
+    }
+
+    pub fn maximize_mode(&self) -> MaximizeMode {
+        self.maximize_mode
     }
 
     pub fn border_size(&self) -> u32 {
@@ -2816,21 +2845,40 @@ impl WindowManager {
             .filter_map(|id| self.windows.get(id))
             .find(|window| matches!(window.mode.presentation, Presentation::Fullscreen | Presentation::Maximized));
         if let Some(window) = maximized {
-            // Fullscreen takes the entire output. Maximized fills the work area
-            // (respects waybar/quickshell exclusive zones). A maximized window
-            // is edge-to-edge: outer/inner gaps and its border are ignored, for
-            // that window only, so no sliver of desktop shows around it. The
-            // titlebar still occupies the top strip inside the work area.
+            // Fullscreen takes the entire output. A maximized window depends
+            // on the configured maximize mode: `Edge` ignores outer/inner gaps
+            // and this window's border and fills the work area edge-to-edge;
+            // `Default` keeps the normal decoration rules (gap + border), the
+            // same geometry it had before the edge mode existed. The titlebar
+            // still occupies the top strip inside the work area either way.
             let rect = if window.mode.presentation == Presentation::Fullscreen {
                 output_state.geometry
             } else {
                 let base = self.work_area_for_output(output);
                 let tb_h = self.titlebar_height as i32;
-                Rect {
-                    x: base.x,
-                    y: base.y + tb_h,
-                    width: base.width,
-                    height: base.height.saturating_sub(tb_h as u32),
+                match self.maximize_mode {
+                    MaximizeMode::Edge => Rect {
+                        x: base.x,
+                        y: base.y + tb_h,
+                        width: base.width,
+                        height: base.height.saturating_sub(tb_h as u32),
+                    },
+                    MaximizeMode::Default => {
+                        let bp = self.border_size as i32;
+                        Rect {
+                            x: base.x + self.outer as i32 + bp,
+                            y: base.y + self.outer as i32 + bp + tb_h,
+                            width: base
+                                .width
+                                .saturating_sub(2 * self.outer)
+                                .saturating_sub(2 * bp as u32),
+                            height: base
+                                .height
+                                .saturating_sub(2 * self.outer)
+                                .saturating_sub(tb_h as u32)
+                                .saturating_sub(2 * bp as u32),
+                        }
+                    }
                 }
             };
             self.set_target_rect(window.id, rect);
@@ -3076,6 +3124,25 @@ impl WindowManager {
     }
 }
 
+/// Border width and bottom-corner radius the renderer should use for a window.
+/// `Edge` maximize hides the border and flattens the bottom pair (animated via
+/// `bottom_scale`); `Default` keeps both exactly as configured, so a maximized
+/// window looks like any other decorated window.
+pub fn maximized_decoration(
+    mode: MaximizeMode,
+    maximized: bool,
+    border_size: u32,
+    corner_radius: u32,
+    bottom_scale: f32,
+) -> (u32, u32) {
+    if !maximized || mode == MaximizeMode::Default {
+        return (border_size, corner_radius);
+    }
+    let scale = if bottom_scale.is_finite() { bottom_scale.clamp(0.0, 1.0) } else { 0.0 };
+    let radius = (corner_radius as f32 * scale).round() as u32;
+    (0, radius.min(corner_radius))
+}
+
 /// Equal tiling layout: divides the rect into N equal-sized cells with gaps
 /// between them. Each window gets the same width and height. Cells are arranged
 /// in a grid that minimizes empty space and keeps cells as square as possible.
@@ -3149,7 +3216,7 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
+    use super::{maximized_decoration, MaximizeMode, Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
     use crate::control::EventKind;
     use serde_json::{json, Value};
     use std::time::Duration;
@@ -5290,5 +5357,58 @@ mod tests {
         let w = manager.window(window).unwrap();
         let now = std::time::Instant::now();
         assert_eq!(w.bottom_corner_scale_at(now + full), 1.0);
+    }
+
+    #[test]
+    fn maximize_mode_default_keeps_the_normal_decoration_rules() {
+        let (mut manager, output) = manager();
+        manager.set_outer(10);
+        manager.set_border_size(2);
+        manager.set_titlebar_height(20);
+        manager.set_maximize_mode(MaximizeMode::Default);
+        let window = manager.add_window(output, "kitty", "one").unwrap();
+        let base = manager.work_area_for_output(output);
+
+        assert!(manager.toggle_maximized(window));
+        let target = manager.window(window).unwrap().target_rect;
+        assert_eq!(target.x, base.x + 10 + 2, "outer gap and border still apply");
+        assert_eq!(target.width, base.width - 2 * 10 - 2 * 2);
+        assert_eq!(target.y, base.y + 10 + 2 + 20);
+        assert_eq!(target.height, base.height - 2 * 10 - 20 - 2 * 2);
+
+        // Switching back to Edge re-fits the same maximized window.
+        manager.set_maximize_mode(MaximizeMode::Edge);
+        manager.arrange_output(output);
+        let edge = manager.window(window).unwrap().target_rect;
+        assert_eq!(edge.x, base.x);
+        assert_eq!(edge.width, base.width);
+        assert_eq!(edge.y, base.y + 20);
+    }
+
+    #[test]
+    fn maximized_decoration_suppresses_border_only_in_edge_mode() {
+        // Edge: border 0, bottom radius follows the flatten animation.
+        assert_eq!(
+            maximized_decoration(MaximizeMode::Edge, true, 2, 12, 1.0),
+            (0, 12)
+        );
+        assert_eq!(
+            maximized_decoration(MaximizeMode::Edge, true, 2, 12, 0.0),
+            (0, 0)
+        );
+        assert_eq!(
+            maximized_decoration(MaximizeMode::Edge, true, 2, 12, 0.5),
+            (0, 6)
+        );
+        // Default: untouched border and radius, even while maximized.
+        assert_eq!(
+            maximized_decoration(MaximizeMode::Default, true, 2, 12, 0.0),
+            (2, 12)
+        );
+        // Not maximized: never touched.
+        assert_eq!(
+            maximized_decoration(MaximizeMode::Edge, false, 2, 12, 0.0),
+            (2, 12)
+        );
     }
 }

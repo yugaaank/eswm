@@ -3743,17 +3743,22 @@ impl State {
                 // window to frame, so it skips decorations yet still paints.
                 let decorated = draws_window_decorations(has_window, is_popup);
                 let mode = self.wm.window(*id).map(|w| w.mode).unwrap_or(wm::ClientMode::tiled());
-                // A maximized window is edge-to-edge: no border for it, and
-                // its bottom corners flatten as it expands. Both are per
-                // window, so the global decoration config is untouched.
+                // A maximized window depends on the configured maximize mode:
+                // Edge hides its border and flattens its bottom corners as it
+                // expands; Default keeps the normal border and all four
+                // corners. Both are per window; global config is untouched.
                 let now = Instant::now();
                 let maximized = mode.presentation == wm::Presentation::Maximized;
-                let win_border = if maximized { 0 } else { border_size };
-                let bottom_radius = self
-                    .wm
-                    .window(*id)
-                    .map(|w| (corner_radius as f32 * w.bottom_corner_scale_at(now)).round() as u32)
-                    .unwrap_or(corner_radius);
+                let (win_border, bottom_radius) = wm::maximized_decoration(
+                    self.wm.maximize_mode(),
+                    maximized,
+                    border_size,
+                    corner_radius,
+                    self.wm
+                        .window(*id)
+                        .map(|w| w.bottom_corner_scale_at(now))
+                        .unwrap_or(1.0),
+                );
                 // Presence animation moves the visible frame; the final rect in
                 // `rect` remains authoritative for clients and input.
                 let rect = transform.visual_rect;
@@ -4017,12 +4022,16 @@ impl State {
                     .wm
                     .window(*id)
                     .is_some_and(|w| w.mode.presentation == wm::Presentation::Maximized);
-                let win_border = if maximized { 0 } else { border_size };
-                let bottom_radius = self
-                    .wm
-                    .window(*id)
-                    .map(|w| (corner_radius as f32 * w.bottom_corner_scale_at(now)).round() as u32)
-                    .unwrap_or(corner_radius);
+                let (win_border, bottom_radius) = wm::maximized_decoration(
+                    self.wm.maximize_mode(),
+                    maximized,
+                    border_size,
+                    corner_radius,
+                    self.wm
+                        .window(*id)
+                        .map(|w| w.bottom_corner_scale_at(now))
+                        .unwrap_or(1.0),
+                );
                 if !has_window
                     && !is_popup
                     && let Some(cached) = udev.cached_window_textures.borrow().get(id)
