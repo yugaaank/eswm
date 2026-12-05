@@ -1,9 +1,9 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # Manual only (operator decision 2026-12-05): CI runs when you click
+  # "Run workflow" in the Actions tab, never automatically on push/PR.
+  workflow_dispatch:
 
 jobs:
   build-and-test:
