@@ -42,6 +42,6 @@ stories:
     title: "Keyboard-layout state events"
     bcps: 3
     delta: ADDED
-    status: pending
+    status: in_progress
     spec: e13s05-keyboard-layout-events.md
     tasks: e13s05-tasks.yaml

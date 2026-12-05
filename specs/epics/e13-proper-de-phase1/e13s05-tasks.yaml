@@ -1,7 +1,7 @@
 spec: specs/epics/e13-proper-de-phase1/e13s05-keyboard-layout-events.md
 story_id: e13s05
 title: 'Keyboard-layout state events'
-status: pending
+status: in_progress
 bcps: 3
 tasks:
 - id: e13s05t1
@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm tests::event_keyboard_layout_changed
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e13-proper-de-phase1, ipc, events, keyboard, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::event_keyboard_layout_changed && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e13-proper-de-phase1, ipc, events, keyboard, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: 'cargo test --bin eswm tests::event_model_names_are_flat_and_roundtrip && cargo test --bin eswm tests::event_keyboard_layout_changed'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e13-proper-de-phase1, ipc, events, keyboard, tdd-green]
