@@ -1,116 +1,129 @@
 core_value: |
-  Layer-shell chrome (bars, panels) gets the same faint rectangular depth
-  cue windows already have, without giving pill-shaped Quickshell surfaces
-  a wrong square shadow.
+  Generic wlr clients (Quickshell's ToplevelManager, waybar's wlr taskbar)
+  can list eswm's windows and drive them — activate, close, maximize,
+  minimize, fullscreen — over the standard zwlr foreign-toplevel
+  protocol, without knowing eswm's private IPC.
 
 summary: |
-  Window shadows already render as a GPU rounded-rect quad (src/shadow.rs)
-  behind each window. Layer-shell surfaces render with no shadow at all.
-  This epic adds one compositor-side rect shadow behind each mapped layer
-  surface, reusing the existing global shadow settings (enabled, blur,
-  offset, colour), so bars and panels read as raised chrome over the
-  workspace instead of flat paint.
+  smithay 0.7 ships only ext_foreign_toplevel_list_v1, which is read-only
+  in v1 and which Quickshell 0.3.1 does not bind. The wlr variant,
+  zwlr_foreign_toplevel_manager_v1, is what wlr-native taskbars and
+  docks actually speak. This epic implements that protocol in eswm:
+  the interface XML is vendored (MIT-licensed protocol definition),
+  server bindings are generated with the wayland-scanner proc macro
+  (already a transitive dependency at 0.31.11; no build.rs), and a
+  small manager mirrors smithay's ext list-state pattern against the
+  WM's window set.
 
-  Two guardrails keep the cheap rect honest. Namespaces whose visible
-  shape is not the rectangle (the Quickshell pill surfaces) are skipped:
-  a default skip list covers them, and the operator can replace that list
-  from Lua config. Layers that cover the whole output (wallpapers) get
-  no shadow, because the visible halo would be entirely offscreen.
+  Delivery is two stories. e17s01 lands the read path: clients bind,
+  receive every open toplevel with title/app_id/state, and keep
+  receiving diffs (open/close/rename/state) batched with done events.
+  A taskbar can render a correct window list on e17s01 alone. e17s02
+  lands the write path: activate (with workspace switch), close, and
+  set/unset maximized/minimized/fullscreen routed through existing WM
+  methods, with closed handles inert. The manager advertises version
+  3; the fullscreen state bit (since v2) is gated per-resource
+  version, and the v3 parent event is never sent because eswm tracks
+  no toplevel parentage.
 
-  The scope is a single story, e16s01, in specs/epics/e16-layer-shadows/.
-  The dated record this scope promotes and supersedes is
-  specs/product/SCOPE-e16-layer-shadows-2026-12-05.yaml (Option 1 chosen
-  there; alpha-aware blur was rejected as overkill).
+  The dated record this scope promotes is
+  specs/product/SCOPE-e17-wlr-foreign-toplevel-2026-12-05.yaml (from
+  the e13s03 re-scope). Tacit is unaffected: it migrates to eswm's
+  native esctl/IPC route from e13s03 and does not need this protocol.
 
 in_scope:
   - >-
-    Compositor-side rectangular shadows behind mapped layer-shell
-    surfaces, reusing the existing global shadow settings (shadow_enabled,
-    shadow_blur, shadow_offset, shadow_color) with a square (radius 0)
-    shape. Maps to e16s01.
+    Vendor zwlr-foreign-toplevel-management-unstable-v1.xml under
+    protocols/ and generate server bindings with wayland-scanner;
+    advertise zwlr_foreign_toplevel_manager_v1 (version 3) from State.
+    Maps to e17s01.
   - >-
-    Namespace gating: surfaces whose namespace is on the skip list get no
-    shadow. The default list is quickshell:island, quickshell:islandAway,
-    quickshell:overview and quickshell:reloadPopup. The operator can
-    replace the list from Lua config (es.config); the replacement is
-    validated like every other config key and applied atomically.
-    Maps to e16s01.
+    Toplevel list sync: on bind, existing windows are sent as
+    toplevel handles with title/app_id/state + done; afterwards a
+    per-tick diff of the WM window set sends open/update/closed
+    events, batched with done. Maps to e17s01.
   - >-
-    Layers that cover the entire output get no shadow. Maps to e16s01.
+    Handle requests: activate (focus + workspace switch), close,
+    set/unset maximized, set/unset minimized, set/unset fullscreen
+    (v2+ resources), all routed through existing WM methods; handles
+    of closed windows are inert no-ops. Maps to e17s02.
   - >-
-    Inline tests for the pure shadow decision (skip match, output-cover
-    test, geometry derivation) and for config validation/application,
-    plus an operator live-DRM checklist for the visual result.
-    Maps to e16s01.
+    Inline tests: pure sync-diff and request-routing decisions, config
+    of the generated-code module, and fixture-client integration tests
+    (bind/list, activate, close, presentation) mirroring the existing
+    session-lock handshake test; operator live-DRM checklists with
+    real wlr clients (waybar / Quickshell). Maps to e17s01, e17s02.
 
 out_of_scope:
   - >-
-    Alpha-aware shadows blurred from surface content (the rejected
-    Option 2): too expensive for this goal, and Quickshell already draws
-    its own pill shadows with MultiEffect.
+    The ext_foreign_toplevel_list_v1 variant: read-only in smithay and
+    unbound by Quickshell; the wlr variant covers the target clients.
   - >-
-    Shadows for popups, cursors, lock surfaces or dock elements: their
-    lifetime rules differ and they are not rect chrome of this kind.
+    The v3 parent event: eswm has no toplevel parent relation to send
+    (popups are not manager toplevels), so parent is never emitted.
   - >-
-    Per-namespace radius, blur or colour for layer shadows: a global
-    radius-0 shape only in this pass; per-namespace tuning can follow.
+    set_rectangle effects: the request is advisory position-hint data
+    for the client-side representation; accepted and ignored.
   - >-
-    Quickshell or Tacit application changes: the skip list is the whole
-    contract, eswm-side only.
+    Any change to esctl/native IPC or Tacit: e13s03's route stands;
+    this protocol is for generic wlr clients only.
   - >-
-    New protocols, new Rust crates, new shaders or a JSON config path:
-    reuse src/shadow.rs and shadow.frag; Lua-only config is locked.
+    New Wayland globals beyond the one manager, new crates beyond
+    promoting wayland-scanner to a direct dependency at the locked
+    version, or a build.rs.
 
 constraints:
   - >-
-    Reuse the existing shadow renderer and the existing global shadow
-    settings; no new crate, shader or protocol.
+    Reuse WM APIs as they are — focus_window_or_restore, set_mode,
+    toggle_minimize, the close-snapshot helper — no WM behavior change
+    aimed at other callers.
   - >-
-    One shadow element per shadowed layer surface, drawn behind that
-    surface inside its existing layer band; band order vs windows,
-    dock and cursor is unchanged.
+    Sync runs on the existing per-tick flush seam and is diff-based:
+    silent when nothing changed, no per-frame client traffic.
   - >-
-    Matching of skip-list entries is exact-string against the layer
-    namespace; an empty configured list means nothing is skipped.
+    Requests on closed or destroyed handles are no-ops, never routed
+    to a recycled WindowId.
   - >-
-    All new tests live inline in src/*.rs per CONVENTIONS.md; preflight
-    (cargo clippy --all-targets && cargo test && cargo build) stays
-    green at every task boundary.
+    Version 3 advertised; fullscreen state/requests gated to v2+
+    resources so v1 clients (Quickshell 0.3.1 binds v1) stay valid.
   - >-
-    Live DRM verification is operator-only and only from a real VT,
-    never inside an existing Wayland/X11 session.
+    All new tests live inline in src/*.rs per CONVENTIONS.md;
+    preflight (cargo clippy --all-targets && cargo test && cargo
+    build) stays green at every task boundary.
+  - >-
+    Live verification with real wlr clients is operator-only, from a
+    real VT session, never inside an existing Wayland/X11 session.
 
 success_criteria:
   - >-
-    With shadows enabled, a bar-style rect layer surface shows a faint
-    rect shadow behind it matching the window shadow style; disabling
-    shadow_enabled removes layer shadows too.
+    A wlr client binding the manager lists every open toplevel with
+    correct title and app_id, and tracks opens, closes, renames and
+    state changes live (e17s01).
   - >-
-    Surfaces on the default skip list (quickshell:island and family) get
-    no compositor rect shadow.
+    From such a client: activate focuses the window (switching
+    workspace if needed), close closes it, and set/unset maximized,
+    minimized and fullscreen take effect in the WM (e17s02).
   - >-
-    Replacing the skip list from Lua config changes which namespaces are
-    skipped (including empty = skip nothing); an invalid list is a loud
-    config error and changes nothing.
+    v1 clients work unchanged (no fullscreen bit sent below v2);
+    requests against closed handles do nothing and cannot panic.
   - >-
-    Output-covering layers (wallpaper) get no shadow quad.
-  - >-
-    No regressions: window shadows and layer rendering for skipped
-    surfaces are unchanged.
+    No regressions: window lifecycle, focus, IPC events and layer
+    rendering behave as before for non-wlr clients.
 
 references:
-  - specs/product/SCOPE-e16-layer-shadows-2026-12-05.yaml — dated scope record (Option 1)
-  - specs/epics/e16-layer-shadows/epic.yaml — capsule
-  - specs/state.yaml — 2026-12-05 layer-shadow decision entry
-  - src/shadow.rs — existing window shadow geometry and element builder
-  - src/udev.rs — layer band construction (layer_elements_above/below)
-  - src/wm.rs — DecorationConfig, home of the global shadow settings
-  - src/lua_state.rs — es.config validation and application pattern
+  - specs/product/SCOPE-e17-wlr-foreign-toplevel-2026-12-05.yaml — dated scope record
+  - specs/epics/e17-wlr-foreign-toplevel/epic.yaml — capsule
+  - specs/state.yaml — 2026-12-05 e13s03-s03 decision (esctl shipped; wlr as future work)
+  - protocols/wlr-foreign-toplevel-management-unstable-v1.xml — vendored interface (MIT-style license in-file)
+  - smithay 0.7 src/wayland/foreign_toplevel_list/mod.rs — ext list-state pattern this mirrors
+  - src/main.rs — State, flush_events seam, session-lock fixture handshake tests
+  - src/wm.rs — Window fields and set_mode/focus/minimize APIs
 
 prior_art: |
   ## Prior Art
 
   | Candidate | Source | Verdict | Notes |
   |-----------|--------|---------|-------|
-  | Window shadow path | src/shadow.rs, src/udev.rs | reuse | Proven rect SDF shadow; the layer path calls the same geometry/element builders. |
-  | Alpha-aware blur shadow | niri/mutter-style offscreen blur | reject | Too expensive/complex for this goal; Quickshell handles pill shadows itself. |
+  | smithay ext_foreign_toplevel_list | smithay 0.7 | pattern | Read-only in v1 and unbound by Quickshell; mirror its list-state/global/dispatch shape for the wlr variant. |
+  | Vendor XML + generate_server_code! | wayland-scanner 0.31 proc macro | reuse | Compile-time codegen from the vendored XML; already transitive at 0.31.11, no build.rs. |
+  | Hand-written wire protocol | — | reject | Error-prone object/version plumbing for zero benefit over generated bindings. |

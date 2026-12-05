@@ -59,3 +59,7 @@ locks:
   locked_by: 'agent: develop-tdd'
   locked_at: '2026-12-05T20:57:20Z'
   files_touched: []
+- story_id: e17s01
+  locked_by: 'agent: develop-tdd'
+  locked_at: '2026-12-05T21:19:13Z'
+  files_touched: []

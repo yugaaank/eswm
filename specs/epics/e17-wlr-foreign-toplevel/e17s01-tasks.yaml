@@ -1,0 +1,87 @@
+spec: specs/epics/e17-wlr-foreign-toplevel/e17s01-foreign-toplevel-list.md
+story_id: e17s01
+title: 'Wlr foreign toplevel manager: protocol, global and list sync'
+status: in_progress
+bcps: 5
+tasks:
+- id: e17s01t1
+  description: 'RED: fixture test (session-lock probe pattern) asserting a client registry sees zwlr_foreign_toplevel_manager_v1 — fails today (no such global)'
+  verify: cargo test --bin eswm foreign_toplevel_global_is_advertised
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, protocol, tdd-red]
+- id: e17s01t2
+  description: 'GREEN: vendor protocols/wlr-foreign-toplevel-management-unstable-v1.xml, add wayland-scanner direct dep (locked 0.31.11), generate server bindings, add ForeignToplevelState with global + bind instance tracking and a State field wired in both constructors'
+  verify: 'cargo test --bin eswm foreign_toplevel_global_is_advertised && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, protocol, tdd-green]
+- id: e17s01t3
+  description: 'RED: pure tests for state_mask mapping (maximized/minimized/activated/fullscreen bits) and foreign_sync_diff (open, title/app_id/state update, close, no-op batches)'
+  verify: cargo test --bin eswm foreign_sync_diff_covers_open_update_close
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, sync, tdd-red]
+- id: e17s01t4
+  description: 'GREEN: implement ForeignSnapshot, state_mask, sync diff and ForeignToplevelState::sync applying ops to per-client handle resources (initial title/app_id/state, done per changed handle, closed on removal); build snapshot from wm in main.rs and call sync from flush_events'
+  verify: 'cargo test --bin eswm foreign_sync_diff_covers_open_update_close && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, sync, tdd-green]
+- id: e17s01t5
+  description: 'RED: fixture-client integration test — bind manager via generated client code, receive pre-existing toplevel with title/app_id/state/done, then a newly added window arrives after a sync tick'
+  verify: cargo test --bin eswm foreign_bind_lists_existing_toplevels
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, integration, tdd-red]
+- id: e17s01t6
+  description: 'GREEN: bind-time replay for already-open windows, per-resource version gating (fullscreen bit only v2+), dead instance/resource pruning — until t5 passes'
+  verify: 'cargo test --bin eswm foreign_bind_lists_existing_toplevels && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, integration, tdd-green]
+- id: e17s01t7
+  description: 'Document the protocol in README.md (global advertised, version 3, fullscreen gated to v2+, parent event never sent, requests land in e17s02)'
+  verify: grep -q zwlr_foreign_toplevel_manager_v1 README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e17-wlr-foreign-toplevel, docs]
+- id: e17s01t8
+  description: 'OPERATOR UAT: with waybar wlr taskbar and/or Quickshell ToplevelManager on the live DRM session, confirm the window list matches, and tracks open/close/rename live; follow story section 18'
+  verify: 'verify-script: specs/epics/e17-wlr-foreign-toplevel/e17s01-foreign-toplevel-list.md §18'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, uat]
+- id: e17s01t9
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, preflight]

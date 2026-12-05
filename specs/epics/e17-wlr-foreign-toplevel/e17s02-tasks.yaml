@@ -1,0 +1,69 @@
+spec: specs/epics/e17-wlr-foreign-toplevel/e17s02-foreign-toplevel-requests.md
+story_id: e17s02
+title: 'Wlr foreign toplevel requests: activate, close, presentation'
+status: pending
+bcps: 5
+tasks:
+- id: e17s02t1
+  description: 'RED: pure tests for request routing — mode_for_request preserves placement across set/unset maximized/fullscreen, and the minimize guard toggles only when the desired state differs'
+  verify: cargo test --bin eswm foreign_mode_for_request_preserves_placement
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, requests, tdd-red]
+- id: e17s02t2
+  description: 'GREEN: add mode_for_request + minimize guard helpers and the Dispatch impl for handle resources with destroy pruning, closed-handle inert lookup, and activate routing (focus_window_or_restore)'
+  verify: 'cargo test --bin eswm foreign_mode_for_request_preserves_placement && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, requests, tdd-green]
+- id: e17s02t3
+  description: 'RED: fixture-client tests — activate request switches workspace and focuses the window; close request removes it; set/unset maximized/minimized/fullscreen requests land expected wm flags; requests on the closed handle afterwards are no-ops'
+  verify: cargo test --bin eswm foreign_activate_request_switches_workspace_and_focuses
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, integration, tdd-red]
+- id: e17s02t4
+  description: 'GREEN: full request routing in Dispatch — close via close-snapshot helper, presentation via set_mode(mode_for_request), minimized via guarded toggle_minimize, set_rectangle ignored, fullscreen requests ignored below v2'
+  verify: 'cargo test --bin eswm foreign_activate_request_switches_workspace_and_focuses && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, integration, tdd-green]
+- id: e17s02t5
+  description: 'Document handle requests in README.md (activate/close/set-unset states, inert-after-close, set_rectangle ignored)'
+  verify: grep -q set_rectangle README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e17-wlr-foreign-toplevel, docs]
+- id: e17s02t6
+  description: 'OPERATOR UAT: in Quickshell ToplevelManager (and waybar wlr taskbar if available) click-activate a window on another workspace, close via the taskbar, and toggle maximize/minimize/fullscreen from the client; follow story section 18'
+  verify: 'verify-script: specs/epics/e17-wlr-foreign-toplevel/e17s02-foreign-toplevel-requests.md §18'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, uat]
+- id: e17s02t7
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e17-wlr-foreign-toplevel, preflight]

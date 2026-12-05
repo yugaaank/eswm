@@ -1,14 +1,29 @@
 id: e17
 slug: wlr-foreign-toplevel
 title: "Wlr Foreign Toplevel Manager (zwlr_foreign_toplevel_manager_v1)"
-status: planned
+status: in_progress
 wsjf_rank: 16
-bcps_total: 0
+bcps_total: 10
 core_value: |
   Implement the wlr foreign-toplevel-management protocol so Quickshell's
   ToplevelManager and other wlr clients can list eswm windows and
   activate/close them natively. Needs vendored protocol XML + wayland-scanner
   codegen (smithay 0.7 ships only the read-only ext variant). Tacit uses the
   esctl/native IPC route from e13s03 meanwhile.
-  Scope record: specs/product/SCOPE-e17-wlr-foreign-toplevel-2026-12-05.yaml.
-stories: []
+  Scope record: specs/product/SCOPE_LATEST.yaml (promoted from
+  specs/product/SCOPE-e17-wlr-foreign-toplevel-2026-12-05.yaml).
+stories:
+  - id: e17s01
+    title: "Wlr foreign toplevel manager: protocol, global and list sync"
+    bcps: 5
+    delta: ADDED
+    status: in_progress
+    spec: e17s01-foreign-toplevel-list.md
+    tasks: e17s01-tasks.yaml
+  - id: e17s02
+    title: "Wlr foreign toplevel requests: activate, close, presentation"
+    bcps: 5
+    delta: MODIFIED
+    status: pending
+    spec: e17s02-foreign-toplevel-requests.md
+    tasks: e17s02-tasks.yaml

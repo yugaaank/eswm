@@ -1,65 +1,71 @@
-# Impact — e16 layer-surface rect shadows
+# Impact — e17 wlr foreign toplevel manager
 
 ## Target
 
-Add an optional compositor-side rect shadow behind mapped layer-shell
-surfaces in the DRM render loop (`src/udev.rs` layer band construction,
-around `layer_elements_above` / `layer_elements_below`), reusing
-`src/shadow.rs` geometry/element builders. Supporting changes:
-a skip-list field on `DecorationConfig` (`src/wm.rs`) and a validated
-`es.config` key (`src/lua_state.rs`).
+New protocol module `src/foreign_toplevel.rs` implementing
+`zwlr_foreign_toplevel_manager_v1` from vendored XML
+(`protocols/wlr-foreign-toplevel-management-unstable-v1.xml`,
+wayland-scanner `generate_server_code!`): a manager global on `State`,
+per-client handle resources synced by a per-tick diff of the WM window
+set, and handle request dispatch (activate/close/presentation) in
+e17s02. Supporting changes: `wayland-scanner` promoted to a direct
+dependency at the already-locked 0.31.11.
 
-## Dependents (5 files, additive)
+## Dependents (additive; 4 files touched)
 
-- `src/udev.rs` — the only caller of the new code: layer loop reads the
-  decision helpers and pushes one `Pixel` element per shadowed surface.
-  Existing window shadow call sites (2) are untouched.
-- `src/shadow.rs` — gains pure helpers (`layer_shadow_skipped`,
-  `layer_covers_output`, `layer_shadow_geometry`); existing
-  `shadow_geometry` / `shadow_element` unchanged.
-- `src/wm.rs` — `DecorationConfig` gains one field; the sole struct
-  literal is `DecorationConfig::standard()`, so the compiler finds any
-  other construction site. ~26 existing references read unchanged fields.
-- `src/lua_state.rs` — `ConfigValues` gains one `Option<Vec<String>>`,
-  one `CONFIG_KEYS` entry, one parser call and one apply line, following
-  the shadow_* pattern exactly (parse-all-then-apply = atomic).
-- `src/main.rs` — owns the shared `Rc<RefCell<DecorationConfig>>`; no
-  change needed, it just carries the new field.
-
-Ordering constraint found during survey: render element lists are
-**top-first** (smithay draws index 0 last/on top — see
-`render_band_order` doc in `src/udev.rs`). A layer shadow must therefore
-be pushed *after* its surface tree (higher index = drawn earlier =
-underneath), exactly like the window shadow path. The dated scope file
-words this backwards; the story spec records the correct order.
+- `src/main.rs` — `State` gains the manager field (both constructors:
+  real startup and `new_state` test fixture), the snapshot builder,
+  one sync call inside `flush_events` (before its empty-queue early
+  return so sync is diff-driven, not event-driven), and the
+  `Dispatch` impls for manager/handle resources. Session-lock and
+  layer handlers untouched.
+- `src/wm.rs` — read-only consumption: `windows` iteration fields
+  (title/app_id/mode.presentation/minimized/focused) plus existing
+  mutators (`focus_window_or_restore`, `set_mode`, `toggle_minimize`)
+  called by e17s02. No signature changes.
+- `src/udev.rs` — none expected; close requests reuse the existing
+  close-snapshot helper in `main.rs`, so animations behave as for
+  titlebar closes.
+- `Cargo.toml` / `Cargo.lock` — one direct dependency line
+  (wayland-scanner 0.31, already locked transitively); no version
+  churn intended (`cargo add` pinned, lock diff verified to be
+  metadata-only for that edge).
 
 ## Affected Stories
 
-- e16s01 (new): the only story; no completed story is modified.
-- e15 window shadows: behavior unchanged (same builders, same settings).
-- e06 layer-shell work (focus/mapping): untouched — render-only change.
+- e17s01 (new): protocol vendor + codegen + global + list sync.
+- e17s02 (new): handle requests + inert-closed-handle guarantees.
+- e09s03 IPC event stream / e13s03 esctl: untouched; the manager is a
+  parallel, independent consumer of the same WM state.
+- e06 layer/input, e15 animations: untouched (close path reuses the
+  snapshot helper, so presence animation still applies).
 
 ## Test Coverage
 
-- `src/shadow.rs` tests: 5 tests cover `shadow_geometry` (quad, offset,
-  zero blur, cap) and uniforms — the reused core is covered.
-- `src/lua_state.rs` tests: `config_shadow_validates_and_applies` covers
-  the pattern the new key follows; reload atomicity tests cover failures.
-- `src/udev.rs` tests: pure-policy pattern (`render_band_order`,
-  `titlebar_close_action`) is the precedent for the new decision helpers.
-- Gap: no test can exercise the GPU element push ordering without a GL
-  context. Mitigation: all gating (enabled / skip / covering / blur)
-  collapses into one pure helper with RED-first tests; the push site is
-  a 3-line mirror of the proven window path; visual proof is the
-  operator live-DRM checklist (e16s01t8).
+- Existing fixtures reused: `new_state`, `fixture_toplevel_client`,
+  `fixture_pump_toplevel`, and the session-lock handshake pattern
+  (real `wayland_client` Connection over a socket pair) cover bind +
+  request round-trips without a GPU.
+- New pure tests: sync diff truth table (open/update/close/no-op),
+  state-mask mapping, presentation request routing, minimize toggle
+  guard — all GPU-less and client-less.
+- Gap: per-resource version gating (fullscreen bit below v2) and
+  closed-handle inertness under a *real* disconnect churn can only be
+  fully proven by a live client; mitigated by fixture tests binding
+  at v1 and v3, plus operator UAT with waybar/Quickshell (§18 in both
+  story specs).
 
-## Risk: Medium
+## Risk: High
 
-Additive field + gated push in one loop, core builders unchanged and
-tested; the one real hazard (top-first ordering) is identified and
-mirrors an existing proven path, with operator UAT as the visual gate.
+A new shared protocol surface (advertised global, versioned events,
+client-driven requests mutating WM state) — the classic shared-API
+blast radius. Mitigations: additive-only code (no existing behavior
+changes), requests routed exclusively through existing WM APIs,
+closed handles inert by construction (lookup-or-noop), version gating
+at send time, and fixture + operator verification before merge.
 
 ## Recommended action
 
-Proceed: single story e16s01, RED-first pure helpers and config tests,
-then the udev wiring, then operator DRM UAT before merge.
+Proceed as two stories: e17s01 read path first (list sync provable by
+fixture), e17s02 write path second (requests provable by fixture),
+operator UAT with real wlr clients gating each story's close.
