@@ -5191,6 +5191,25 @@ mod tests {
     // BUG-2026-11-17T00:30:00 — at most one frame in flight per output.
     // Measured 147 renders/s on a 60 Hz panel before this gate existed.
     #[test]
+    fn window_surface_alpha_dims_only_inactive() {
+        assert_eq!(window_surface_alpha(1.0, true, 0.85), 1.0, "focused stays opaque");
+        assert!((window_surface_alpha(1.0, false, 0.85) - 0.85).abs() < 1e-6);
+        assert!(
+            (window_surface_alpha(0.5, false, 0.85) - 0.425).abs() < 1e-6,
+            "presence fade multiplies the dim, never replaces it"
+        );
+        assert_eq!(window_surface_alpha(1.0, false, 1.0), 1.0, "default opacity is identity");
+        assert_eq!(window_surface_alpha(2.0, false, 0.85), 0.85, "presence alpha clamps");
+        assert_eq!(
+            window_surface_alpha(f32::NAN, false, 0.85),
+            0.85,
+            "non-finite presence counts as opaque, then dims"
+        );
+        assert_eq!(window_surface_alpha(1.0, false, 1.5), 1.0, "opacity clamps at 1");
+        assert_eq!(window_surface_alpha(1.0, false, -0.5), 0.0, "opacity clamps at 0");
+    }
+
+    #[test]
     fn should_render_truth_table() {
         assert!(!should_render(false, false), "idle, nothing in flight");
         assert!(should_render(true, false), "pending redraw, free to paint");

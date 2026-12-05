@@ -135,7 +135,8 @@ mod tests {
         // outline of 1px with outer radius 5; the shader's inner hole is
         // therefore 4px, which is exactly the client arc.
         let plan = crate::rounding::ring_plan(5, 1, 20, false, false);
-        let u = border_uniforms(plan.outer, 1, [80, 80, 80, 255], 1.0);
+        let u = border_uniforms(plan.outer, 1, [80, 80, 80, 255], 1.0, 0.2);
+        assert_eq!(u.sheen, 0.2);
         assert_eq!(u.thickness, 1.0);
         assert_eq!(u.radius, [5.0, 5.0, 5.0, 5.0]);
         // Inner hole the shader computes: radius - thickness.
@@ -145,14 +146,14 @@ mod tests {
     #[test]
     fn titlebar_is_a_fill_with_only_its_top_corners_rounded() {
         let plan = crate::rounding::ring_plan(5, 1, 20, false, false);
-        let u = border_uniforms(plan.titlebar, 0, [40, 40, 60, 255], 1.0);
+        let u = border_uniforms(plan.titlebar, 0, [40, 40, 60, 255], 1.0, 0.0);
         assert_eq!(u.thickness, 0.0, "titlebar must fill, not outline");
         assert_eq!(u.radius, [4.0, 4.0, 0.0, 0.0]);
     }
 
     #[test]
     fn color_is_normalised_and_alpha_is_split_out() {
-        let u = border_uniforms(Corners::all(0), 1, [255, 128, 0, 128], 2.0);
+        let u = border_uniforms(Corners::all(0), 1, [255, 128, 0, 128], 2.0, 0.35);
         assert_eq!(u.color, [1.0, 128.0 / 255.0, 0.0]);
         assert_eq!(u.scale, 2.0);
     }
@@ -162,7 +163,7 @@ mod tests {
         // radius == 0 leaves a square hole; the shader must still draw the
         // 1px ring instead of filling the frame.
         let plan = crate::rounding::ring_plan(0, 1, 20, false, false);
-        let u = border_uniforms(plan.outer, 1, [0, 0, 0, 255], 1.0);
+        let u = border_uniforms(plan.outer, 1, [0, 0, 0, 255], 1.0, 0.0);
         assert_eq!(u.radius, [0.0; 4]);
         assert_eq!(u.thickness, 1.0);
     }
