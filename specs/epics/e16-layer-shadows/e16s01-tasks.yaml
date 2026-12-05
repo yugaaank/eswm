@@ -45,7 +45,7 @@ tasks:
   verify: cargo test --bin eswm layer_shadow_geometry_gates_on_skip_cover_and_enable
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e16-layer-shadows, shadow, tdd-red]
@@ -54,7 +54,7 @@ tasks:
   verify: 'cargo test --bin eswm layer_shadow_geometry_gates_on_skip_cover_and_enable && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e16-layer-shadows, render, tdd-green]

@@ -145,6 +145,26 @@ pub fn layer_covers_output(frame: Rect, output: Rect) -> bool {
         && bottom(frame) >= bottom(output)
 }
 
+/// The full layer-shadow decision in one pure call (e16s01): `None` when
+/// shadows are off, the namespace is skipped, or the frame covers the
+/// output; otherwise the square-cornered geometry behind the surface.
+/// Keeping every gate here means the render loop never branches on
+/// policy — it just asks, and draws what it is given.
+pub fn layer_shadow_geometry(
+    frame: Rect,
+    output: Rect,
+    namespace: &str,
+    skip: &[String],
+    enabled: bool,
+    blur: u32,
+    offset: (i32, i32),
+) -> Option<ShadowGeometry> {
+    if !enabled || layer_shadow_skipped(namespace, skip) || layer_covers_output(frame, output) {
+        return None;
+    }
+    shadow_geometry(frame, Corners::all(0), blur, offset)
+}
+
 /// The shader inputs for one shadow. Pure, so it can be checked without a GL
 /// context.
 #[derive(Clone, Copy, Debug, PartialEq)]

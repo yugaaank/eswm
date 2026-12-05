@@ -3770,6 +3770,19 @@ impl State {
             }
         }
 
+        // Shadow settings snapshot before the layer loop so layer surfaces
+        // share them (e16s01); the window decoration code below reads the
+        // same snapshot.
+        let dec = self.decoration.borrow();
+        let corner_radius = dec.corner_radius;
+        let titlebar_height = dec.titlebar_height;
+        let shadow_enabled = dec.shadow_enabled;
+        let shadow_blur = dec.shadow_blur;
+        let shadow_offset = (dec.shadow_offset_x, dec.shadow_offset_y);
+        let shadow_color = dec.shadow_color;
+        let layer_shadow_skip_namespaces = dec.layer_shadow_skip_namespaces.clone();
+        drop(dec);
+
         // Layer surfaces (wallpapers, fuzzel): positioned by their LayerMap
         // geometry. Overlay/top layers render above windows, bottom/background
         // below (elements list is top-to-bottom, cursor is pushed first).
@@ -3797,6 +3810,20 @@ impl State {
             }
             map.arrange();
             let origin = output.current_location();
+            // Output rect in logical coords for the layer-cover test
+            // (e16s01); no mode means unknown size, which covers nothing.
+            let output_frame = {
+                let scale = Scale::from(output.current_scale().fractional_scale());
+                let logical = output
+                    .current_mode()
+                    .map(|mode| mode.size.to_f64().to_logical(scale).to_i32_round::<i32>());
+                wm::Rect {
+                    x: origin.x,
+                    y: origin.y,
+                    width: logical.map(|size| size.w.max(0) as u32).unwrap_or(0),
+                    height: logical.map(|size| size.h.max(0) as u32).unwrap_or(0),
+                }
+            };
             for layer in map.layers() {
                 let Some(geom) = map.layer_geometry(layer) else { continue };
                 let global_loc = Point::<i32, Logical>::from((
@@ -3816,6 +3843,32 @@ impl State {
                     WlrLayer::Bottom | WlrLayer::Background => &mut layer_elements_below,
                 };
                 target.extend(tree.into_iter().map(EswmRenderElements::Surface));
+                // Rect shadow behind this layer (e16s01), pushed after the
+                // surface tree: band lists are top-first (index 0 draws
+                // last), so a later push lands underneath — reversed, the
+                // halo would happily paint over the bar it serves.
+                let shadow_frame = wm::Rect {
+                    x: global_loc.x,
+                    y: global_loc.y,
+                    width: geom.size.w.max(0) as u32,
+                    height: geom.size.h.max(0) as u32,
+                };
+                if let Some(shadow_geom) = crate::shadow::layer_shadow_geometry(
+                    shadow_frame,
+                    output_frame,
+                    layer.namespace(),
+                    &layer_shadow_skip_namespaces,
+                    shadow_enabled,
+                    shadow_blur,
+                    shadow_offset,
+                ) && let Some(elem) = crate::shadow::shadow_element(
+                    &mut renderer,
+                    &shadow_geom,
+                    shadow_color,
+                    1.0,
+                ) {
+                    target.push(EswmRenderElements::Pixel(elem));
+                }
             }
         }
         // Overlay/top layers are collected in `layer_elements_above` and appended
@@ -3830,14 +3883,6 @@ impl State {
         let color_unfocused = self.wm.border_color_unfocused();
         let titlebar_color_focused = self.wm.titlebar_color_focused();
         let titlebar_color_unfocused = self.wm.titlebar_color_unfocused();
-        let dec = self.decoration.borrow();
-        let corner_radius = dec.corner_radius;
-        let titlebar_height = dec.titlebar_height;
-        let shadow_enabled = dec.shadow_enabled;
-        let shadow_blur = dec.shadow_blur;
-        let shadow_offset = (dec.shadow_offset_x, dec.shadow_offset_y);
-        let shadow_color = dec.shadow_color;
-        drop(dec);
         // Decorations are drawn by a GPU pixel shader (src/border.rs). No
         // per-size CPU rasterisation, so a resize drag costs a handful of
         // uniforms instead of a megabyte of pixels per pointer motion
