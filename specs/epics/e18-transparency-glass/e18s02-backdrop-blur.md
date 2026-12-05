@@ -74,8 +74,9 @@ snapshot path before any production code.
 ## 9. Requirements
 
 #### ADDED: Frosted backdrop for eligible windows
-A window is blur-eligible when radius > 0 and (it is unfocused with
-inactive opacity < 1.0, or its app_id is in `blur_app_ids`). Eligible
+A window is blur-eligible when radius > 0 and (it renders translucent
+for its focus state — active or inactive opacity < 1.0 — or its
+app_id is in `blur_app_ids`). Eligible
 windows get the blurred snapshot composited under their surface,
 clipped to their (rounded) rect.
 

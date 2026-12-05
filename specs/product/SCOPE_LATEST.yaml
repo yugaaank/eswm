@@ -27,8 +27,8 @@ summary: |
   under a translucent window are snapshotted once per frame into a
   downscaled texture, blurred with rune's dual-filter pyramid
   technique, and composited clipped to the window's rounded rect.
-  Triggered purely from Lua config (radius + app_id list, plus
-  inactive-dimmed windows), damage-gated by eswm's existing
+  Triggered purely from Lua config (radius + app_id list, plus any
+  translucent window), damage-gated by eswm's existing
   redraw-only loop, and a no-op in cost when disabled.
 
   The epic branches stacked on fix-layer-shadow-span (the ambxst

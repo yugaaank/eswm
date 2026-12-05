@@ -4025,6 +4025,7 @@ impl State {
                 let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
                 if crate::backdrop::window_backdrop_blur_gates_on_config(
                     t.4,
+                    window_opacity_active,
                     window_opacity_inactive,
                     backdrop_blur,
                     app_id,

@@ -37,17 +37,23 @@ pub const BACKDROP_DOWNSCALE: i32 = 4;
 
 /// Whether a window gets a frosted backdrop (e18s02): blur must be
 /// enabled (radius > 0) and the window either listed by app_id or
-/// inactive-dimmed (opacity < 1.0). Focused unlisted windows stay sharp.
+/// rendered translucent for its focus state (opacity < 1.0). Opaque
+/// unlisted windows stay sharp — there is nothing to frost behind.
 pub fn window_backdrop_blur_gates_on_config(
     focused: bool,
+    active_opacity: f32,
     inactive_opacity: f32,
     blur_radius: f32,
     app_id: &str,
     blur_app_ids: &[String],
 ) -> bool {
+    let effective_opacity = if focused {
+        active_opacity
+    } else {
+        inactive_opacity
+    };
     blur_radius > 0.0
-        && (blur_app_ids.iter().any(|listed| listed == app_id)
-            || (!focused && inactive_opacity < 1.0))
+        && (blur_app_ids.iter().any(|listed| listed == app_id) || effective_opacity < 1.0)
 }
 
 /// Snapshot texture dimensions for a `width`×`height` surface at
