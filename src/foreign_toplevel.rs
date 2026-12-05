@@ -216,6 +216,21 @@ impl ForeignToplevelState {
         bytes
     }
 
+    /// The initial batch on a fresh handle: title, app_id, state,
+    /// done — in the order the protocol description promises when a
+    /// toplevel is first announced.
+    fn send_initial(
+        handle: &ZwlrForeignToplevelHandleV1,
+        title: &str,
+        app_id: &str,
+        mask: u32,
+    ) {
+        handle.title(title.to_string());
+        handle.app_id(app_id.to_string());
+        handle.state(Self::state_bytes(mask, handle.version()));
+        handle.done();
+    }
+
     /// Forget one dead handle resource (its `destroyed` callback).
     pub fn prune_handle_resource(
         &mut self,
@@ -248,13 +263,12 @@ impl ForeignToplevelState {
                 continue;
             };
             instance.toplevel(&handle);
-            handle.title(snapshot.title.clone());
-            handle.app_id(snapshot.app_id.clone());
-            handle.state(Self::state_bytes(
+            Self::send_initial(
+                &handle,
+                &snapshot.title,
+                &snapshot.app_id,
                 state_mask(snapshot),
-                handle.version(),
-            ));
-            handle.done();
+            );
             created.push(handle);
         }
         if let Some(entry) = self.handles.get_mut(&snapshot.id) {
@@ -344,16 +358,43 @@ impl<D: ForeignToplevelHandler>
 {
     fn bind(
         state: &mut D,
-        _dh: &DisplayHandle,
-        _client: &Client,
+        dh: &DisplayHandle,
+        client: &Client,
         resource: New<ZwlrForeignToplevelManagerV1>,
         _global_data: &ForeignToplevelGlobalData,
         data_init: &mut DataInit<'_, D>,
     ) {
         let instance = data_init.init(resource, ());
-        state.foreign_toplevel_state().instances.push(instance);
-        // Bind-time replay of already-open windows lands with the sync
-        // machinery (e17s01t4/t6).
+        let fs = state.foreign_toplevel_state();
+        fs.instances.retain(|held| held.is_alive());
+        fs.instances.push(instance.clone());
+        // Replay: every already-open window gets a handle on this new
+        // instance, announced and initialized like a fresh open.
+        let entries: Vec<(WindowId, EntrySnapshot)> = fs
+            .handles
+            .iter()
+            .map(|(id, entry)| (*id, entry.sent.clone()))
+            .collect();
+        for (id, sent) in entries {
+            let Ok(handle) = client.create_resource::<
+                ZwlrForeignToplevelHandleV1,
+                ForeignHandleData,
+                D,
+            >(dh, instance.version(), ForeignHandleData { id })
+            else {
+                continue;
+            };
+            instance.toplevel(&handle);
+            ForeignToplevelState::send_initial(
+                &handle,
+                &sent.title,
+                &sent.app_id,
+                sent.state,
+            );
+            if let Some(entry) = fs.handles.get_mut(&id) {
+                entry.resources.push(handle);
+            }
+        }
     }
 }
 

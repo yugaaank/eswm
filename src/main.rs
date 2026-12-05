@@ -3528,13 +3528,11 @@ mod tests {
                     interface,
                     version,
                 } = event
+                    && interface == "zwlr_foreign_toplevel_manager_v1"
                 {
-                    if interface == "zwlr_foreign_toplevel_manager_v1" {
-                        let _manager =
-                            registry.bind::<ZwlrForeignToplevelManagerV1, (), Self>(
-                                name, version, qh, (),
-                            );
-                    }
+                    let _manager = registry.bind::<ZwlrForeignToplevelManagerV1, (), Self>(
+                        name, version, qh, (),
+                    );
                 }
             }
         }
@@ -3554,6 +3552,11 @@ mod tests {
                     state.log.push("toplevel".to_string());
                 }
             }
+
+            wayland_client::event_created_child!(ForeignProbe, ZwlrForeignToplevelManagerV1, [
+                crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE =>
+                    (ZwlrForeignToplevelHandleV1, ())
+            ]);
         }
 
         impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ()> for ForeignProbe {
