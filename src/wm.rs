@@ -2389,11 +2389,9 @@ impl WindowManager {
                     .unwrap_or(Placement::Tiled);
                 if let Some(w) = self.windows.get_mut(&id) {
                     w.saved_rect = Some(w.target_rect);
-                    w.maximize_motion = Some(MaximizeMotion {
-                        start: Instant::now(),
-                        maximizing: true,
-                    });
                 }
+                // set_mode starts the maximize motion (keybind, titlebar,
+                // client request and control socket all share it).
                 self.set_mode(id, ClientMode::new(placement, Presentation::Maximized))
             }
         }
@@ -2564,7 +2562,27 @@ impl WindowManager {
             return false;
         };
         let changed = window.mode != mode;
+        let was_maximized = window.mode.presentation == Presentation::Maximized;
+        let is_maximized = mode.presentation == Presentation::Maximized;
         window.mode = mode;
+        // The corner-flatten record follows the presentation itself, so every
+        // entry path (keybind, titlebar, client request, control socket) gets
+        // it: flatten on the way into maximize, round back on the way out, and
+        // never leave a normal window with flat bottom corners. Fullscreen
+        // clears it because fullscreen draws no rounded chrome at all.
+        if is_maximized && !was_maximized {
+            window.maximize_motion = Some(MaximizeMotion {
+                start: Instant::now(),
+                maximizing: true,
+            });
+        } else if was_maximized && !is_maximized {
+            window.maximize_motion = Some(MaximizeMotion {
+                start: Instant::now(),
+                maximizing: false,
+            });
+        } else if !is_maximized {
+            window.maximize_motion = None;
+        }
         self.dirty = true;
         let output = window.output;
         self.arrange_output(output);
@@ -5241,5 +5259,36 @@ mod tests {
         let start = w.maximize_motion.unwrap().start;
         assert_eq!(w.bottom_corner_scale_at(start), 0.0);
         assert_eq!(w.bottom_corner_scale_at(start + full), 1.0, "restore rounds them again");
+    }
+
+    #[test]
+    fn leaving_maximize_by_any_path_restores_the_bottom_corners() {
+        let (mut manager, output) = manager();
+        let window = manager.add_window(output, "kitty", "one").unwrap();
+        let full = crate::anim::anim_duration();
+
+        // Keybind/titlebar path.
+        assert!(manager.toggle_maximized(window));
+        let start = manager.window(window).unwrap().maximize_motion.unwrap().start;
+        assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 0.0);
+        assert!(manager.toggle_maximized(window));
+        let start = manager.window(window).unwrap().maximize_motion.unwrap().start;
+        assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 1.0);
+
+        // Control-socket path: set_mode straight to a normal mode must not
+        // leave a stale flatten record behind.
+        assert!(manager.set_mode(window, ClientMode::maximized()));
+        assert!(manager.set_mode(window, ClientMode::floating()));
+        let w = manager.window(window).unwrap();
+        let start = w.maximize_motion.unwrap().start;
+        assert_eq!(w.bottom_corner_scale_at(start + full), 1.0);
+
+        // Maximize -> fullscreen -> normal also clears it.
+        assert!(manager.set_mode(window, ClientMode::maximized()));
+        assert!(manager.toggle_fullscreen(window));
+        assert!(manager.toggle_fullscreen(window));
+        let w = manager.window(window).unwrap();
+        let now = std::time::Instant::now();
+        assert_eq!(w.bottom_corner_scale_at(now + full), 1.0);
     }
 }
