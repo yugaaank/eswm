@@ -1200,12 +1200,20 @@ impl IdleInhibitHandler for State {
         // One entry per inhibitor object: a surface with two inhibitors
         // stays blocking until both are gone. Enthusiasm, itemised.
         self.idle_inhibitors.push(surface);
+        tracing::info!(
+            "idle inhibitor created; live inhibitors={}",
+            self.idle_inhibitors.iter().filter(|s| s.alive()).count()
+        );
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
         if let Some(pos) = self.idle_inhibitors.iter().position(|s| s == &surface) {
             self.idle_inhibitors.remove(pos);
         }
+        tracing::info!(
+            "idle inhibitor released; live inhibitors={}",
+            self.idle_inhibitors.iter().filter(|s| s.alive()).count()
+        );
     }
 }
 
