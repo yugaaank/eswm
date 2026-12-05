@@ -117,6 +117,10 @@ handoff:
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
   - story: e18s01
+    note: "E18S01 CODE COMPLETE, UAT PENDING 2026-12-06: window_surface_alpha composes presence fade × inactive dim (focused always opaque) in both render branches incl. shadows; sheen uniform in border.frag (top-weighted additive, premultiplied-safe) driven by decoration_sheen (default 0.2); window_opacity_inactive (default 1.0) + sheen config with 0..=1 validation and dsp setters. RED/GREEN pairs 39fc8bb/5127595, 4b9ef72/4f090c5; docs df0ff25. Preflight green: 438 tests. t6 operator UAT remains open; e18s02 backdrop-blur spike follows it."
+    verified_by: agent
+    added: "src/udev.rs window_surface_alpha + branches, src/border.rs + border.frag sheen, src/wm.rs fields, src/lua_state.rs config/setters, README.md, config.example.lua"
+  - story: e18s01
     note: "E18 KICKOFF 2026-12-06: operator chose staged transparency (opacity/glass decorations first, backdrop blur second), Lua-config trigger, inactive-only dim default. Technique reference (not code) from ~/Projects/uilib/rune: rune-light glass optics + dual-filter backdrop pyramid discipline; eswm's PixelElement shaders sample no textures, so s01 is rim-sheen + opacity and s02 is spike-gated snapshot blur. Branch e18-transparency-glass stacked on fix-layer-shadow-span (2a6b7e6) so the ambxst shadow fix rides along; merge order: fix branch content lands with/before e18. Preflight green on the stacked tip (436 tests)."
     verified_by: operator
     added: "specs/product/SCOPE_LATEST.yaml, specs/IMPACT_LATEST.md, specs/epics/e18-transparency-glass/"

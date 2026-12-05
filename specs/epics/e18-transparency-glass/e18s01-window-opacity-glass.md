@@ -185,6 +185,13 @@ Operator (live DRM, VT only), rows PENDING_OPERATOR until recorded:
 | 3 | `decoration_sheen` 0 vs 0.35: visible top sheen on titlebar/borders, flat at 0 | PENDING_OPERATOR |
 | 4 | Invalid value (-0.5) fails reload loudly, previous config keeps running | PENDING_OPERATOR |
 
+Code-complete 2026-12-06 on branch `e18-transparency-glass` (stacked on
+fix-layer-shadow-span), operator §18 pending: RED/GREEN pairs
+`39fc8bb`/`5127595` (alpha factor + sheen render), `4b9ef72`/`4f090c5`
+(config validation + setters), docs `df0ff25`. Preflight green: clippy
+`--all-targets` (baseline warnings only), 438 inline tests, build.
+Task t6 stays failing until the operator records the §18 rows above.
+
 ## 19. Definition of done
 
 - [ ] Alpha helper + sheen uniform implemented and tested.
