@@ -49,12 +49,13 @@ pub enum EventKind {
     LayerClosed,
     ConfigReloaded,
     Ready,
+    KeyboardLayoutChanged,
 }
 
 #[allow(dead_code)]
 impl EventKind {
     /// Every kind we can emit today; also the `hello` vocabulary.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::WindowOpen,
         Self::WindowClose,
         Self::WindowActive,
@@ -72,6 +73,7 @@ impl EventKind {
         Self::LayerClosed,
         Self::ConfigReloaded,
         Self::Ready,
+        Self::KeyboardLayoutChanged,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -93,6 +95,7 @@ impl EventKind {
             Self::LayerClosed => "layer_closed",
             Self::ConfigReloaded => "config_reloaded",
             Self::Ready => "ready",
+            Self::KeyboardLayoutChanged => "keyboard_layout_changed",
         }
     }
 
@@ -137,7 +140,9 @@ impl Event {
             | EventKind::MonitorLayout
             | EventKind::LayerOpened
             | EventKind::LayerClosed => self.data.get("id").and_then(Value::as_u64),
-            EventKind::ConfigReloaded | EventKind::Ready => None,
+            EventKind::ConfigReloaded | EventKind::Ready | EventKind::KeyboardLayoutChanged => {
+                None
+            }
         };
         (self.kind, entity)
     }
@@ -779,7 +784,7 @@ mod tests {
     #[test]
     fn event_model_names_are_flat_and_roundtrip() {
         let names: Vec<&str> = EventKind::ALL.iter().map(|kind| kind.as_str()).collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 18);
         assert!(names.iter().all(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_')));
         for kind in EventKind::ALL {
             assert_eq!(EventKind::from_name(kind.as_str()), Some(kind));

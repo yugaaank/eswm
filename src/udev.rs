@@ -923,6 +923,8 @@ if lua_config_path.exists()
             tracing::warn!("failed to apply configured XKB keymap: {err}");
         } else {
             info!("applied configured XKB keymap");
+            // e13s05: announce the starting layout on the event stream.
+            crate::queue_keyboard_layout_changed(&mut state);
         }
     }
 

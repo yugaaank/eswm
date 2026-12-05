@@ -725,6 +725,25 @@ pub(crate) fn queue_ready(state: &mut State) {
     state.wm.events.queue(EventKind::Ready, json!({}));
 }
 
+/// e13s05: announce the active keyboard layout after a keymap change, so
+/// Tacit's layout indicator can follow the compositor without polling.
+/// The name comes from the live xkb state — the same source wl_keyboard
+/// clients are keyed from — so the event can never disagree with the
+/// keymap actually in force.
+pub(crate) fn queue_keyboard_layout_changed(state: &mut State) {
+    let Some(keyboard) = state.seat.get_keyboard() else {
+        return;
+    };
+    let name = keyboard.with_xkb_state(state, |context| {
+        let xkb = context.xkb().lock().unwrap();
+        xkb.layout_name(xkb.active_layout()).to_owned()
+    });
+    state
+        .wm
+        .events
+        .queue(EventKind::KeyboardLayoutChanged, json!({"name": name}));
+}
+
 impl State {
     /// Called once a frame with no normal client content has been queued for an
     /// output. Only after all outputs report clear may the lock be confirmed.
@@ -775,9 +794,13 @@ impl State {
             let keymap = self.input_config.lock().unwrap().keymap.clone();
             if let Some(keymap) = keymap
                 && let Some(keyboard) = self.seat.get_keyboard()
-                && let Err(err) = keyboard.set_keymap_from_string(self, keymap)
             {
-                tracing::warn!("failed to apply reloaded XKB keymap: {err}");
+                match keyboard.set_keymap_from_string(self, keymap) {
+                    Ok(()) => queue_keyboard_layout_changed(self),
+                    Err(err) => {
+                        tracing::warn!("failed to apply reloaded XKB keymap: {err}")
+                    }
+                }
             }
             // e13s04 operator note: geometry-affecting config (inner/outer
             // gaps, borders, titlebar height) must take effect on reload
@@ -4383,6 +4406,27 @@ mod tests {
         assert_eq!(mode.data["mode"], "fullscreen");
         assert_eq!(mode.data["fullscreen"], true, "state fields track the mode change");
         assert_eq!(mode.data["focused"], true);
+    }
+
+    // e13s05t1: a layout announcement queues exactly one flat-named event
+    // carrying the active layout name.
+    #[test]
+    fn event_keyboard_layout_changed() {
+        let mut state = clean_state();
+        queue_keyboard_layout_changed(&mut state);
+        let events = state.wm.events.flush();
+        let layouts: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == EventKind::KeyboardLayoutChanged)
+            .collect();
+        assert_eq!(layouts.len(), 1, "exactly one layout event: {events:?}");
+        let name = layouts[0].data["name"].as_str().expect("layout name present");
+        assert!(!name.is_empty(), "layout name must not be empty");
+        assert_eq!(
+            EventKind::from_name("keyboard_layout_changed"),
+            Some(EventKind::KeyboardLayoutChanged)
+        );
+        assert_eq!(EventKind::KeyboardLayoutChanged.as_str(), "keyboard_layout_changed");
     }
 
     // e05s01t5: client creates a toplevel; WM then has one window with that app_id.
