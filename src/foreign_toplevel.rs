@@ -129,3 +129,109 @@ impl<D: ForeignToplevelHandler> Dispatch<ZwlrForeignToplevelManagerV1, (), D>
             .retain(|instance| instance != resource);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn snap(
+        id: u64,
+        title: &str,
+        app_id: &str,
+        maximized: bool,
+        minimized: bool,
+        activated: bool,
+        fullscreen: bool,
+    ) -> ForeignSnapshot {
+        ForeignSnapshot {
+            id,
+            title: title.to_string(),
+            app_id: app_id.to_string(),
+            maximized,
+            minimized,
+            activated,
+            fullscreen,
+        }
+    }
+
+    fn plain(id: u64, title: &str, app_id: &str) -> ForeignSnapshot {
+        snap(id, title, app_id, false, false, false, false)
+    }
+
+    fn entry(title: &str, app_id: &str, state: u32) -> EntrySnapshot {
+        EntrySnapshot {
+            title: title.to_string(),
+            app_id: app_id.to_string(),
+            state,
+        }
+    }
+
+    #[test]
+    fn foreign_state_mask_maps_window_flags() {
+        assert_eq!(state_mask(&plain(1, "A", "a")), 0);
+        assert_eq!(state_mask(&snap(1, "A", "a", true, false, false, false)), 1);
+        assert_eq!(state_mask(&snap(1, "A", "a", false, true, false, false)), 2);
+        assert_eq!(state_mask(&snap(1, "A", "a", false, false, true, false)), 4);
+        assert_eq!(state_mask(&snap(1, "A", "a", false, false, false, true)), 8);
+        assert_eq!(state_mask(&snap(1, "A", "a", true, true, true, true)), 15);
+    }
+
+    #[test]
+    fn foreign_sync_diff_covers_open_update_close() {
+        let known: BTreeMap<u64, EntrySnapshot> = BTreeMap::new();
+        assert_eq!(
+            sync_diff(&known, &[plain(1, "A", "a")]),
+            vec![SyncOp::Open(plain(1, "A", "a"))],
+            "a new window opens"
+        );
+
+        let known = BTreeMap::from([(1, entry("A", "a", 0))]);
+        assert!(
+            sync_diff(&known, &[plain(1, "A", "a")]).is_empty(),
+            "an unchanged window is silent"
+        );
+        assert_eq!(
+            sync_diff(&known, &[plain(1, "B", "a")]),
+            vec![SyncOp::Update {
+                id: 1,
+                title: Some("B".to_string()),
+                app_id: None,
+                state: None,
+            }],
+            "a rename updates the title only"
+        );
+        assert_eq!(
+            sync_diff(&known, &[plain(1, "A", "alpha")]),
+            vec![SyncOp::Update {
+                id: 1,
+                title: None,
+                app_id: Some("alpha".to_string()),
+                state: None,
+            }],
+            "an app_id change updates only the app_id"
+        );
+        assert_eq!(
+            sync_diff(&known, &[snap(1, "A", "a", true, false, false, false)]),
+            vec![SyncOp::Update {
+                id: 1,
+                title: None,
+                app_id: None,
+                state: Some(1),
+            }],
+            "a maximize flips the state mask only"
+        );
+        assert_eq!(
+            sync_diff(&known, &[]),
+            vec![SyncOp::Close { id: 1 }],
+            "a vanished window closes"
+        );
+
+        let known = BTreeMap::from([(1, entry("A", "a", 0)), (2, entry("B", "b", 0))]);
+        assert_eq!(
+            sync_diff(&known, &[plain(2, "B", "b"), plain(3, "C", "c")]),
+            vec![SyncOp::Open(plain(3, "C", "c")), SyncOp::Close { id: 1 }],
+            "opens/updates come first, closes after, unchanged windows silent"
+        );
+    }
+}
