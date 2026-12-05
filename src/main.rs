@@ -1012,22 +1012,43 @@ wayland_server::delegate_dispatch!(
     ] => foreign_toplevel::ForeignToplevelState
 );
 
-// e17s01: handle requests are inert until e17s02 routes them; destroy
-// still prunes the resource so dead handles stop accumulating.
+// e17s02: handle requests route through existing wm APIs. Every arm
+// checks the entry first — a closed window’s handle stays inert even
+// if the client never destroys its object.
 impl wayland_server::Dispatch<
     foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
     foreign_toplevel::ForeignHandleData,
 > for State
 {
     fn request(
-        _state: &mut State,
+        state: &mut State,
         _client: &wayland_server::Client,
-        _resource: &foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
-        _request: foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::Request,
-        _data: &foreign_toplevel::ForeignHandleData,
+        resource: &foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+        request: foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::Request,
+        data: &foreign_toplevel::ForeignHandleData,
         _dh: &wayland_server::DisplayHandle,
         _data_init: &mut wayland_server::DataInit<'_, State>,
     ) {
+        use foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::Request;
+        match request {
+            Request::Activate { .. } => {
+                if state.foreign_toplevel_state.has_entry(data.id)
+                    && let Some(window) = state.wm.window(data.id).cloned()
+                {
+                    // focus_window refuses windows off the active
+                    // workspace, so switch first: a taskbar click should
+                    // land you on the window, not bounce off it.
+                    state.wm.focus_workspace(window.output, window.workspace);
+                    state.wm.focus_window_or_restore(data.id);
+                }
+            }
+            Request::Destroy => {
+                state
+                    .foreign_toplevel_state
+                    .prune_handle_resource(data.id, resource);
+            }
+            _ => {}
+        }
     }
 
     fn destroyed(

@@ -15,7 +15,7 @@ use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 
-use crate::wm::WindowId;
+use crate::wm::{ClientMode, Presentation, WindowId};
 
 /// Generated server bindings for the vendored wlr protocol XML.
 pub mod protocol {
@@ -160,6 +160,48 @@ pub trait ForeignToplevelHandler:
     fn foreign_toplevel_state(&mut self) -> &mut ForeignToplevelState;
 }
 
+/// A presentation-changing handle request (e17s02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationRequest {
+    SetMaximized,
+    UnsetMaximized,
+    SetFullscreen,
+    UnsetFullscreen,
+}
+
+/// Route a presentation request to a new mode: sets replace the
+/// presentation keeping placement; unsets clear only their own
+/// presentation, so a stray unset cannot tear down a different one
+/// the user (or another client) asked for.
+pub fn mode_for_request(mode: ClientMode, request: PresentationRequest) -> ClientMode {
+    use PresentationRequest::*;
+    match request {
+        SetMaximized => ClientMode::new(mode.placement, Presentation::Maximized),
+        SetFullscreen => ClientMode::new(mode.placement, Presentation::Fullscreen),
+        UnsetMaximized => {
+            if mode.presentation == Presentation::Maximized {
+                mode.without_presentation()
+            } else {
+                mode
+            }
+        }
+        UnsetFullscreen => {
+            if mode.presentation == Presentation::Fullscreen {
+                mode.without_presentation()
+            } else {
+                mode
+            }
+        }
+    }
+}
+
+/// `toggle_minimize` is a toggle; set/unset are not. Only toggle when
+/// the desired state differs, or a double-click happily un-minimizes
+/// what the client just minimized.
+pub fn should_toggle_minimize(currently_minimized: bool, want_minimized: bool) -> bool {
+    currently_minimized != want_minimized
+}
+
 /// Per-resource user data: which window this handle speaks for.
 /// Requests resolve through the entry map by this id — absent entry
 /// means the window is gone and the handle is inert (e17s02).
@@ -229,6 +271,13 @@ impl ForeignToplevelState {
         handle.app_id(app_id.to_string());
         handle.state(Self::state_bytes(mask, handle.version()));
         handle.done();
+    }
+
+    /// Whether this window still has a live handle entry. Requests
+    /// check this first: a closed window’s handle must stay inert
+    /// even if the client keeps the object around.
+    pub fn has_entry(&self, id: WindowId) -> bool {
+        self.handles.contains_key(&id)
     }
 
     /// Forget one dead handle resource (its `destroyed` callback).
