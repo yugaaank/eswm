@@ -13,6 +13,39 @@ DRM/libseat, uses Lua configuration, and provides tiling and floating windows.
 - Lua 5.4 for the config file at `~/.config/eswm/config.lua`.
 - Optional: SDDM or another display manager for the session entry.
 
+### Dependencies
+
+Build-time and run-time are the same list on Arch — eswm links the system
+libraries directly (smithay + DRM/libseat backend, no vendored copies):
+
+```bash
+sudo pacman -S --needed base-devel git rust \
+  libdrm pixman mesa wayland wayland-protocols libinput libxcursor \
+  libxkbcommon pkgconf lua54 seatd python python-yaml
+```
+
+| Package | Why eswm needs it |
+|---|---|
+| `rust` + `base-devel` | Toolchain and C build glue (2024 edition) |
+| `libdrm`, `mesa` | DRM/KMS display, GBM buffers, EGL/GLES rendering (`gbm.pc`, `libdrm.pc`) |
+| `seatd` | Provides `libseat.pc` — seat/VT management for the DRM backend (logind is the alternative session provider) |
+| `libinput` | Keyboard/pointer/touchpad input (`libinput.pc`) |
+| `wayland`, `wayland-protocols` | Wayland server core and protocol definitions (session lock, layer shell, …) |
+| `libxkbcommon` | Keyboard layouts/keymaps (`xkbcommon.pc`); needs xkb data files at runtime (`xkeyboard-config`, usually pulled in as a dependency) |
+| `pixman` | Pixel-manipulation helpers (`pixman-1.pc`) |
+| `libxcursor` | Cursor theme/icon loading |
+| `lua54` | Lua 5.4 for `~/.config/eswm/config.lua`. **Pinned by name**: the `mlua-sys` build script asks pkg-config for `lua54.pc`; the generic `lua` package does not guarantee that module |
+| `pkgconf` | Finds the libraries above at build time |
+| `python`, `python-yaml` | `scripts/spec-lint.py` (CI gate; not needed to run eswm) |
+
+Required pkg-config modules: `libdrm gbm pixman-1 libinput libseat xkbcommon lua54`.
+Run `./scripts/check-build-deps.sh` to probe for anything missing before building.
+
+At runtime eswm additionally assumes: a DRM device it can master (`/dev/dri/*`),
+libinput devices under `/dev/input`, a logind or seatd session to acquire the
+seat and VT, and a GPU with working EGL/GLES (Mesa). It does not need X11,
+a nested compositor, or any display manager — run it from a TTY.
+
 ## Setup
 
 Requires a Rust toolchain.
@@ -21,7 +54,7 @@ Requires a Rust toolchain.
 git clone https://github.com/yugaaank/eswm.git
 cd eswm
 cargo build
-cargo test        # 410 tests pass
+cargo test        # 426 tests pass (424 compositor + 2 esctl)
 ```
 
 ## Run locally
@@ -185,7 +218,7 @@ Tiled windows are inset by `border_size` on all sides and by `titlebar_height` o
 ```
 cargo build
 cargo clippy --all-targets
-cargo test          # 410 tests pass
+cargo test          # 426 tests pass (424 compositor + 2 esctl)
 python3 scripts/spec-lint.py
 ```
 
@@ -195,7 +228,7 @@ See [BUILDING.md](BUILDING.md) for the Arch dependency list and the read-only
 ## Testing
 
 ```
-cargo test          # 410 tests pass
+cargo test          # 426 tests pass (424 compositor + 2 esctl)
 ```
 
 Tests live inline in `src/*.rs` under `#[cfg(test)] mod tests`; `tests/` holds

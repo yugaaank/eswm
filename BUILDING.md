@@ -29,7 +29,7 @@ sudo pacman -S --needed base-devel git rust libdrm pixman mesa wayland wayland-p
 ./scripts/check-build-deps.sh
 cargo build --release
 cargo clippy --all-targets
-cargo test          # 410 tests pass
+cargo test          # 426 tests pass (424 compositor + 2 esctl)
 python3 scripts/spec-lint.py
 ```
 
