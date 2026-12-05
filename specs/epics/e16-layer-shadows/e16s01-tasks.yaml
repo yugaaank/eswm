@@ -1,0 +1,87 @@
+spec: specs/epics/e16-layer-shadows/e16s01-layer-shadows.md
+story_id: e16s01
+title: 'Layer-surface rect shadows with namespace skip list'
+status: in_progress
+bcps: 5
+tasks:
+- id: e16s01t1
+  description: 'RED: add inline tests in src/shadow.rs for the pure decisions — layer_shadow_skipped matches exact namespaces against default-style and custom lists (incl. empty list skips nothing) and layer_covers_output accepts only a frame enclosing the whole output rect'
+  verify: cargo test --bin eswm layer_shadow_skipped_matches_exact_list
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, shadow, tdd-red]
+- id: e16s01t2
+  description: 'GREEN: add layer_shadow_skipped and layer_covers_output pure helpers to src/shadow.rs; add DecorationConfig.layer_shadow_skip_namespaces with DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES (quickshell:island, islandAway, overview, reloadPopup) in standard()'
+  verify: 'cargo test --bin eswm layer_shadow_skipped_matches_exact_list && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, shadow, tdd-green]
+- id: e16s01t3
+  description: 'RED: add lua_state config test — layer_shadow_skip_namespaces list applies (incl. empty list), wrong types (non-table, non-string entry, blank entry) error by key name and change nothing'
+  verify: cargo test --bin eswm config_layer_shadow_skip_validates_and_applies
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, lua-config, tdd-red]
+- id: e16s01t4
+  description: 'GREEN: wire the config key — CONFIG_KEYS entry, ConfigValues field, config_string_list parser (trims, rejects blank entries), parse beside shadow_* keys, apply in apply_config_values (present list replaces, absent keeps current)'
+  verify: 'cargo test --bin eswm config_layer_shadow_skip_validates_and_applies && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, lua-config, tdd-green]
+- id: e16s01t5
+  description: 'RED: add shadow.rs tests for layer_shadow_geometry — bar frame yields radius-0 geometry, disabled/skipped/output-covering/zero-blur yield None, custom list decides'
+  verify: cargo test --bin eswm layer_shadow_geometry_gates_on_skip_cover_and_enable
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, shadow, tdd-red]
+- id: e16s01t6
+  description: 'GREEN: add layer_shadow_geometry to src/shadow.rs (enabled + skipped + covers + shadow_geometry with Corners::default()) and wire src/udev.rs layer loop — snapshot shadow settings and skip list before the loop, push the Pixel element after the surface tree in the same band (top-first list: later index draws underneath)'
+  verify: 'cargo test --bin eswm layer_shadow_geometry_gates_on_skip_cover_and_enable && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, render, tdd-green]
+- id: e16s01t7
+  description: 'Document layer_shadow_skip_namespaces and its defaults in README.md beside the existing shadow settings'
+  verify: grep -q layer_shadow_skip_namespaces README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e16-layer-shadows, docs]
+- id: e16s01t8
+  description: 'OPERATOR UAT: on the live DRM session confirm a bar-style layer shows the faint shadow, quickshell:island surfaces show none, a wallpaper layer shows none, shadow_enabled=false removes layer shadows, and a replaced skip list in config.lua changes the outcome; follow story section 18'
+  verify: 'verify-script: specs/epics/e16-layer-shadows/e16s01-layer-shadows.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, uat]
+- id: e16s01t9
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e16-layer-shadows, preflight]

@@ -1,129 +1,116 @@
 core_value: |
-  e15 makes eswm feel immediate and legible: window and workspace changes are
-  visible transitions instead of sudden jumps, while the compositor keeps the
-  same geometry, input and damage behaviour.
+  Layer-shell chrome (bars, panels) gets the same faint rectangular depth
+  cue windows already have, without giving pill-shaped Quickshell surfaces
+  a wrong square shadow.
 
 summary: |
-  eswm currently applies window and workspace state changes in a single frame.
-  The operator wants window choreography comparable to modern Wayland
-  compositors: windows appear and disappear with a short fade and slight scale,
-  minimized windows hide and restore the same way, presentation and layout
-  changes move smoothly, and switching workspaces moves the outgoing and
-  incoming views. The choice follows a review of the locally cloned COSMIC and
-  Hyprland sources; both are references only, and no source, asset or config
-  schema is copied.
+  Window shadows already render as a GPU rounded-rect quad (src/shadow.rs)
+  behind each window. Layer-shell surfaces render with no shadow at all.
+  This epic adds one compositor-side rect shadow behind each mapped layer
+  surface, reusing the existing global shadow settings (enabled, blur,
+  offset, colour), so bars and panels read as raised chrome over the
+  workspace instead of flat paint.
 
-  The first pass uses fixed 150 ms linear timing and requires no Lua settings.
-  Animation stays visual: clients receive their final geometry at once and
-  input/damage policy is unchanged outside the animated frame. Work is split
-  into a shared animation foundation plus three countable feature stories so
-  each behaviour can be demonstrated and tested on its own.
+  Two guardrails keep the cheap rect honest. Namespaces whose visible
+  shape is not the rectangle (the Quickshell pill surfaces) are skipped:
+  a default skip list covers them, and the operator can replace that list
+  from Lua config. Layers that cover the whole output (wallpapers) get
+  no shadow, because the visible halo would be entirely offscreen.
 
-  This scope changes compositor behaviour only. It does not add a config API,
-  a new crate, a new protocol, CI work or a release. Live DRM verification of
-  the animations remains an explicit operator task; automated gates prove the
-  timing, interpolation and ordering but cannot claim a visual UAT pass.
+  The scope is a single story, e16s01, in specs/epics/e16-layer-shadows/.
+  The dated record this scope promotes and supersedes is
+  specs/product/SCOPE-e16-layer-shadows-2026-12-05.yaml (Option 1 chosen
+  there; alpha-aware blur was rejected as overkill).
 
 in_scope:
   - >-
-    Animation foundation: one bounded 150 ms linear clock, a shared
-    interpolation helper for alpha and rectangles, and a repaint request while
-    an animation is active. Maps to e15s01.
+    Compositor-side rectangular shadows behind mapped layer-shell
+    surfaces, reusing the existing global shadow settings (shadow_enabled,
+    shadow_blur, shadow_offset, shadow_color) with a square (radius 0)
+    shape. Maps to e16s01.
   - >-
-    Window open, close, minimize and restore transitions using fade plus a
-    slight scale change. Maps to e15s02.
+    Namespace gating: surfaces whose namespace is on the skip list get no
+    shadow. The default list is quickshell:island, quickshell:islandAway,
+    quickshell:overview and quickshell:reloadPopup. The operator can
+    replace the list from Lua config (es.config); the replacement is
+    validated like every other config key and applied atomically.
+    Maps to e16s01.
   - >-
-    Smooth geometry changes for maximize, fullscreen and tiled reflow, keeping
-    client geometry at its final value throughout. Maps to e15s03.
+    Layers that cover the entire output get no shadow. Maps to e16s01.
   - >-
-    Animated workspace switching with outgoing and incoming views moving over
-    the same fixed duration. Maps to e15s04.
-  - >-
-    Observable verification: inline tests for timing, easing, interpolation,
-    state transitions and redraw requests, plus an operator checklist for the
-    live DRM session. Maps to the verify steps of e15s01-e15s04.
+    Inline tests for the pure shadow decision (skip match, output-cover
+    test, geometry derivation) and for config validation/application,
+    plus an operator live-DRM checklist for the visual result.
+    Maps to e16s01.
 
 out_of_scope:
   - >-
-    Lua configuration of animation duration, easing or style: deferred by the
-    operator to keep the first pass small; constants are acceptable until a
-    later epic defines es.anim.* names and validation.
+    Alpha-aware shadows blurred from surface content (the rejected
+    Option 2): too expensive for this goal, and Quickshell already draws
+    its own pill shadows with MultiEffect.
   - >-
-    Spring physics, gesture-driven scrubbing, shake/zoom animations and
-    overview mode: deferred because they need interactive input paths and a
-    richer timing model than the chosen linear clock.
+    Shadows for popups, cursors, lock surfaces or dock elements: their
+    lifetime rules differ and they are not rect chrome of this kind.
   - >-
-    Reusing COSMIC or Hyprland source, assets, config names or wire formats:
-    excluded because COSMIC is GPL-3.0-only, Hyprland/hyprutils are BSD-3, and
-    eswm must keep its own implementation and attribution boundary.
+    Per-namespace radius, blur or colour for layer shadows: a global
+    radius-0 shape only in this pass; per-namespace tuning can follow.
   - >-
-    Changes to client geometry, xdg-shell configure state, input focus or
-    damage policy outside animated frames: deferred because animations must
-    stay a visual layer and not alter the window-manager contract.
+    Quickshell or Tacit application changes: the skip list is the whole
+    contract, eswm-side only.
   - >-
-    Popup, layer-surface, cursor and dock animations: deferred because their
-    lifetime rules differ from toplevel windows and would need separate tests.
-  - >-
-    Cross-monitor or multi-output choreography beyond per-output workspace
-    switches: deferred until a two-output live session is available.
-  - >-
-    New Rust crates, new CI jobs, pushes, releases and version bumps: deferred
-    because this scope only changes existing compositor behaviour.
+    New protocols, new Rust crates, new shaders or a JSON config path:
+    reuse src/shadow.rs and shadow.frag; Lua-only config is locked.
 
 constraints:
   - >-
-    Fixed 150 ms linear timing in this pass; no Lua or JSON config path is
-    added. Lua-only configuration remains the locked product goal.
+    Reuse the existing shadow renderer and the existing global shadow
+    settings; no new crate, shader or protocol.
   - >-
-    Animation must not change the geometry sent to clients, focus order,
-    event shapes or IPC/Lua wire formats.
+    One shadow element per shadowed layer surface, drawn behind that
+    surface inside its existing layer band; band order vs windows,
+    dock and cursor is unchanged.
   - >-
-    Preflight stays green at each task boundary: clippy, all inline tests and
-    build. All new tests live inline in src/*.rs per CONVENTIONS.md.
+    Matching of skip-list entries is exact-string against the layer
+    namespace; an empty configured list means nothing is skipped.
   - >-
-    No copying from Pinnacle, Hyprland or cosmic-comp; their codebases are
-    read-only reference material and any design idea is reimplemented in eswm.
+    All new tests live inline in src/*.rs per CONVENTIONS.md; preflight
+    (cargo clippy --all-targets && cargo test && cargo build) stays
+    green at every task boundary.
   - >-
-    All specification, verification and UAT documents stay under specs/.
-  - >-
-    DRM/libseat live checks may only run from a real VT, never inside an
-    existing Wayland or X11 session.
+    Live DRM verification is operator-only and only from a real VT,
+    never inside an existing Wayland/X11 session.
 
 success_criteria:
   - >-
-    A window that opens or closes is visibly faded and slightly scaled over
-    150 ms, and a minimized or restored window uses the same transition.
+    With shadows enabled, a bar-style rect layer surface shows a faint
+    rect shadow behind it matching the window shadow style; disabling
+    shadow_enabled removes layer shadows too.
   - >-
-    Maximize, fullscreen and tiled reflow movements are visibly interpolated
-    while the client receives the final geometry immediately.
+    Surfaces on the default skip list (quickshell:island and family) get
+    no compositor rect shadow.
   - >-
-    Switching workspaces moves the outgoing and incoming views over 150 ms
-    without changing focus or event ordering.
+    Replacing the skip list from Lua config changes which namespaces are
+    skipped (including empty = skip nothing); an invalid list is a loud
+    config error and changes nothing.
   - >-
-    Repaint continues for exactly the animation lifetime and stops when it
-    ends; no permanent extra frames are requested.
+    Output-covering layers (wallpaper) get no shadow quad.
   - >-
-    Every story task has a runnable verify command and preflight is green;
-    live DRM appearance is recorded by the operator, not claimed by the agent.
+    No regressions: window shadows and layer rendering for skipped
+    surfaces are unchanged.
 
 references:
-  - specs/product/SCOPE-e14-2026-12-01.yaml — previous scope, preserved
-  - specs/state.yaml — planning and operator decisions
-  - specs/release-plan.yaml — epic index; e15 follows e13/e14
-  - specs/tech-architecture/tech-stack.md — Rust 2024, smithay 0.7, inline tests
-  - specs/adr/ADR-0001-lua-only-configuration.md — no config change in this pass
-  - specs/adr/ADR-0006-shader-rounding-and-gpl.md — GPL/reference boundary
-  - /home/yugaaank/Projects/cosmic-comp @ 0681eaf — reference only, GPL-3.0-only
-  - /home/yugaaank/Projects/Hyprland @ 0767f634 — reference only, BSD-3-Clause
-  - CONVENTIONS.md, AGENTS.md — repo and agent rules
+  - specs/product/SCOPE-e16-layer-shadows-2026-12-05.yaml — dated scope record (Option 1)
+  - specs/epics/e16-layer-shadows/epic.yaml — capsule
+  - specs/state.yaml — 2026-12-05 layer-shadow decision entry
+  - src/shadow.rs — existing window shadow geometry and element builder
+  - src/udev.rs — layer band construction (layer_elements_above/below)
+  - src/wm.rs — DecorationConfig, home of the global shadow settings
+  - src/lua_state.rs — es.config validation and application pattern
 
 prior_art: |
   ## Prior Art
 
   | Candidate | Source | Verdict | Notes |
   |-----------|--------|---------|-------|
-  | Render-time progress from Instant | cosmic-comp floating/tiling layout | compose | Estimate elapsed time at render; do not store a per-frame progress field. |
-  | GOAL vs CURRENT geometry | Hyprland AnimatedVariable | compose | Keep final client geometry separate from the visual value; eswm uses its own helpers. |
-  | Fade + scale open/close | Hyprland `popin` style | compose | Adopt the visual idea with eswm names and 150 ms linear timing. |
-  | Central repaint while animating | cosmic-comp `animations_going`, Hyprland frame scheduling | compose | One query drives extra frames; stop when the last animation ends. |
-  | Configurable curves and springs | both references | defer | Explicitly out of scope for this pass. |
+  | Window shadow path | src/shadow.rs, src/udev.rs | reuse | Proven rect SDF shadow; the layer path calls the same geometry/element builders. |
+  | Alpha-aware blur shadow | niri/mutter-style offscreen blur | reject | Too expensive/complex for this goal; Quickshell handles pill shadows itself. |

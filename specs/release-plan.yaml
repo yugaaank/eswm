@@ -173,7 +173,7 @@ epics:
     slug: layer-shadows
     title: "Layer-Surface Rect Shadows (Option 1)"
     wsjf_rank: 15
-    status: planned
+    status: in_progress
     stories: []
     description: |
       Add compositor-side rectangular shadows behind wlr-layer-shell surfaces using

@@ -1,14 +1,23 @@
 id: e16
 slug: layer-shadows
 title: "Layer-Surface Rect Shadows (Option 1)"
-status: planned
+status: in_progress
 wsjf_rank: 15
-bcps_total: 0
+bcps_total: 5
 core_value: |
   Add compositor-side rectangular shadows behind wlr-layer-shell surfaces
   using the existing shadow shader (src/shadow.rs), namespace-gated to skip
   transparent Quickshell pill surfaces (quickshell:island, islandAway,
-  overview, reloadPopup — those use Quickshell MultiEffect). Option 2
-  (alpha-aware blur) is rejected as overkill.
-  Scope record: specs/product/SCOPE-e16-layer-shadows-2026-12-05.yaml.
-stories: []
+  overview, reloadPopup — those use Quickshell MultiEffect). The skip list
+  is replaceable from Lua config; output-covering layers get no shadow.
+  Option 2 (alpha-aware blur) is rejected as overkill.
+  Scope record: specs/product/SCOPE_LATEST.yaml (promoted from
+  specs/product/SCOPE-e16-layer-shadows-2026-12-05.yaml).
+stories:
+  - id: e16s01
+    title: "Layer-surface rect shadows with namespace skip list"
+    bcps: 5
+    delta: MODIFIED
+    status: in_progress
+    spec: e16s01-layer-shadows.md
+    tasks: e16s01-tasks.yaml
