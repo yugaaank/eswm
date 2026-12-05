@@ -1,8 +1,8 @@
 spec: specs/epics/e16-layer-shadows/e16s01-layer-shadows.md
 story_id: e16s01
 title: 'Layer-surface rect shadows with namespace skip list'
-status: in_progress
 bcps: 5
+status: completed
 tasks:
 - id: e16s01t1
   description: 'RED: add inline tests in src/shadow.rs for the pure decisions — layer_shadow_skipped matches exact namespaces against default-style and custom lists (incl. empty list skips nothing) and layer_covers_output accepts only a frame enclosing the whole output rect'
@@ -72,7 +72,7 @@ tasks:
   verify: 'verify-script: specs/epics/e16-layer-shadows/e16s01-layer-shadows.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e16-layer-shadows, uat]

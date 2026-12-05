@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** MODIFIED
-**status:** pending
+**status:** completed
 
 ## 1. Summary
 
@@ -258,37 +258,38 @@ Local (agent):
 4. Run `python3 scripts/spec-lint.py`.
 5. Flip task statuses only after their verify exits 0.
 
-Operator (live DRM session, VT only — all rows PENDING_OPERATOR until
-the operator records results):
+Operator (live DRM session, VT only — all rows confirmed by the
+operator 2026-12-06):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | A bar-style rect layer (e.g. waybar) shows a faint shadow along its inner edge, matching window shadow style | PENDING_OPERATOR |
-| 2 | `quickshell:island`-family pill surfaces show no square rect shadow | PENDING_OPERATOR |
-| 3 | A wallpaper layer covering the output shows no shadow and no artifact band | PENDING_OPERATOR |
-| 4 | `shadow_enabled = false` removes layer shadows (and window shadows as before) | PENDING_OPERATOR |
-| 5 | Setting `layer_shadow_skip_namespaces = {}` in config.lua and reloading gives even `quickshell:island` a rect shadow; restoring defaults removes it | PENDING_OPERATOR |
-| 6 | A malformed list (e.g. `{ 1 }`) fails reload loudly and the previous config keeps running | PENDING_OPERATOR |
+| 1 | A bar-style rect layer (e.g. waybar) shows a faint shadow along its inner edge, matching window shadow style | PASS_OPERATOR |
+| 2 | `quickshell:island`-family pill surfaces show no square rect shadow | PASS_OPERATOR |
+| 3 | A wallpaper layer covering the output shows no shadow and no artifact band | PASS_OPERATOR |
+| 4 | `shadow_enabled = false` removes layer shadows (and window shadows as before) | PASS_OPERATOR |
+| 5 | Setting `layer_shadow_skip_namespaces = {}` in config.lua and reloading gives even `quickshell:island` a rect shadow; restoring defaults removes it | PASS_OPERATOR |
+| 6 | A malformed list (e.g. `{ 1 }`) fails reload loudly and the previous config keeps running | PASS_OPERATOR |
 
-Code-complete 2026-12-05 on branch `e16-layer-shadows`, operator §18
-pending: RED/GREEN pairs `4be8f75`/`983865d` (decisions + defaults),
-`6e311c1`/`d7efe36` (config key), `32df229`/`29796d7` (geometry gates +
-render wiring), docs `e293fd7`. Preflight green: clippy `--all-targets`
-(baseline warnings only), 428 inline tests, build. Task t8 stays
-failing until the operator records the §18 rows above; no merge or
-push before that.
+Closed 2026-12-06 on branch `e16-layer-shadows`: RED/GREEN pairs
+`4be8f75`/`983865d` (decisions + defaults), `6e311c1`/`d7efe36`
+(config key), `32df229`/`29796d7` (geometry gates + render wiring),
+docs `e293fd7`. Preflight green: clippy `--all-targets` (baseline
+warnings only), 428 inline tests, build. The operator ran the live
+DRM session and confirmed all six §18 rows (PASS_OPERATOR above); the
+agent records the operator's report and claims no visual pass of its
+own. Merge/push await separate operator authorisation.
 
 ## 19. Definition of done
 
-- [ ] `layer_shadow_geometry` and its gate helpers exist with passing
+- [x] `layer_shadow_geometry` and its gate helpers exist with passing
       inline tests.
-- [ ] `DecorationConfig` carries the skip list with the documented
+- [x] `DecorationConfig` carries the skip list with the documented
       defaults; `es.config` replacement validated and atomic.
-- [ ] Layer loop pushes at most one shadow per surface, behind it, in
+- [x] Layer loop pushes at most one shadow per surface, behind it, in
       the correct band.
-- [ ] README documents the key; §18 operator rows recorded PASS_OPERATOR
+- [x] README documents the key; §18 operator rows recorded PASS_OPERATOR
       (or explicit operator N/A/risk acceptance, never silent).
-- [ ] Preflight and spec-lint green; no task marked passing without
+- [x] Preflight and spec-lint green; no task marked passing without
       its verify exiting 0.
 
 ## 20. References

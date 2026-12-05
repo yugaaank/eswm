@@ -1,6 +1,6 @@
-active_flow: build_epic
-active_epic_id: e16
-active_story_id: e16s01
+active_flow: null
+active_epic_id: null
+active_story_id: null
 active_bug_id: null
 release:
   target_version: null
@@ -113,9 +113,13 @@ handoff:
     - specs/epics/e15-window-animations/e15s03-tasks.yaml
     - specs/epics/e15-window-animations/e15s04-workspace-switch.md
     - specs/epics/e15-window-animations/e15s04-tasks.yaml
-  next_skill: verify-work
+  next_skill: release-branch
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e16s01
+    note: "E16S01 CLOSED 2026-12-06: operator ran the live DRM session and confirmed all six §18 rows PASS_OPERATOR (bar shadow, island pills clean, wallpaper clean, shadow_enabled kill-switch, empty skip-list reload, malformed-list loud failure). Story, epic e16, release-plan and execution-status marked completed; t8 passing. Agent records the operator report without claiming a visual pass of its own. Branch e16-layer-shadows retained unmerged/unpushed pending a separate operator release decision."
+    verified_by: operator
+    added: "specs/epics/e16-layer-shadows/e16s01-layer-shadows.md §18, e16s01-tasks.yaml, epic.yaml, specs/release-plan.yaml, specs/execution-status.yaml"
   - story: e16s01
     note: "E16S01 CODE COMPLETE, UAT PENDING 2026-12-05: RED/GREEN pairs 4be8f75/983865d (skip/cover helpers + DecorationConfig default), 6e311c1/d7efe36 (es.config layer_shadow_skip_namespaces, replace semantics, atomic), 32df229/29796d7 (layer_shadow_geometry gate + udev wiring pushed after surface tree in top-first bands), docs e293fd7. Preflight green: clippy baseline warnings only, 428 tests, build, spec-lint ok. Agent claims no visual pass; t8 operator live-DRM §18 rows remain failing/open. Next: operator UAT, then verify-work and merge decision. No merge, no push."
     verified_by: agent

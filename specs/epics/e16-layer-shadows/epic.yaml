@@ -1,7 +1,7 @@
 id: e16
 slug: layer-shadows
 title: "Layer-Surface Rect Shadows (Option 1)"
-status: in_progress
+status: completed
 wsjf_rank: 15
 bcps_total: 5
 core_value: |
@@ -18,6 +18,6 @@ stories:
     title: "Layer-surface rect shadows with namespace skip list"
     bcps: 5
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e16s01-layer-shadows.md
     tasks: e16s01-tasks.yaml
