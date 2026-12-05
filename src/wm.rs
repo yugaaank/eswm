@@ -1176,8 +1176,11 @@ pub struct DecorationConfig {
     /// gets one. Defaults to `DEFAULT_LAYER_SHADOW_SKIP_NAMESPACES`.
     pub layer_shadow_skip_namespaces: Vec<String>,
     /// Alpha for unfocused window surfaces (e18s01). 1.0 = fully opaque
-    /// (today's behavior); focused windows always render at 1.0.
+    /// (today's behavior).
     pub window_opacity_inactive: f32,
+    /// Alpha for the focused window surface (e18s01 follow-up). 1.0 =
+    /// fully opaque (today's behavior).
+    pub window_opacity_active: f32,
     /// Specular sheen strength on border/titlebar decorations (e18s01),
     /// 0.0..=1.0. 0.0 = flat, as before.
     pub decoration_sheen: f32,
@@ -1231,6 +1234,7 @@ impl DecorationConfig {
                 .map(|s| s.to_string())
                 .collect(),
             window_opacity_inactive: 1.0,
+            window_opacity_active: 1.0,
             decoration_sheen: 0.2,
             backdrop_blur: 0.0,
             blur_app_ids: Vec::new(),

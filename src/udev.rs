@@ -1302,23 +1302,33 @@ fn snapshot_render_element(
 /// border, titlebar and glyphs fade with its client surface instead of looking
 /// like a picture frame left behind by a fleeing painting.
 /// e18s01: the alpha a window surface (and its shadow) renders at —
-/// presence-animation alpha composed with the inactive dim. Focused
-/// windows never dim; decorations keep presence alpha alone so the
+/// presence-animation alpha composed with the active/inactive opacity
+/// for its focus state. Decorations keep presence alpha alone so the
 /// focus cue (border color) stays readable on a dimmed window.
-fn window_surface_alpha(presence_alpha: f32, focused: bool, inactive_opacity: f32) -> f32 {
+fn window_surface_alpha(
+    presence_alpha: f32,
+    focused: bool,
+    active_opacity: f32,
+    inactive_opacity: f32,
+) -> f32 {
     let presence = if presence_alpha.is_finite() {
         presence_alpha.clamp(0.0, 1.0)
     } else {
         1.0
     };
-    let dim = if focused {
-        1.0
-    } else if inactive_opacity.is_finite() {
-        inactive_opacity.clamp(0.0, 1.0)
-    } else {
-        1.0
+    let clamp01 = |value: f32| {
+        if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     };
-    presence * dim
+    let focus_factor = if focused {
+        clamp01(active_opacity)
+    } else {
+        clamp01(inactive_opacity)
+    };
+    presence * focus_factor
 }
 
 fn with_alpha(color: [u8; 4], alpha: f32) -> [u8; 4] {
@@ -3884,6 +3894,7 @@ impl State {
         let shadow_color = dec.shadow_color;
         let layer_shadow_skip_namespaces = dec.layer_shadow_skip_namespaces.clone();
         let window_opacity_inactive = dec.window_opacity_inactive;
+        let window_opacity_active = dec.window_opacity_active;
         let decoration_sheen = dec.decoration_sheen;
         let backdrop_blur = dec.backdrop_blur;
         let blur_app_ids = dec.blur_app_ids.clone();
@@ -4126,7 +4137,7 @@ impl State {
                 let rect = transform.visual_rect;
                 let alpha = transform.alpha;
                 let surface_alpha =
-                    window_surface_alpha(alpha, *focused, window_opacity_inactive);
+                    window_surface_alpha(alpha, *focused, window_opacity_active, window_opacity_inactive);
                 // Smithay draws input[0] last (on top), so the focused window
                 // (first in `placed`) paints on top overall. Within each window
                 // the order is [borders, titlebar, surface]: borders pushed
@@ -4488,7 +4499,7 @@ impl State {
                 let is_popup = *id == crate::POPUP_FAKE_ID;
                 let has_window = self.wm.window(*id).is_some();
                 let surface_alpha =
-                    window_surface_alpha(transform.alpha, *focused, window_opacity_inactive);
+                    window_surface_alpha(transform.alpha, *focused, window_opacity_active, window_opacity_inactive);
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
                 let stretch = Scale { x: fill_scale.0 * transform.scale as f64, y: fill_scale.1 * transform.scale as f64 };

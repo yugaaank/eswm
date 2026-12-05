@@ -130,6 +130,7 @@ struct ConfigValues {
     decoration_sheen: Option<f64>,
     backdrop_blur: Option<f64>,
     blur_app_ids: Option<Vec<String>>,
+    window_opacity_active: Option<f64>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -139,7 +140,7 @@ const CONFIG_KEYS: &[&str] = &[
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
-    "decoration_sheen", "backdrop_blur", "blur_app_ids",
+    "decoration_sheen", "backdrop_blur", "blur_app_ids", "window_opacity_active",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -423,6 +424,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.layer_shadow_skip_namespaces =
         config_string_list(table, "layer_shadow_skip_namespaces")?;
     values.window_opacity_inactive = config_number(table, "window_opacity_inactive")?;
+    values.window_opacity_active = config_number(table, "window_opacity_active")?;
     values.decoration_sheen = config_number(table, "decoration_sheen")?;
     values.backdrop_blur = config_number(table, "backdrop_blur")?;
     values.blur_app_ids = config_string_list(table, "blur_app_ids")?;
@@ -435,6 +437,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     }
     for (key, value) in [
         ("window_opacity_inactive", values.window_opacity_inactive),
+        ("window_opacity_active", values.window_opacity_active),
         ("decoration_sheen", values.decoration_sheen),
     ] {
         if let Some(v) = value
@@ -557,6 +560,7 @@ fn apply_config_values(
         if let Some(v) = values.shadow_color { dec.shadow_color = v; }
         if let Some(v) = values.layer_shadow_skip_namespaces { dec.layer_shadow_skip_namespaces = v; }
         if let Some(v) = values.window_opacity_inactive { dec.window_opacity_inactive = v as f32; }
+        if let Some(v) = values.window_opacity_active { dec.window_opacity_active = v as f32; }
         if let Some(v) = values.decoration_sheen { dec.decoration_sheen = v as f32; }
         if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
         if let Some(v) = values.blur_app_ids { dec.blur_app_ids = v; }
@@ -1061,6 +1065,24 @@ pub fn register_api(
     dsp_table.set(
         "set_window_opacity_inactive",
         dsp_set_window_opacity_inactive,
+    )?;
+
+    // es.dsp.set_window_opacity_active(x) -> focused window alpha 0..=1.
+    let dsp_set_window_opacity_active = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, value: f64| -> Result<(), mlua::Error> {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "window_opacity_active must be within 0.0..=1.0, got {value}"
+                )));
+            }
+            decoration.borrow_mut().window_opacity_active = value as f32;
+            Ok(())
+        }
+    })?;
+    dsp_table.set(
+        "set_window_opacity_active",
+        dsp_set_window_opacity_active,
     )?;
 
     // es.dsp.set_decoration_sheen(x) -> titlebar/border glass sheen 0..=1.

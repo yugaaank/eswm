@@ -60,6 +60,7 @@ es.dsp.set_shadow_enabled(true)
 es.dsp.set_shadow_blur(32)                         -- softness in px
 es.dsp.set_shadow_offset(0, 8)                     -- x, y drop (positive y = down)
 es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha = peak edge opacity
+es.dsp.set_window_opacity_active(1.0)              -- focused window alpha; <1 makes active windows translucent too
 es.dsp.set_window_opacity_inactive(1.0)            -- unfocused window alpha; <1 dims inactive windows
 es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders/titlebar; 0 = flat
 es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px for dimmed inactive windows; 0 = off

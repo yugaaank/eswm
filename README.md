@@ -187,6 +187,7 @@ es.dsp.set_shadow_enabled(true)                    -- soft drop shadow behind ev
 es.dsp.set_shadow_blur(32)                         -- shadow softness in px (0 disables drawing)
 es.dsp.set_shadow_offset(0, 8)                     -- drop direction; positive y casts down
 es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha is the peak edge opacity
+es.dsp.set_window_opacity_active(1.0)              -- focused window alpha; below 1 makes even active windows translucent
 es.dsp.set_window_opacity_inactive(1.0)            -- unfocused window alpha; below 1 dims inactive windows
 es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders/titlebar; 0 = flat
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar with close/maximize/minimize buttons when > 0
