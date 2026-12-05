@@ -5461,21 +5461,34 @@ mod tests {
     // Measured 147 renders/s on a 60 Hz panel before this gate existed.
     #[test]
     fn window_surface_alpha_dims_only_inactive() {
-        assert_eq!(window_surface_alpha(1.0, true, 0.85), 1.0, "focused stays opaque");
-        assert!((window_surface_alpha(1.0, false, 0.85) - 0.85).abs() < 1e-6);
+        // (presence, focused, active_opacity, inactive_opacity)
         assert!(
-            (window_surface_alpha(0.5, false, 0.85) - 0.425).abs() < 1e-6,
+            (window_surface_alpha(1.0, true, 0.85, 0.7) - 0.85).abs() < 1e-6,
+            "focused windows take the active opacity"
+        );
+        assert!((window_surface_alpha(1.0, false, 0.85, 0.7) - 0.7).abs() < 1e-6);
+        assert!(
+            (window_surface_alpha(0.5, false, 0.85, 0.7) - 0.35).abs() < 1e-6,
             "presence fade multiplies the dim, never replaces it"
         );
-        assert_eq!(window_surface_alpha(1.0, false, 1.0), 1.0, "default opacity is identity");
-        assert_eq!(window_surface_alpha(2.0, false, 0.85), 0.85, "presence alpha clamps");
         assert_eq!(
-            window_surface_alpha(f32::NAN, false, 0.85),
-            0.85,
+            window_surface_alpha(1.0, false, 1.0, 1.0),
+            1.0,
+            "default opacities are identity"
+        );
+        assert_eq!(
+            window_surface_alpha(2.0, false, 0.85, 0.7),
+            0.7,
+            "presence alpha clamps"
+        );
+        assert_eq!(
+            window_surface_alpha(f32::NAN, false, 0.85, 0.7),
+            0.7,
             "non-finite presence counts as opaque, then dims"
         );
-        assert_eq!(window_surface_alpha(1.0, false, 1.5), 1.0, "opacity clamps at 1");
-        assert_eq!(window_surface_alpha(1.0, false, -0.5), 0.0, "opacity clamps at 0");
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, 1.5), 1.0, "opacity clamps at 1");
+        assert_eq!(window_surface_alpha(1.0, true, 1.5, 0.7), 1.0, "active opacity clamps at 1");
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, -0.5), 0.0, "opacity clamps at 0");
     }
 
     #[test]

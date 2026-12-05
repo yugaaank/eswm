@@ -1983,6 +1983,29 @@ mod tests {
             lua.load(r#"es.dsp.set_blur_app_ids({ "  " })"#).exec().is_err(),
             "blank app ids are rejected"
         );
+
+        // e18 follow-up: active opacity rides the same pipeline.
+        lua.load(r#"es.config { window_opacity_active = 0.9 }"#)
+            .exec()
+            .expect("active opacity config");
+        assert_eq!(decoration.borrow().window_opacity_active, 0.9);
+        let err = lua
+            .load(r#"es.config { window_opacity_active = 1.5 }"#)
+            .exec()
+            .expect_err("expected rejection")
+            .to_string();
+        assert!(
+            err.contains("window_opacity_active"),
+            "error must name the key: {err}"
+        );
+        lua.load(r#"es.dsp.set_window_opacity_active(0.85)"#)
+            .exec()
+            .expect("dsp active opacity setter");
+        assert_eq!(decoration.borrow().window_opacity_active, 0.85);
+        assert!(
+            lua.load(r#"es.dsp.set_window_opacity_active(-0.1)"#).exec().is_err(),
+            "dsp setter enforces the same range"
+        );
     }
 
     #[test]
