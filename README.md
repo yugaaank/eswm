@@ -223,8 +223,8 @@ cargo test          # 426 tests pass (424 compositor + 2 esctl)
 ```
 
 Tests live inline in `src/*.rs` under `#[cfg(test)] mod tests`; `tests/` holds
-data fixtures only. All tests run without a TTY or graphical session. CI runs
-the same checks in an Arch container.
+data fixtures only. All tests run without a TTY or graphical session. CI
+(manual `workflow_dispatch` trigger) runs the same checks in an Arch container.
 
 Logs go to `$XDG_STATE_HOME/eswm/eswm.log` (info+, mode 0600) with the previous
 run saved as `eswm.log.old`; spawned program output goes to `spawn.log` there.
@@ -271,19 +271,11 @@ es.dsp.set_layout_mode("tiling")
 ## Keybinds (DRM backend)
 
 All keybinds are configurable in `~/.config/eswm/config.lua` via `es.bind()`
-calls. See the Configuration section above for details and
-`config.example.lua` for a complete example.
+calls — see the Configuration section above for the supported actions and
+modifier/key names, and `config.example.lua` for a complete example.
 
 If no keybinds are defined, no keybinds are bound; eswm has no hardcoded
 keybinds.
-
-Supported actions: `spawn_terminal`, `close_window`, `switch_workspace`,
-`move_window_to_workspace`, `cycle_focus_prev/next`, `swap_focused_prev/next`,
-`focus_workspace_prev/next`, `alt_tab_next`, `alt_tab_prev`, `toggle_fullscreen`,
-`toggle_maximized`, `toggle_window_mode`, `toggle_layout_mode`, `spawn_fuzzel`, `quit`, `change_vt`.
-
-Modifiers: `logo` (Super), `ctrl`, `alt`, `shift`. Keys: `return`, `q`, `f`,
-`m`, `space`, `backspace`, `left`, `right`, `up`, `down`, `1`–`9`, `vt1`–`vt12`.
 
 ## Animations
 
@@ -302,16 +294,16 @@ workspace.
 ## Status
 
 eswm runs directly on DRM/libseat with tiling and floating windows, workspaces,
-animations, Lua configuration, a native control socket, a native event stream,
-and `ext_session_lock_v1` session locking. Session identity export and portal
-configuration keep GTK/Qt pickers in the eswm session. Arch packaging assets
-and build documentation are included. Current work is proper-DE protocol
-parity (idle inhibit, foreign toplevel list, control parity, keyboard layout
-events). See `notes/roadmap.md` and `notes/status.md` for the longer plan.
+animations, Lua configuration, and session locking (`ext_session_lock_v1`). The
+native control socket and event stream (used by `esctl`) carry shell window
+state and control. Epic e13 (proper-DE parity: session lock, idle inhibit,
+foreign-toplevel-via-esctl, control parity, keyboard-layout events) is
+complete. Session identity export and portal configuration keep GTK/Qt
+pickers in the eswm session. Arch packaging assets and build documentation
+are included. See `notes/roadmap.md` and `notes/status.md` for the longer plan.
 
-Known limitations: Xwayland is absent, session-lock live UAT is still open,
-and multi-monitor behavior is only exercised on hardware with more than one
-output.
+Known limitations: Xwayland is absent, and multi-monitor behavior is only
+exercised on hardware with more than one output.
 
 ## Contributing
 
