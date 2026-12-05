@@ -9,7 +9,7 @@ tasks:
   verify: 'test -f specs/archive/spikes/SPIKE-backdrop-blur.md && grep -q "go" specs/archive/spikes/SPIKE-backdrop-blur.md'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e18-transparency-glass, spike, backdrop-blur]
@@ -23,7 +23,7 @@ tasks:
     severity: high
     categories: [e18-transparency-glass, backdrop-blur, tdd-red]
 - id: e18s02t3
-  description: 'GREEN: production backdrop blur along the spike-proven path — one downscaled snapshot per frame max, dual-filter pyramid (rune technique), composite under eligible windows in the windows band, config (backdrop_blur, blur_app_ids) via es.config + dsp setters'
+  description: 'GREEN: production backdrop blur along the REDESIGNED spike path (SPIKE-backdrop-blur.md) — one shared reused downscale snapshot texture per output refreshed only on intersecting damage, no fence wait, composite sampling each eligible window subrect, config (backdrop_blur, blur_app_ids) via es.config + dsp setters'
   verify: 'cargo test --bin eswm window_backdrop_blur_gates_on_config && cargo clippy --all-targets'
   risk: P1
   security: none

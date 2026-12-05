@@ -97,17 +97,23 @@ thin caller and the cost rules testable.
 
 ## 11. Design
 
-(Spike confirms the shape; sketches here are the intended form.)
+Spike verdict (specs/archive/spikes/SPIKE-backdrop-blur.md): the
+per-window snapshot prototype works mechanically but is a cost
+no-go (59.5 ms max frames vs 2.4 ms baseline; fence waits +
+per-frame texture allocs + O(n²) re-renders). Production design is
+the shared-snapshot redesign:
 
-- `src/backdrop.rs` (new): snapshot texture management (downscaled
-  by a fixed factor, capped dimensions), dual-filter down/up passes
-  as textured quads or a custom element, composite element clipped
-  by the window's rounding plan.
+- `src/backdrop.rs`: snapshot texture management — ONE downscaled
+  (1/4) texture per output, allocated once and reused, refreshed
+  only when damage intersects an eligible window's rect; no fence
+  wait (same-context ordering); `BlurElement` composite (from the
+  spike) sampling its window's subrect of the shared texture.
 - Gating (pure): `window_backdrop_blur_gates_on_config(...)`,
   downscale dimension fn, damage-rect intersection fn.
-- Frame path: when any eligible window exists, render the sub-stack
-  below the lowest eligible window into the snapshot; blur; insert
-  composite elements under their windows in the windows band.
+- Frame path: when any eligible window exists, render the
+  below-stack surfaces (windows + below layers, excluding eligible
+  windows themselves) into the shared snapshot if damaged; insert
+  per-window composites under their surfaces in the windows band.
 
 ## 12. Steps
 
