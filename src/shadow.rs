@@ -120,6 +120,31 @@ pub fn shadow_geometry(
     })
 }
 
+/// Whether `namespace` is on the layer-shadow skip list. Exact match only:
+/// `quickshell:island` must not quietly swallow some future
+/// `quickshell:islandProMax` — if a pill surface earns a skip, it gets
+/// listed like an adult.
+pub fn layer_shadow_skipped(namespace: &str, skip: &[String]) -> bool {
+    skip.iter().any(|ns| ns == namespace)
+}
+
+/// Whether `frame` encloses the whole `output` rect. A wallpaper layer
+/// filling the screen would cast its halo entirely offscreen, so the
+/// caller skips the quad instead of paying full-screen prices for
+/// invisible fog. A zero-size output (unknown mode) is covered by
+/// nothing, so shadows still show over a mode-less output.
+pub fn layer_covers_output(frame: Rect, output: Rect) -> bool {
+    if output.width == 0 || output.height == 0 {
+        return false;
+    }
+    let right = |r: Rect| r.x as i64 + r.width as i64;
+    let bottom = |r: Rect| r.y as i64 + r.height as i64;
+    frame.x <= output.x
+        && frame.y <= output.y
+        && right(frame) >= right(output)
+        && bottom(frame) >= bottom(output)
+}
+
 /// The shader inputs for one shadow. Pure, so it can be checked without a GL
 /// context.
 #[derive(Clone, Copy, Debug, PartialEq)]

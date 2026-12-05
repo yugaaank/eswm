@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm layer_shadow_skipped_matches_exact_list
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e16-layer-shadows, shadow, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm layer_shadow_skipped_matches_exact_list && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e16-layer-shadows, shadow, tdd-green]
