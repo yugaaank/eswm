@@ -1,0 +1,60 @@
+spec: specs/epics/e19-protocol-parity/e19s03-surface-misc.md
+story_id: e19s03
+title: 'Alpha modifier, single-pixel buffer, security context'
+status: pending
+bcps: 5
+tasks:
+- id: e19s03t1
+  description: 'RED: fixture tests — registry sees wp_alpha_modifier_v1, wp_single_pixel_buffer_manager_v1 and wp_security_context_manager_v1 globals'
+  verify: cargo test --bin eswm surface_misc_globals_are_advertised
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, alpha-modifier, single-pixel, security-context, tdd-red]
+- id: e19s03t2
+  description: 'GREEN: construct the three smithay states in new_state (security-context takes the standard all-clients filter used by session-lock), handler impls + delegate macros'
+  verify: 'cargo test --bin eswm surface_misc_globals_are_advertised && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, alpha-modifier, single-pixel, security-context, tdd-green]
+- id: e19s03t3
+  description: 'RED: pure test — effective surface alpha composes modifier × e18 opacity factor × presence (modifier absent = 1.0, clamped)'
+  verify: cargo test --bin eswm surface_alpha_composes_modifier_with_opacity
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, alpha-modifier, tdd-red]
+- id: e19s03t4
+  description: 'GREEN: read AlphaModifierSurfaceState multiplier in both window render branches and multiply into surface_alpha; single-pixel buffers flow through existing buffer handling'
+  verify: 'cargo test --bin eswm surface_alpha_composes_modifier_with_opacity && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, alpha-modifier, tdd-green]
+- id: e19s03t5
+  description: 'OPERATOR UAT: wayland-info lists all three globals; a client using single-pixel buffers (e.g. GTK4 solid surfaces) renders correctly; alpha-modifier client (where available) dims its surface multiplicatively with inactive opacity; security-context listener socket creation succeeds for a portal client; follow story section 18'
+  verify: 'verify-script: specs/epics/e19-protocol-parity/e19s03-surface-misc.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, uat]
+- id: e19s03t6
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, preflight]

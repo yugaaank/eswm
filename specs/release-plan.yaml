@@ -195,3 +195,16 @@ epics:
       discipline. Lua-config driven; inactive-dim default posture;
       cost-zero when disabled. Deferred: refraction optics, kde-blur
       protocol, active-window translucency defaults.
+
+  - id: e19
+    slug: protocol-parity
+    title: "Protocol Parity Bundle (smithay states)"
+    wsjf_rank: 18
+    status: in_progress
+    stories: []
+    description: |
+      Seven smithay-shipped protocols eswm doesn't advertise yet, per the
+      2026-12-06 gap audit: fractional-scale + cursor-shape (s01),
+      idle-notify + keyboard-shortcuts-inhibit (s02), alpha-modifier +
+      single-pixel + security-context (s03). Integration-only stories,
+      fixture-tested, operator UAT per story.

@@ -1,0 +1,34 @@
+id: e19
+slug: protocol-parity
+title: "Protocol Parity Bundle (smithay states)"
+status: in_progress
+wsjf_rank: 18
+bcps_total: 14
+core_value: |
+  Seven smithay-shipped Wayland protocols eswm doesn't advertise yet —
+  fractional-scale, cursor-shape, idle-notify, keyboard-shortcuts-inhibit,
+  alpha-modifier, single-pixel-buffer, security-context — wired as
+  small integration stories (audit: FEATURE-GAP-COSMIC-HYPR-2026-12-06).
+  Scope record: specs/product/SCOPE_LATEST.yaml.
+stories:
+  - id: e19s01
+    title: "Fractional scale and cursor shape protocols"
+    bcps: 4
+    delta: ADDED
+    status: in_progress
+    spec: e19s01-display-pointer-basics.md
+    tasks: e19s01-tasks.yaml
+  - id: e19s02
+    title: "Idle notify and keyboard shortcuts inhibit"
+    bcps: 5
+    delta: ADDED
+    status: pending
+    spec: e19s02-idle-and-grabs.md
+    tasks: e19s02-tasks.yaml
+  - id: e19s03
+    title: "Alpha modifier, single-pixel buffer, security context"
+    bcps: 5
+    delta: ADDED
+    status: pending
+    spec: e19s03-surface-misc.md
+    tasks: e19s03-tasks.yaml

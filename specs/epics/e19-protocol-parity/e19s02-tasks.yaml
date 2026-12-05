@@ -1,0 +1,60 @@
+spec: specs/epics/e19-protocol-parity/e19s02-idle-and-grabs.md
+story_id: e19s02
+title: 'Idle notify and keyboard shortcuts inhibit'
+status: pending
+bcps: 5
+tasks:
+- id: e19s02t1
+  description: 'RED: fixture tests — registry sees ext_idle_notifier_v1 and zwp_keyboard_shortcuts_inhibit_manager_v1; idle-notifier construction needs the loop handle (fixture builds its own EventLoop)'
+  verify: cargo test --bin eswm idle_and_inhibit_globals_are_advertised
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, idle-notify, shortcuts-inhibit, tdd-red]
+- id: e19s02t2
+  description: 'GREEN: IdleNotifierState constructed at udev init with the real loop handle (Option field + handler getter), KeyboardShortcutsInhibitState in new_state, delegate macros + handler impls; idle-inhibit protocol feeds set_is_inhibited'
+  verify: 'cargo test --bin eswm idle_and_inhibit_globals_are_advertised && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, idle-notify, shortcuts-inhibit, tdd-green]
+- id: e19s02t3
+  description: 'RED: pure/behavior tests — input activity resets idle timers (resume event), idle-inhibit suppresses idle, and an inhibited focused client suppresses compositor keybinds except emergency quit'
+  verify: cargo test --bin eswm shortcuts_inhibit_suppresses_binds_except_emergency
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e19-protocol-parity, shortcuts-inhibit, tdd-red]
+- id: e19s02t4
+  description: 'GREEN: wire activity notifications from existing input paths, inhibited-state query in keybind dispatch, destruction cleanup via smithay state handling'
+  verify: 'cargo test --bin eswm shortcuts_inhibit_suppresses_binds_except_emergency && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: high
+    categories: [e19-protocol-parity, shortcuts-inhibit, tdd-green]
+- id: e19s02t5
+  description: 'OPERATOR UAT: wayland-info lists both globals; a test idle client (or shell lock helper) receives idle after timeout and resume on input; inhibiting client (e.g. fullscreen browser/VM) keeps screen awake and swallows Super+key binds while focused, binds return on unfocus; follow story section 18'
+  verify: 'verify-script: specs/epics/e19-protocol-parity/e19s02-idle-and-grabs.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, uat]
+- id: e19s02t6
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, preflight]

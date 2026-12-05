@@ -1,128 +1,118 @@
 core_value: |
-  Windows gain efficient, controllable transparency: inactive windows
-  dim behind frosted glass, decorations carry a liquid-glass sheen, and
-  a damage-gated backdrop blur (rune-style downsample pyramid) makes
-  translucent windows read as glass instead of x-ray holes.
+  Close the cheap protocol-parity gaps vs cosmic-comp and Hyprland:
+  seven smithay-shipped Wayland protocols eswm doesn't advertise yet,
+  integrated as small, individually UAT-gated stories.
 
 summary: |
-  eswm today renders every window fully opaque; its only alpha is the
-  150 ms presence animation. Clients that draw their own transparency
-  (translucent terminals, launchers) show the sharp desktop underneath,
-  and decorations are flat fills. This epic adds compositor-side
-  transparency in two staged stories, borrowing technique — not code —
-  from the operator's rune UI library (`~/Projects/uilib/rune`):
-  rune-light's glass optics and frost pyramid, and its backdrop-blur
-  discipline (dual-filter down/up pyramid, capped blur count,
-  zero cost when unused).
+  The 2026-12-06 feature-gap audit
+  (specs/tech-architecture/FEATURE-GAP-COSMIC-HYPR-2026-12-06.md)
+  found eswm missing a bundle of protocols that smithay 0.7 already
+  implements as ready-made states — the same situation idle-inhibit
+  was in before e13. This epic wires them up in three stories:
+  display/pointer basics (wp_fractional_scale_v1,
+  wp_cursor_shape_v1), idle & grabs (ext-idle-notify-v1,
+  wp_keyboard_shortcuts_inhibit_v1), and surface miscellany
+  (wp_alpha_modifier_v1, wp_single_pixel_buffer_v1,
+  wp_security_context_v1).
 
-  e18s01 is the cheap, shippable layer: a Lua-configured inactive
-  window opacity (active windows stay opaque by default) and glass
-  decorations — translucent titlebar/border via the already-honored
-  color alpha plus a specular sheen term in the existing SDF border
-  shader (rune's rim-light idea, drawn with eswm's own shader). No
-  backdrop sampling exists in smithay's pixel elements, so s01
-  deliberately does not fake blur.
+  Each story is integration work, not new protocol design: construct
+  the smithay state in `new_state`, delegate dispatch, implement the
+  one handler decision the protocol actually asks of the compositor
+  (preferred-scale events, cursor-shape→theme mapping, idle timers,
+  shortcut-inhibit suppression, surface alpha multiplication), prove
+  it with fixture-client tests (the session-lock handshake pattern),
+  and gate on operator UAT with real clients (`wayland-info` global
+  enumeration plus behavior spot-checks).
 
-  e18s02 is the real glass: a spike-gated backdrop blur. The elements
-  under a translucent window are snapshotted once per frame into a
-  downscaled texture, blurred with rune's dual-filter pyramid
-  technique, and composited clipped to the window's rounded rect.
-  Triggered purely from Lua config (radius + app_id list, plus any
-  translucent window), damage-gated by eswm's existing
-  redraw-only loop, and a no-op in cost when disabled.
-
-  The epic branches stacked on fix-layer-shadow-span (the ambxst
-  shadow fix, not yet merged) so shadow work stacks cleanly.
+  Deliberately out of this epic (later epics, per the audit):
+  text-input/IME + virtual-keyboard cluster, capture cluster
+  (screencopy/image-copy-capture), output-management and workspace
+  protocols, XWayland, layouts dwindle/scroll, configurable
+  animation curves.
 
 in_scope:
   - >-
-    Inactive window opacity from Lua config (default 1.0 = off),
-    applied to the window surface (and its shadow) when unfocused,
-    validated like other config keys. Maps to e18s01.
+    wp_fractional_scale_v1 + wp_cursor_shape_v1: advertised globals,
+    preferred-scale notification on output scale changes, cursor
+    shape requests mapped to theme cursors. Maps to e19s01.
   - >-
-    Glass decorations: specular sheen uniform in the border/titlebar
-    SDF shader driven by config, on top of the existing color-alpha
-    translucency. Maps to e18s01.
+    ext-idle-notify-v1 (idle/resume events per seat, inhibitor-aware)
+    and wp_keyboard_shortcuts_inhibit_v1 (client grab suppresses
+    compositor keybinds while its surface holds keyboard focus).
+    Maps to e19s02.
   - >-
-    Backdrop blur for translucent windows: downscaled backdrop
-    snapshot + dual-filter pyramid + rounded-rect composite, gated by
-    config (radius, app_id list, inactive-dimmed windows), cost-zero
-    when disabled. Spike-gated on smithay's texture path. Maps to
-    e18s02.
+    wp_alpha_modifier_v1 (client surface alpha multiplies render
+    alpha), wp_single_pixel_buffer_v1, wp_security_context_v1
+    (listener sockets for sandboxed clients). Maps to e19s03.
   - >-
-    Inline tests for the pure decisions (alpha factor, config
-    validation, blur gating/downscale math) and operator live-DRM
-    checklists for the visual result. Maps to e18s01, e18s02.
+    Fixture-client integration tests per protocol (global advertised,
+    bind + behavior round-trip where the protocol has requests) and
+    operator UAT rows per story. Maps to e19s01–e19s03.
 
 out_of_scope:
   - >-
-    Refraction/dispersion optics (rune-light's full Snell/Fresnel
-    glass): the compositor's shader elements cannot sample textures
-    in s01, and s02’s composite is a frost, not a lens. Rim sheen
-    only.
+    Text-input/IME, virtual keyboard/pointer, tablet, gestures,
+    touch: the input cluster is a later epic.
   - >-
-    Per-client blur-request protocols (kde-blur): trigger is Lua
-    config only in this epic; sizing a protocol can follow.
+    Screencopy/image-capture, output-management, workspace protocol,
+    kde-blur/background-effect, tearing, color management,
+    global-shortcuts: later epics per the audit order.
   - >-
-    Active-window translucency defaults: active windows stay opaque
-    unless a later epic says otherwise (inactive dim is the default
-    posture).
+    XWayland: smithay ships the shell state but wiring a full X11
+    server lifecycle is its own epic.
   - >-
-    CPU blur fallback, new backends, or a new GPU API: smithay/GLES
-    only, reusing the existing renderer.
-  - >-
-    Layer-surface/dock translucency changes beyond what falls out of
-    window rendering: shells keep drawing their own materials.
+    New Lua config surfaces beyond what's needed to test (output
+    scale already exists via es.dsp.set_output_scale).
 
 constraints:
   - >-
-    Lua-only config, validated atomically like every other key;
-    out-of-range values are loud config errors, never clamps.
+    Additive only: advertise new globals, change no existing protocol
+    behavior. Handler decisions reuse existing seams (cursor theme
+    loading, keybind dispatch, surface render alpha).
   - >-
-    Cost discipline from rune: features are free when off; blur
-    snapshots at most once per frame, at downscaled resolution, and
-    only when a blur-eligible window is on screen.
+    Idle-notify timers ride the existing calloop handle; the state is
+    constructed where the handle exists (udev init), with the test
+    fixture constructing its own loop where a bind test needs one.
   - >-
-    Reuse existing seams: presence-alpha plumbing, PixelElement SDF
-    shaders (border/shadow), rounding plans, damage/redraw gating.
+    Shortcut inhibition is scoped by seat+surface focus: it suppresses
+    compositor binds only while the inhibiting client holds keyboard
+    focus, and never the emergency quit.
   - >-
-    All new tests inline in src/*.rs per CONVENTIONS.md; preflight
-    (cargo clippy --all-targets && cargo test && cargo build) green
-    at every task boundary.
-  - >-
-    Live DRM verification is operator-only, from a real VT.
+    All tests inline in src/*.rs; preflight green at every task
+    boundary; live verification operator-only from a VT.
 
 success_criteria:
   - >-
-    With window_opacity_inactive = 0.85, unfocused windows render
-    translucent (shadow following), focused windows fully opaque;
-    1.0 restores today's rendering exactly (e18s01).
+    `wayland-info` (or equivalent) lists all seven new globals;
+    clients binding fractional-scale receive preferred-scale events
+    on output scale change (e19s01).
   - >-
-    Titlebar/borders show a soft top sheen at decoration_sheen > 0
-    and go flat at 0 (e18s01).
+    Cursor shapes requested by clients (pointer over links, resize
+    edges) display correctly (e19s01).
   - >-
-    With backdrop blur enabled for a window, its translucent areas
-    show a frosted (blurred) backdrop instead of sharp content, at
-    bounded cost; disabled, rendering is unchanged (e18s02).
+    An idle-notify client receives idle after the configured timeout
+    of no input and resume on activity; inhibiting clients stay
+    awake (e19s02). A shortcuts-inhibit client suppresses compositor
+    binds while focused and restores them on unfocus (e19s02).
   - >-
-    No regressions: animations, shadows, layer rendering and focus
-    behavior unchanged for opaque configurations.
+    Alpha-modified surfaces render multiplied alpha; single-pixel
+    buffers and security-context sockets work for clients that use
+    them (e19s03).
+  - >-
+    No regressions: existing globals, keybinds, and rendering
+    unchanged when the new protocols are unused.
 
 references:
-  - ~/Projects/uilib/rune/crates/rune-light/README.md — glass/lighting techniques + measured costs (reference only)
-  - ~/Projects/uilib/rune/crates/rune-light/src/glass.rs + shaders/glass.wgsl — slab glass optics (reference only)
-  - ~/Projects/uilib/rune/ARCHITECTURE.md — backdrop blur dual-filter pyramid notes
-  - src/shaders/border.frag + src/border.rs — SDF decoration shader being extended
-  - src/shadow.rs + src/shaders/shadow.frag — existing SDF halo pattern
-  - src/udev.rs — window surface render alpha sites (transform.alpha)
-  - src/lua_state.rs — config validation pattern (config_number, shadow_* keys)
+  - specs/tech-architecture/FEATURE-GAP-COSMIC-HYPR-2026-12-06.md — audit this epic executes tier 1 of
+  - smithay 0.7 src/wayland/{fractional_scale,cursor_shape.rs,idle_notify,keyboard_shortcuts_inhibit,single_pixel_buffer,security_context,alpha_modifier}/
+  - src/main.rs new_state — where every state is constructed
+  - specs/epics/e13-proper-de-phase1/ — the bundle pattern this mirrors
 
 prior_art: |
   ## Prior Art
 
   | Candidate | Source | Verdict | Notes |
   |-----------|--------|---------|-------|
-  | rune-light GlassRenderer | ~/Projects/uilib/rune | reference | Full slab optics + mip frost pyramid; techniques (rim light, pyramid, caps) transfer, wgpu code does not. |
-  | rune backdrop_blur dual-filter | ~/Projects/uilib/rune (ARCHITECTURE.md, CHANGELOG) | compose | Down/up pyramid with ≤4 blurs/frame is the s02 efficiency template. |
-  | smithay ext/kwin blur protocols | smithay 0.7 | absent | No blur module ships; config-driven trigger avoids protocol work in this epic. |
-  | Fake blur via offset texture taps | DIY on smithay blit/copy_texture | fallback | Only if the spike finds no cheaper snapshot path; still downscaled + capped. |
+  | smithay ready states (7 protocols) | smithay 0.7 wayland modules | reuse | Constructors verified 2026-12-06; handlers are trait impls on State. |
+  | cosmic-comp handlers for the same | ~/Projects/cosmic-comp/src/wayland/handlers/ | reference | Behavior cross-check only; no code copied. |
+  | Hyprland protocol impls | ~/Projects/Hyprland/src/protocols/ | reference | Same; GPLv3 — read for semantics, never copy. |

@@ -1,0 +1,60 @@
+spec: specs/epics/e19-protocol-parity/e19s01-display-pointer-basics.md
+story_id: e19s01
+title: 'Fractional scale and cursor shape protocols'
+status: in_progress
+bcps: 4
+tasks:
+- id: e19s01t1
+  description: 'RED: fixture tests — registry probe sees wp_fractional_scale_manager_v1 and wp_cursor_shape_manager_v1 globals'
+  verify: cargo test --bin eswm fractional_and_cursor_globals_are_advertised
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, fractional-scale, cursor-shape, tdd-red]
+- id: e19s01t2
+  description: 'GREEN: construct FractionalScaleManagerState + CursorShapeManagerState in new_state, delegate macros, handler trait impls (preferred-scale callback stores per-output scale; cursor-shape callback resolves theme name)'
+  verify: 'cargo test --bin eswm fractional_and_cursor_globals_are_advertised && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, fractional-scale, cursor-shape, tdd-green]
+- id: e19s01t3
+  description: 'RED: pure test — cursor shape enum maps to xcursor theme names for every variant (default, pointer, text, move, resize edges/corners, grab/grabbing, progress, wait, not-allowed, crosshair, cell, middle-click...)'
+  verify: cargo test --bin eswm cursor_shape_maps_to_theme_names
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e19-protocol-parity, cursor-shape, tdd-red]
+- id: e19s01t4
+  description: 'GREEN: shape-name mapping used by the pointer cursor path (requested shape wins over legacy set_cursor while held); fractional preferred-scale events fire from the existing set_output_scale path'
+  verify: 'cargo test --bin eswm cursor_shape_maps_to_theme_names && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, cursor-shape, tdd-green]
+- id: e19s01t5
+  description: 'OPERATOR UAT: wayland-info lists both globals; a fractional-scale-sensitive client (GTK4) at output scale 1.25 stays sharp; pointer shapes change over links/resize edges in a requesting client (e.g. browser); follow story section 18'
+  verify: 'verify-script: specs/epics/e19-protocol-parity/e19s01-display-pointer-basics.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, uat]
+- id: e19s01t6
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e19-protocol-parity, preflight]
