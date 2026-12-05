@@ -1,8 +1,8 @@
 spec: specs/epics/e18-transparency-glass/e18s02-backdrop-blur.md
 story_id: e18s02
 title: 'Backdrop blur for translucent windows (spike-gated)'
-status: in_progress
 bcps: 8
+status: completed
 tasks:
 - id: e18s02t1
   description: 'SPIKE: prove the smithay snapshot path — render below-window elements into a downscaled texture (blit/copy_texture or render-to-target), composite it back clipped to a rounded rect, capture screenshot evidence; record go/no-go + measured frame cost in specs/archive/spikes/SPIKE-backdrop-blur.md'
@@ -54,7 +54,7 @@ tasks:
   verify: 'verify-script: specs/epics/e18-transparency-glass/e18s02-backdrop-blur.md §18'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e18-transparency-glass, uat]

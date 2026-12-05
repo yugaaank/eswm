@@ -1035,4 +1035,4 @@ bug-2026-12-06-frost-focused-ghost:
     to BackdropKey). Focused window excluded from both.
   verify: |
     cargo test --bin eswm backdrop_source_window_excludes_focused;
-    full preflight green. Live DRM UAT pending operator.
+    full preflight green. Live DRM UAT PASS_OPERATOR 2026-12-06.

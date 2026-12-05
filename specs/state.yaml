@@ -1,6 +1,6 @@
-active_flow: build_epic
-active_epic_id: e18
-active_story_id: e18s02
+active_flow: null
+active_epic_id: null
+active_story_id: null
 active_bug_id: null
 release:
   target_version: null
@@ -113,9 +113,13 @@ handoff:
     - specs/epics/e15-window-animations/e15s03-tasks.yaml
     - specs/epics/e15-window-animations/e15s04-workspace-switch.md
     - specs/epics/e15-window-animations/e15s04-tasks.yaml
-  next_skill: develop-tdd
+  next_skill: release-branch
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e18
+    note: "E18 COMPLETE 2026-12-06: operator confirmed on the live DRM branch build (active 0.85 / inactive 0.7, blur 24px) — all e18s02 §18 rows PASS_OPERATOR plus the focused-ghost bugfix verified in the same session; log recheck showed steady ~1.0ms avg frames, max ~3ms, no backdrop warnings. e18s02, epic e18, release-plan and execution-status marked completed. An intervening SDDM session on the stale Dec 3 /usr/bin/eswm (no e18 features) was diagnosed from logs+timestamps and resolved by launching the branch binary. Stacked branch e18-transparency-glass (shadow-span fix + e18s01 + e18s02 + ghost fix) retained unmerged/unpushed pending release decision; /usr/bin/eswm still needs reinstall from this build for SDDM sessions."
+    verified_by: operator
+    added: "specs/epics/e18-transparency-glass/e18s02-backdrop-blur.md §18, e18s02-tasks.yaml, epic.yaml, specs/release-plan.yaml, specs/execution-status.yaml, specs/bugs/BUG-2026-12-06-FROST-FOCUSED-GHOST.md"
   - story: e18s02
     note: "E18S02 CODE COMPLETE, UAT PENDING 2026-12-06: spike verdict recorded (per-window snapshots NO-GO: 59.5ms max frames vs 2.4ms baseline, fence waits + allocs + O(n^2) re-renders). Production redesign: one shared downscaled snapshot texture per output reused across frames, refreshed only when BackdropKey (below-surface commits+rects) changes, no fence wait, composites sample window subrects with 9-tap gaussian + rounded mask. Config backdrop_blur + blur_app_ids (+dsp setters). Preflight green: 441 tests. t6 operator UAT (frost look + smoothness vs spike) remains open."
     verified_by: agent

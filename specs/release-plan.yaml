@@ -186,7 +186,7 @@ epics:
     slug: transparency-glass
     title: "Transparency & Glass (Opacity, Sheen, Backdrop Blur)"
     wsjf_rank: 17
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Efficient compositor transparency in two stories: e18s01 inactive

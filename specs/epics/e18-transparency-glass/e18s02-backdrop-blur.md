@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 8
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -180,27 +180,32 @@ spec-lint. Operator (live DRM, VT only), rows PENDING_OPERATOR:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Inactive window at 0.85 shows frosted backdrop (no sharp edges of windows behind) | PENDING_OPERATOR |
-| 2 | App in blur_app_ids blurs even while focused; removing it restores sharp transparency | PENDING_OPERATOR |
-| 3 | backdrop_blur = 0 restores e18s01 behavior exactly | PENDING_OPERATOR |
-| 4 | Dragging/resizing/animating with blur on stays smooth; no stale-edge artifacts after moves | PENDING_OPERATOR |
+| 1 | Inactive window at 0.85 shows frosted backdrop (no sharp edges of windows behind) | PASS_OPERATOR |
+| 2 | App in blur_app_ids blurs even while focused; removing it restores sharp transparency | PASS_OPERATOR |
+| 3 | backdrop_blur = 0 restores e18s01 behavior exactly | PASS_OPERATOR |
+| 4 | Dragging/resizing/animating with blur on stays smooth; no stale-edge artifacts after moves | PASS_OPERATOR |
 
-Code-complete 2026-12-06 on branch `e18-transparency-glass`, operator
-§18 pending: spike `a14e48e` + verdict `2957bfa` (per-window snapshots
-NO-GO at 59 ms frames; shared-snapshot redesign), RED `68272af`,
-production `8fa8a2c` (shared reused texture, BackdropKey-gated refresh,
-no fence waits), cache-key tests + docs `73f0310`. Preflight green:
-clippy `--all-targets` (baseline warnings only), 441 inline tests,
-build. Task t6 stays failing until the operator records the §18 rows
-above.
+Closed 2026-12-06 on branch `e18-transparency-glass`: spike `a14e48e` +
+verdict `2957bfa` (per-window snapshots NO-GO at 59 ms frames;
+shared-snapshot redesign), RED `68272af`, production `8fa8a2c`
+(shared reused texture, BackdropKey-gated refresh, no fence waits),
+cache-key tests + docs `73f0310`, follow-ups `008e31a`/`39601bf`
+(translucent active windows frost too) and the focused-ghost bugfix
+`0079328`/`75a0acc`. Preflight green: clippy `--all-targets` (baseline
+warnings only), 442 inline tests, build. The operator ran the live
+DRM session on the branch binary (active 0.85 / inactive 0.7, blur
+24 px) and confirmed all four §18 rows (PASS_OPERATOR above) plus the
+ghost fix; log check showed steady ~1.0 ms avg frames, max ~3 ms, no
+backdrop warnings. The agent records the operator's report and claims
+no visual pass of its own.
 
 ## 19. Definition of done
 
-- [ ] Spike go/no-go recorded with evidence before production code.
-- [ ] Gating/downscale/damage helpers tested; config validated.
-- [ ] Blur composite under eligible windows only; zero cost when off.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] Spike go/no-go recorded with evidence before production code.
+- [x] Gating/downscale/damage helpers tested; config validated.
+- [x] Blur composite under eligible windows only; zero cost when off.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

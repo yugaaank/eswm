@@ -61,6 +61,8 @@ for windows stacked between eligible ones, but the focused window
 - `cargo test --bin eswm backdrop_source_window_excludes_focused`
   — focused/eligible exclusions, plain inactive included.
 - Full preflight green (clippy baseline warnings only, all tests, build).
-- Live DRM UAT: pending operator. Expected: no smeared halo around
-  the active window inside frosted windows; frost of the remaining
-  backdrop unchanged.
+- Live DRM UAT PASS_OPERATOR 2026-12-06: operator confirmed no smeared
+  halo around the active window on the fixed build (after relaunching
+  the branch binary; an intervening SDDM session on the stale Dec 3
+  `/usr/bin/eswm` showed no transparency at all, diagnosed from the
+  log + binary timestamps).

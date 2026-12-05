@@ -1,7 +1,7 @@
 id: e18
 slug: transparency-glass
 title: "Transparency & Glass (Opacity, Sheen, Backdrop Blur)"
-status: in_progress
+status: completed
 wsjf_rank: 17
 bcps_total: 13
 core_value: |
@@ -23,6 +23,6 @@ stories:
     title: "Backdrop blur for translucent windows (spike-gated)"
     bcps: 8
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e18s02-backdrop-blur.md
     tasks: e18s02-tasks.yaml
