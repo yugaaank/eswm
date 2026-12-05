@@ -284,7 +284,10 @@ mod tests {
 
     #[test]
     fn layer_shadow_skipped_matches_exact_list() {
-        let defaults: Vec<String> = ["quickshell"].iter().map(|s| s.to_string()).collect();
+        let defaults: Vec<String> = ["quickshell", "ambxst"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         assert!(
             layer_shadow_skipped("quickshell", &defaults),
             "the bare family name skips itself"
@@ -298,6 +301,10 @@ mod tests {
             "quickshell:notification-toasts",
             &defaults
         ));
+        assert!(
+            layer_shadow_skipped("ambxst:reservation:left", &defaults),
+            "the ambxst family ships skipped too"
+        );
         assert!(
             !layer_shadow_skipped("quickshellian", &defaults),
             "no match across the colon boundary"
@@ -380,6 +387,17 @@ mod tests {
             layer_shadow_geometry(bar, output, "quickshell:island", &[], true, 20, (0, 8))
                 .is_some(),
             "an empty skip list shadows even the island"
+        );
+
+        let full_height_strip = Rect { x: 1620, y: 0, width: 300, height: 1080 };
+        assert!(
+            layer_shadow_geometry(full_height_strip, output, "somepanel", &[], true, 20, (0, 8))
+                .is_none(),
+            "a frame spanning the full height gets no vertical shadow band, whatever its namespace"
+        );
+        assert!(
+            layer_shadow_geometry(bar, output, "somepanel", &[], true, 20, (0, 8)).is_some(),
+            "a full-width short bar still earns its shadow"
         );
     }
 }

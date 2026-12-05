@@ -977,3 +977,36 @@ bug-2026-12-06-quickshell-layer-shadow:
     full preflight green. Live DRM UAT PASS_OPERATOR 2026-12-06:
     operator confirmed no dark rect behind Quickshell surfaces on the
     fixed build.
+
+bug-2026-12-06-layer-shadow-span:
+  id: bug-2026-12-06-layer-shadow-span
+  title: Small floating layer components cast full-height shadow bands
+  severity: medium
+  status: fixed
+  reported_by: operator
+  date: "2026-12-06"
+  fixed_in: local-branch fix-layer-shadow-span
+  file: specs/bugs/BUG-2026-12-06-LAYER-SHADOW-SPAN.md
+  files:
+    - src/shadow.rs
+    - src/wm.rs
+    - src/lua_state.rs
+    - README.md
+    - config.example.lua
+    - specs/bugs/BUG-2026-12-06-LAYER-SHADOW-SPAN.md
+  description: |
+    Layer rect shadows follow the surface rect, not the visible
+    component. ambxst reservation strips span the full output height
+    and its OSD pill floats in a tall container, so their shadows band
+    the whole vertical screen; ambxst was also missing from the default
+    skip families. Operator: shadow should only cover the area around
+    the component.
+  fix_plan: |
+    Default skip list gains the ambxst family; new layer_spans_full_height
+    guard skips shadows for any frame touching both output top and
+    bottom (full-width short bars keep theirs).
+  verify: |
+    cargo test --bin eswm layer_shadow_geometry_gates_on_skip_cover_and_enable;
+    cargo test --bin eswm layer_shadow_skipped_matches_exact_list;
+    cargo test --bin eswm config_layer_shadow_skip_validates_and_applies;
+    full preflight green. Live DRM UAT pending operator.
