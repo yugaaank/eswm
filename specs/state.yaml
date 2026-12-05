@@ -1,6 +1,6 @@
 active_flow: null
-active_epic_id: e13
-active_story_id: e13s04
+active_epic_id: null
+active_story_id: null
 active_bug_id: null
 release:
   target_version: null

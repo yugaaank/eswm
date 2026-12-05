@@ -35,7 +35,7 @@ stories:
     title: "Control and event parity"
     bcps: 4
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e13s04-control-parity.md
     tasks: e13s04-tasks.yaml
   - id: e13s05

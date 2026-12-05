@@ -1,0 +1,40 @@
+story: e13s04
+epic: e13-proper-de-phase1
+date: "2026-12-05"
+agent_verification: local + operator confirmation
+operator_uat: PASS_OPERATOR
+ci_run: false
+ci_watch: false
+push: false
+summary: |
+  All seven e13s04 tasks pass. Operator live UAT confirmed working
+  (config.reload, output.focus, additive event fields). One operator note
+  became a fix before close: reload now re-applies layout immediately so
+  geometry-affecting config (inner/outer gaps) takes effect on reload
+  instead of at the next unrelated layout event.
+
+tasks:
+  - {id: e13s04t1, verify: PASS}
+  - {id: e13s04t2, verify: PASS}
+  - {id: e13s04t3, verify: PASS}
+  - {id: e13s04t4, verify: PASS}
+  - {id: e13s04t5, verify: PASS}
+  - {id: e13s04t6, verify: PASS}
+  - {id: e13s04t7, verify: PASS_OPERATOR}
+
+gates:
+  clippy_all_targets: PASS
+  cargo_test: "PASS - 423 compositor + 2 esctl passed, 0 failed"
+  cargo_build: PASS
+  git_diff_check: PASS
+
+uat_rows:
+  - {id: 1, check: "config.reload re-executes Lua config via control socket", status: PASS_OPERATOR}
+  - {id: 2, check: "output.focus moves focus to the named output", status: PASS_OPERATOR}
+  - {id: 3, check: "window events carry focused/mapped/maximized/fullscreen fields", status: PASS_OPERATOR}
+  - {id: 4, check: "geometry-affecting config (gaps) applies on reload without extra triggers", status: PASS_OPERATOR}
+
+notes:
+  - "Evidence: operator confirmation 'yes working' 2026-12-05; reload-geometry regression test config_reload_applies_geometry covers the gap note."
+  - "Bare 'reload' remains denied on the socket by design; the native spelling is config.reload."
+  - "No CI run, no CI watch and no push were made for this story."
