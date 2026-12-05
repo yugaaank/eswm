@@ -24,19 +24,10 @@ sudo pacman -S --needed base-devel git rust \
   libxkbcommon pkgconf lua54 seatd python python-yaml
 ```
 
-| Package | Why eswm needs it |
-|---|---|
-| `rust` + `base-devel` | Toolchain and C build glue (2024 edition) |
-| `libdrm`, `mesa` | DRM/KMS display, GBM buffers, EGL/GLES rendering (`gbm.pc`, `libdrm.pc`) |
-| `seatd` | Provides `libseat.pc` — seat/VT management for the DRM backend (logind is the alternative session provider) |
-| `libinput` | Keyboard/pointer/touchpad input (`libinput.pc`) |
-| `wayland`, `wayland-protocols` | Wayland server core and protocol definitions (session lock, layer shell, …) |
-| `libxkbcommon` | Keyboard layouts/keymaps (`xkbcommon.pc`); needs xkb data files at runtime (`xkeyboard-config`, usually pulled in as a dependency) |
-| `pixman` | Pixel-manipulation helpers (`pixman-1.pc`) |
-| `libxcursor` | Cursor theme/icon loading |
-| `lua54` | Lua 5.4 for `~/.config/eswm/config.lua`. **Pinned by name**: the `mlua-sys` build script asks pkg-config for `lua54.pc`; the generic `lua` package does not guarantee that module |
-| `pkgconf` | Finds the libraries above at build time |
-| `python`, `python-yaml` | `scripts/spec-lint.py` (CI gate; not needed to run eswm) |
+Two gotchas in that list: `seatd` provides `libseat.pc` (seat/VT management
+for the DRM backend; logind is the alternative session provider), and `lua54`
+is pinned by name because `mlua-sys` asks pkg-config for `lua54.pc` — the
+generic `lua` package does not guarantee that module.
 
 Required pkg-config modules: `libdrm gbm pixman-1 libinput libseat xkbcommon lua54`.
 Run `./scripts/check-build-deps.sh` to probe for anything missing before building.
