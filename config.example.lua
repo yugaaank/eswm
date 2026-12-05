@@ -54,6 +54,12 @@ es.dsp.set_titlebar_color_focused(40, 40, 60, 255)   -- dark slate when focused
 es.dsp.set_titlebar_color_unfocused(30, 30, 30, 255) -- dark gray when unfocused
 es.dsp.set_corner_radius(0)                        -- stored; renderer clipping TBD
 es.dsp.set_maximize_mode("edge")                   -- "edge" = no gaps/border + flat bottom corners when maximized; "default" = normal rules
+-- Window drop shadow: wide and faint, just enough to lift the window off the
+-- wallpaper. 0 blur turns drawing off.
+es.dsp.set_shadow_enabled(true)
+es.dsp.set_shadow_blur(32)                         -- softness in px
+es.dsp.set_shadow_offset(0, 8)                     -- x, y drop (positive y = down)
+es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha = peak edge opacity
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar when > 0
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows

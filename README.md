@@ -150,12 +150,17 @@ es.dsp.set_border_color_focused(0, 200, 0, 255)   -- green
 es.dsp.set_border_color_unfocused(80, 80, 80, 255) -- gray
 es.dsp.set_corner_radius(0)                        -- 0 = square corners
 es.dsp.set_maximize_mode("edge")                   -- "edge" = no gaps/border when maximized + flat bottom corners; "default" = normal decoration rules
+es.dsp.set_shadow_enabled(true)                    -- soft drop shadow behind every window
+es.dsp.set_shadow_blur(32)                         -- shadow softness in px (0 disables drawing)
+es.dsp.set_shadow_offset(0, 8)                     -- drop direction; positive y casts down
+es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha is the peak edge opacity
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar with close/maximize/minimize buttons when > 0
 es.dsp.set_layout_mode("tiling")                   -- "tiling" or "floating"; default mode for new windows
 ```
 
 Values default to a 2px border, 10px gaps, green focused / gray unfocused
-borders, no corner radius, no titlebar, and tiling layout mode.
+borders, no corner radius, no titlebar, tiling layout mode, and a wide/faint
+window shadow (32px blur, 8px down, black at ~59% peak).
 
 ## Layout mode
 

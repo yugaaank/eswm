@@ -1151,6 +1151,17 @@ pub struct DecorationConfig {
     pub wm_mode: WmMode,
     /// Tiling layout algorithm for the output this decoration is applied to.
     pub tiling_layout: TilingLayout,
+    /// Draw a soft drop shadow behind every window (see `src/shadow.rs`).
+    /// On by default: the shadow is wide and faint, so it adds depth without
+    /// announcing itself.
+    pub shadow_enabled: bool,
+    /// Shadow blur radius (px). The tail reaches roughly 2.5x this far.
+    pub shadow_blur: u32,
+    /// Horizontal/vertical drop offset (px). Positive y casts downward.
+    pub shadow_offset_x: i32,
+    pub shadow_offset_y: i32,
+    /// Shadow colour (RGBA). Alpha is the peak opacity at the window edge.
+    pub shadow_color: [u8; 4],
 }
 
 impl Default for DecorationConfig {
@@ -1182,6 +1193,14 @@ impl DecorationConfig {
             min_window_height: MIN_WINDOW_HEIGHT,
             wm_mode: WmMode::Tiling,
             tiling_layout: TilingLayout::Master,
+            shadow_enabled: true,
+            // Wide and faint on purpose: a shadow you can point at is a
+            // shadow doing too much. Black at ~59% peak, which the logistic
+            // profile halves at the window edge.
+            shadow_blur: 32,
+            shadow_offset_x: 0,
+            shadow_offset_y: 8,
+            shadow_color: [0, 0, 0, 150],
         }
     }
 }

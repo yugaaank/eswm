@@ -120,6 +120,11 @@ struct ConfigValues {
     touchpad_speed: Option<f64>,
     keymap: Option<String>,
     alt_tab_scope: Option<FocusCycleScope>,
+    shadow_enabled: Option<bool>,
+    shadow_blur: Option<u32>,
+    shadow_offset_x: Option<i32>,
+    shadow_offset_y: Option<i32>,
+    shadow_color: Option<[u8; 4]>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -127,7 +132,8 @@ const CONFIG_KEYS: &[&str] = &[
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
-    "alt_tab_scope",
+    "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
+    "shadow_color",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -164,6 +170,16 @@ fn config_uint(table: &Table, key: &str) -> Result<Option<u32>, mlua::Error> {
         mlua::Value::Nil => Ok(None),
         mlua::Value::Integer(n) if (0..=u32::MAX as i64).contains(&n) => Ok(Some(n as u32)),
         value => Err(config_err(key, "non-negative integer", &value)),
+    }
+}
+
+fn config_int(table: &Table, key: &str) -> Result<Option<i32>, mlua::Error> {
+    match config_field(table, key)? {
+        mlua::Value::Nil => Ok(None),
+        mlua::Value::Integer(n) if (i32::MIN as i64..=i32::MAX as i64).contains(&n) => {
+            Ok(Some(n as i32))
+        }
+        value => Err(config_err(key, "integer", &value)),
     }
 }
 
@@ -361,6 +377,20 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 FocusCycleScope::Workspace
             }
         });
+    values.shadow_enabled = config_bool(table, "shadow_enabled")?;
+    values.shadow_blur = config_uint(table, "shadow_blur")?;
+    values.shadow_offset_x = config_int(table, "shadow_offset_x")?;
+    values.shadow_offset_y = config_int(table, "shadow_offset_y")?;
+    values.shadow_color = config_color(table, "shadow_color")?;
+    if let Some(blur) = values.shadow_blur
+        && blur > crate::shadow::MAX_BLUR
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'shadow_blur': {} is too wide (max {})",
+            blur,
+            crate::shadow::MAX_BLUR
+        )));
+    }
 
     if let Some(general) = config_table_field(table, "general")? {
         check_config_keys(&general, &["layout", "mode"], "general.")?;
@@ -457,6 +487,11 @@ fn apply_config_values(
         if let Some(v) = values.dock_height { dec.dock_height = v; }
         if let Some(v) = values.corner_radius { dec.corner_radius = v; }
         if let Some(v) = values.maximize_mode { dec.maximize_mode = v; }
+        if let Some(v) = values.shadow_enabled { dec.shadow_enabled = v; }
+        if let Some(v) = values.shadow_blur { dec.shadow_blur = v; }
+        if let Some(v) = values.shadow_offset_x { dec.shadow_offset_x = v; }
+        if let Some(v) = values.shadow_offset_y { dec.shadow_offset_y = v; }
+        if let Some(v) = values.shadow_color { dec.shadow_color = v; }
         if let Some((w, h)) = values.min_size {
             dec.min_window_width = w;
             dec.min_window_height = h;
@@ -893,6 +928,55 @@ pub fn register_api(
         }
     })?;
     dsp_table.set("set_maximize_mode", dsp_set_maximize_mode)?;
+
+    // es.dsp.set_shadow_enabled(bool) -> window drop shadows on/off.
+    let dsp_set_shadow_enabled = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, enabled: bool| -> Result<(), mlua::Error> {
+            decoration.borrow_mut().shadow_enabled = enabled;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_shadow_enabled", dsp_set_shadow_enabled)?;
+
+    // es.dsp.set_shadow_blur(n) -> shadow softness in px.
+    let dsp_set_shadow_blur = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, blur: u32| -> Result<(), mlua::Error> {
+            if blur > crate::shadow::MAX_BLUR {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "shadow blur must be <= {}",
+                    crate::shadow::MAX_BLUR
+                )));
+            }
+            decoration.borrow_mut().shadow_blur = blur;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_shadow_blur", dsp_set_shadow_blur)?;
+
+    // es.dsp.set_shadow_offset(x, y) -> drop direction in px.
+    let dsp_set_shadow_offset = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, (x, y): (i32, i32)| -> Result<(), mlua::Error> {
+            let mut dec = decoration.borrow_mut();
+            dec.shadow_offset_x = x;
+            dec.shadow_offset_y = y;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_shadow_offset", dsp_set_shadow_offset)?;
+
+    // es.dsp.set_shadow_color(r, g, b, a) -> shadow colour; alpha is the
+    // peak opacity at the window edge.
+    let dsp_set_shadow_color = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, (r, g, b, a): (u8, u8, u8, u8)| -> Result<(), mlua::Error> {
+            decoration.borrow_mut().shadow_color = [r, g, b, a];
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_shadow_color", dsp_set_shadow_color)?;
 
     // es.dsp.set_titlebar_height(n) -> titlebar strip height in px; 0 = none
     let dsp_set_titlebar_height = lua.create_function({
@@ -1536,6 +1620,75 @@ mod tests {
         assert!(
             lua.load(r#"es.dsp.set_maximize_mode("bogus")"#).exec().is_err(),
             "unknown dsp maximize mode must error"
+        );
+    }
+
+    #[test]
+    fn config_shadow_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        {
+            let d = decoration.borrow();
+            assert!(d.shadow_enabled, "shadows are on by default");
+            assert_eq!(d.shadow_blur, 32);
+            assert_eq!((d.shadow_offset_x, d.shadow_offset_y), (0, 8));
+            assert_eq!(d.shadow_color, [0, 0, 0, 150]);
+        }
+
+        lua.load(
+            r#"es.config {
+                shadow_enabled = false,
+                shadow_blur = 48,
+                shadow_offset_x = -4,
+                shadow_offset_y = 12,
+                shadow_color = { 10, 20, 30, 200 },
+            }"#,
+        )
+        .exec()
+        .expect("shadow config");
+        {
+            let d = decoration.borrow();
+            assert!(!d.shadow_enabled);
+            assert_eq!(d.shadow_blur, 48);
+            assert_eq!((d.shadow_offset_x, d.shadow_offset_y), (-4, 12));
+            assert_eq!(d.shadow_color, [10, 20, 30, 200]);
+        }
+
+        // Bad values fail loudly and leave the live config untouched.
+        for source in [
+            r#"es.config { shadow_blur = -1 }"#,
+            r#"es.config { shadow_blur = 9999 }"#,
+            r#"es.config { shadow_offset_x = "left" }"#,
+            r#"es.config { shadow_color = { 0, 0, 0 } }"#,
+            r#"es.config { shadow_enabled = "yes" }"#,
+        ] {
+            assert!(
+                lua.load(source).exec().is_err(),
+                "expected rejection: {source}"
+            );
+        }
+        assert_eq!(decoration.borrow().shadow_blur, 48);
+
+        // The imperative setters cover the same knobs.
+        lua.load(
+            r#"
+            es.dsp.set_shadow_enabled(true)
+            es.dsp.set_shadow_blur(24)
+            es.dsp.set_shadow_offset(3, 5)
+            es.dsp.set_shadow_color(1, 2, 3, 4)
+            "#,
+        )
+        .exec()
+        .expect("dsp shadow setters");
+        {
+            let d = decoration.borrow();
+            assert!(d.shadow_enabled);
+            assert_eq!(d.shadow_blur, 24);
+            assert_eq!((d.shadow_offset_x, d.shadow_offset_y), (3, 5));
+            assert_eq!(d.shadow_color, [1, 2, 3, 4]);
+        }
+        assert!(
+            lua.load(r#"es.dsp.set_shadow_blur(9999)"#).exec().is_err(),
+            "dsp setter enforces the same cap"
         );
     }
 

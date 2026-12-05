@@ -3717,6 +3717,10 @@ impl State {
         let dec = self.decoration.borrow();
         let corner_radius = dec.corner_radius;
         let titlebar_height = dec.titlebar_height;
+        let shadow_enabled = dec.shadow_enabled;
+        let shadow_blur = dec.shadow_blur;
+        let shadow_offset = (dec.shadow_offset_x, dec.shadow_offset_y);
+        let shadow_color = dec.shadow_color;
         drop(dec);
         // Decorations are drawn by a GPU pixel shader (src/border.rs). No
         // per-size CPU rasterisation, so a resize drag costs a handful of
@@ -4005,6 +4009,51 @@ impl State {
                         }
                     }
                 }
+                // Soft drop shadow, pushed after the surface so it draws
+                // underneath this window (and therefore over the windows
+                // below it in the stack). Fullscreen and popups skip it, and
+                // so does an edge-to-edge maximized window: it touches every
+                // screen edge, so the shadow would be invisible *and* cost a
+                // full-screen quad every frame.
+                let edge_maximized =
+                    maximized && self.wm.maximize_mode() == wm::MaximizeMode::Edge;
+                if shadow_enabled
+                    && has_window
+                    && !is_popup
+                    && mode.presentation != wm::Presentation::Fullscreen
+                    && !edge_maximized
+                {
+                    let frame = border_frame(rect, win_border, titlebar_height);
+                    let frame_height =
+                        (frame.bottom.y + win_border as i32 - frame.top.y).max(0) as u32;
+                    let frame_rect = wm::Rect {
+                        x: frame.top.x,
+                        y: frame.top.y,
+                        width: frame.top.width,
+                        height: frame_height,
+                    };
+                    let plan = crate::rounding::ring_plan_with_bottom(
+                        corner_radius,
+                        bottom_radius,
+                        win_border,
+                        titlebar_height,
+                        false,
+                        false,
+                    );
+                    if let Some(geom) = crate::shadow::shadow_geometry(
+                        frame_rect,
+                        plan.outer,
+                        shadow_blur,
+                        shadow_offset,
+                    ) && let Some(elem) = crate::shadow::shadow_element(
+                        &mut renderer,
+                        &geom,
+                        shadow_color,
+                        alpha,
+                    ) {
+                        elements.push(EswmRenderElements::Pixel(elem));
+                    }
+                }
             }
         } else {
             for (ws, x, y, id, _, _, fill_scale, transform) in &placed {
@@ -4127,6 +4176,48 @@ impl State {
                                 RoundedElement::new(&mut renderer, clipped, clip, radii),
                             ));
                         }
+                    }
+                }
+                // Same soft drop shadow as the decorated branch. This branch
+                // runs when border and titlebar are both off, but a shadow is
+                // decoration in its own right. Edge-maximized windows skip it
+                // (see the decorated branch for why).
+                let fullscreen = self
+                    .wm
+                    .window(*id)
+                    .is_some_and(|w| w.mode.presentation == wm::Presentation::Fullscreen);
+                let edge_maximized =
+                    maximized && self.wm.maximize_mode() == wm::MaximizeMode::Edge;
+                if shadow_enabled && has_window && !is_popup && !fullscreen && !edge_maximized {
+                    let frame = border_frame(rect, win_border, titlebar_height);
+                    let frame_height =
+                        (frame.bottom.y + win_border as i32 - frame.top.y).max(0) as u32;
+                    let frame_rect = wm::Rect {
+                        x: frame.top.x,
+                        y: frame.top.y,
+                        width: frame.top.width,
+                        height: frame_height,
+                    };
+                    let plan = crate::rounding::ring_plan_with_bottom(
+                        corner_radius,
+                        bottom_radius,
+                        win_border,
+                        titlebar_height,
+                        false,
+                        false,
+                    );
+                    if let Some(geom) = crate::shadow::shadow_geometry(
+                        frame_rect,
+                        plan.outer,
+                        shadow_blur,
+                        shadow_offset,
+                    ) && let Some(elem) = crate::shadow::shadow_element(
+                        &mut renderer,
+                        &geom,
+                        shadow_color,
+                        transform.alpha,
+                    ) {
+                        elements.push(EswmRenderElements::Pixel(elem));
                     }
                 }
             }

@@ -1,0 +1,232 @@
+//! Soft window drop shadows.
+//!
+//! One GPU pixel-shader quad per window, drawn *under* the window so only the
+//! halo outside its frame is visible. The profile lives in `shadow.frag`: a
+//! logistic falloff from opaque inside to nothing far outside, which reads as
+//! depth instead of as a painted drop shadow.
+//!
+//! Geometry is pure and tested here; the shader program is compiled once and
+//! cached in the EGL context exactly like `border.rs`.
+
+use smithay::backend::renderer::gles::{GlesPixelProgram, Uniform, UniformName, UniformType};
+use smithay::utils::{Physical, Rectangle};
+
+use crate::pixel::PixelElement;
+use crate::rounded_surface::AsGlRenderer;
+use crate::rounding::Corners;
+use crate::wm::Rect;
+
+static SHADOW_SHADER: &str = include_str!("shaders/shadow.frag");
+
+/// How far the shader quad reaches past the window shape, in multiples of the
+/// blur radius. The shader fades to zero by 2.5x, so 2.6 leaves a little air.
+const SPREAD_FACTOR: f32 = 2.6;
+
+/// Maximum blur accepted by `shadow_geometry`. Anything wider is not a shadow,
+/// it is a fog bank, and it would allocate an enormous quad per window.
+pub const MAX_BLUR: u32 = 256;
+
+struct ShadowShader(GlesPixelProgram);
+
+fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesPixelProgram> {
+    if let Some(cached) = renderer
+        .gl_renderer()
+        .egl_context()
+        .user_data()
+        .get::<ShadowShader>()
+    {
+        return Some(cached.0.clone());
+    }
+
+    let gl = renderer.gl_renderer();
+    let compiled = gl
+        .compile_custom_pixel_shader(
+            SHADOW_SHADER,
+            &[
+                UniformName::new("color", UniformType::_3f),
+                UniformName::new("radius", UniformType::_4f),
+                UniformName::new("shape", UniformType::_4f),
+                UniformName::new("blur", UniformType::_1f),
+            ],
+        )
+        .map_err(|err| tracing::warn!(?err, "shadow shader compile failed"))
+        .ok()?;
+
+    gl.egl_context()
+        .user_data()
+        .insert_if_missing(|| ShadowShader(compiled.clone()));
+    Some(compiled)
+}
+
+/// The quad and the window shape inside it, both in logical pixels.
+///
+/// `element` is the full shadow quad; `shape` is (x, y, w, h) of the window
+/// frame relative to the quad's top-left, offset by the configured drop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowGeometry {
+    pub element: Rect,
+    pub shape: [f32; 4],
+    pub radius: [f32; 4],
+    pub blur: f32,
+}
+
+/// Fit one shadow around `frame` (the decorated window rect). Returns `None`
+/// when there is nothing to draw: zero blur, a zero-sized frame, or a frame
+/// that would overflow the coordinate range.
+pub fn shadow_geometry(
+    frame: Rect,
+    corners: Corners,
+    blur: u32,
+    offset: (i32, i32),
+) -> Option<ShadowGeometry> {
+    if blur == 0 || frame.width == 0 || frame.height == 0 {
+        return None;
+    }
+    let blur = blur.min(MAX_BLUR);
+    let spread = (blur as f32 * SPREAD_FACTOR).ceil() as i32;
+
+    let w = frame.width as i32;
+    let h = frame.height as i32;
+    // The shadow shape is the window frame shifted by the drop. The quad is
+    // the union of both, plus the blur tail on every side, so a negative or
+    // zero offset needs no special case.
+    let shape_x = frame.x.checked_add(offset.0)?;
+    let shape_y = frame.y.checked_add(offset.1)?;
+    let left = frame.x.min(shape_x).checked_sub(spread)?;
+    let top = frame.y.min(shape_y).checked_sub(spread)?;
+    let right = frame.x.max(shape_x).checked_add(w)?.checked_add(spread)?;
+    let bottom = frame.y.max(shape_y).checked_add(h)?.checked_add(spread)?;
+
+    Some(ShadowGeometry {
+        element: Rect {
+            x: left,
+            y: top,
+            width: (right - left) as u32,
+            height: (bottom - top) as u32,
+        },
+        shape: [
+            (shape_x - left) as f32,
+            (shape_y - top) as f32,
+            w as f32,
+            h as f32,
+        ],
+        radius: [
+            corners.tl as f32,
+            corners.tr as f32,
+            corners.br as f32,
+            corners.bl as f32,
+        ],
+        blur: blur as f32,
+    })
+}
+
+/// The shader inputs for one shadow. Pure, so it can be checked without a GL
+/// context.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowUniforms {
+    pub color: [f32; 3],
+    pub radius: [f32; 4],
+    pub shape: [f32; 4],
+    pub blur: f32,
+}
+
+pub fn shadow_uniforms(geometry: &ShadowGeometry, color: [u8; 4]) -> ShadowUniforms {
+    ShadowUniforms {
+        color: [
+            color[0] as f32 / 255.0,
+            color[1] as f32 / 255.0,
+            color[2] as f32 / 255.0,
+        ],
+        radius: geometry.radius,
+        shape: geometry.shape,
+        blur: geometry.blur,
+    }
+}
+
+/// Build the shadow element. `alpha` is an extra multiplier for presence
+/// animations (fade in/out); the colour's own alpha is folded in here too.
+pub fn shadow_element<R: AsGlRenderer>(
+    renderer: &mut R,
+    geometry: &ShadowGeometry,
+    color: [u8; 4],
+    alpha: f32,
+) -> Option<PixelElement> {
+    let program = program(renderer)?;
+    let u = shadow_uniforms(geometry, color);
+    let uniforms = vec![
+        Uniform::new("color", u.color),
+        Uniform::new("radius", u.radius),
+        Uniform::new("shape", u.shape),
+        Uniform::new("blur", u.blur),
+    ];
+    let element_alpha = color[3] as f32 / 255.0 * alpha.clamp(0.0, 1.0);
+    let rect = Rectangle::<i32, Physical>::new(
+        smithay::utils::Point::from((geometry.element.x, geometry.element.y)),
+        smithay::utils::Size::from((
+            geometry.element.width as i32,
+            geometry.element.height as i32,
+        )),
+    );
+    PixelElement::new(program, rect, element_alpha, uniforms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame() -> Rect {
+        Rect { x: 100, y: 200, width: 400, height: 300 }
+    }
+
+    #[test]
+    fn quad_surrounds_the_frame_and_its_offset_twin() {
+        let g = shadow_geometry(frame(), Corners::all(12), 20, (0, 8)).unwrap();
+        let spread = (20.0f32 * SPREAD_FACTOR).ceil() as i32; // 52
+        assert_eq!(g.element.x, 100 - spread);
+        assert_eq!(g.element.y, 200 - spread, "top of the unshifted frame wins");
+        assert_eq!(
+            g.element.width as i32,
+            400 + 2 * spread,
+            "horizontal spread is symmetric for a zero x offset"
+        );
+        // The shifted shape sits 8px below the frame inside the quad.
+        assert_eq!(g.shape, [52.0, 60.0, 400.0, 300.0]);
+        assert_eq!(g.radius, [12.0, 12.0, 12.0, 12.0]);
+        assert_eq!(g.blur, 20.0);
+    }
+
+    #[test]
+    fn negative_offset_expands_the_quad_on_that_side() {
+        let g = shadow_geometry(frame(), Corners::default(), 10, (-6, -4)).unwrap();
+        let spread = (10.0f32 * SPREAD_FACTOR).ceil() as i32; // 26
+        assert_eq!(g.element.x, 100 - 6 - spread);
+        assert_eq!(g.element.y, 200 - 4 - spread);
+        assert_eq!(g.shape[0], spread as f32);
+        assert_eq!(g.shape[1], spread as f32);
+        assert_eq!(g.element.width as i32, 400 + 6 + 2 * spread);
+        assert_eq!(g.element.height as i32, 300 + 4 + 2 * spread);
+    }
+
+    #[test]
+    fn zero_blur_or_empty_frame_draws_nothing() {
+        assert!(shadow_geometry(frame(), Corners::all(12), 0, (0, 8)).is_none());
+        let empty = Rect { width: 0, height: 0, ..frame() };
+        assert!(shadow_geometry(empty, Corners::all(12), 20, (0, 8)).is_none());
+    }
+
+    #[test]
+    fn blur_is_capped_so_a_config_typo_cannot_allocate_a_fog_bank() {
+        let g = shadow_geometry(frame(), Corners::default(), MAX_BLUR + 1, (0, 0)).unwrap();
+        assert_eq!(g.blur, MAX_BLUR as f32);
+    }
+
+    #[test]
+    fn uniforms_normalise_colour_and_keep_geometry() {
+        let g = shadow_geometry(frame(), Corners::all(5), 16, (2, 3)).unwrap();
+        let u = shadow_uniforms(&g, [0, 0, 0, 150]);
+        assert_eq!(u.color, [0.0, 0.0, 0.0]);
+        assert_eq!(u.radius, g.radius);
+        assert_eq!(u.shape, g.shape);
+        assert_eq!(u.blur, 16.0);
+    }
+}
