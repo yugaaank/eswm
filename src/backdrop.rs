@@ -298,20 +298,23 @@ mod tests {
 
     #[test]
     fn window_backdrop_blur_gates_on_config_cases() {
+        // (focused, active_opacity, inactive_opacity, radius, app_id, list)
         let listed = vec!["Alacritty".to_string()];
         // Radius off: never blur, whatever else is configured.
-        assert!(!window_backdrop_blur_gates_on_config(false, 0.85, 0.0, "term", &listed));
-        assert!(!window_backdrop_blur_gates_on_config(true, 0.85, 0.0, "Alacritty", &listed));
-        // Inactive + dimmed (opacity < 1): frosted glass.
-        assert!(window_backdrop_blur_gates_on_config(false, 0.85, 24.0, "term", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 0.85, 0.0, "term", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(true, 0.85, 0.7, 0.0, "Alacritty", &listed));
+        // Inactive + dimmed (inactive opacity < 1): frosted glass.
+        assert!(window_backdrop_blur_gates_on_config(false, 1.0, 0.7, 24.0, "term", &listed));
         // Inactive but opaque: nothing to frost behind.
-        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 24.0, "term", &listed));
-        // Focused + listed app: blurs even while active.
-        assert!(window_backdrop_blur_gates_on_config(true, 1.0, 24.0, "Alacritty", &listed));
-        // Focused + unlisted: sharp.
-        assert!(!window_backdrop_blur_gates_on_config(true, 0.85, 24.0, "term", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 1.0, 24.0, "term", &listed));
+        // Focused + translucent (active opacity < 1): frosted too.
+        assert!(window_backdrop_blur_gates_on_config(true, 0.85, 0.7, 24.0, "term", &listed));
+        // Focused + opaque + listed app: blurs via the list.
+        assert!(window_backdrop_blur_gates_on_config(true, 1.0, 0.7, 24.0, "Alacritty", &listed));
+        // Focused + opaque + unlisted: sharp.
+        assert!(!window_backdrop_blur_gates_on_config(true, 1.0, 0.7, 24.0, "term", &listed));
         // List matching is exact.
-        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 24.0, "Alacritty2", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 1.0, 24.0, "Alacritty2", &listed));
     }
 
     #[test]
