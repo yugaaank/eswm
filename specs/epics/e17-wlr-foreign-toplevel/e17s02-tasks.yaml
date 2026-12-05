@@ -1,7 +1,7 @@
 spec: specs/epics/e17-wlr-foreign-toplevel/e17s02-foreign-toplevel-requests.md
 story_id: e17s02
 title: 'Wlr foreign toplevel requests: activate, close, presentation'
-status: pending
+status: in_progress
 bcps: 5
 tasks:
 - id: e17s02t1

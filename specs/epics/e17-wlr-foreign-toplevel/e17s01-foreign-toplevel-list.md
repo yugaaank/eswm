@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -204,25 +204,26 @@ PENDING_OPERATOR until recorded:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | waybar wlr taskbar (or Quickshell ToplevelManager) lists all open windows with correct titles | PENDING_OPERATOR |
-| 2 | Opening/closing windows updates the list live without restarting the client | PENDING_OPERATOR |
-| 3 | Renaming a window (title change) updates the entry live | PENDING_OPERATOR |
-| 4 | Maximize/fullscreen from keyboard reflects in the client's window state | PENDING_OPERATOR |
+| 1 | waybar wlr taskbar (or Quickshell ToplevelManager) lists all open windows with correct titles | PASS_OPERATOR |
+| 2 | Opening/closing windows updates the list live without restarting the client | PASS_OPERATOR |
+| 3 | Renaming a window (title change) updates the entry live | PASS_OPERATOR |
+| 4 | Maximize/fullscreen from keyboard reflects in the client's window state | PASS_OPERATOR |
 
-Code-complete 2026-12-06 on branch `e17-wlr-foreign-toplevel`, operator
-§18 pending: RED/GREEN pairs `efac497`/`aee5af3` (vendor + codegen +
-global), `85c95cd`/`347cb11` (diff sync), `2756770`/`d1633fc` (bind
-replay fixture), docs `0e44fd0`. Preflight green: clippy `--all-targets`
-(baseline warnings only), 432 inline tests, build. Task t8 stays
-failing until the operator records the §18 rows above.
+Closed 2026-12-06 on branch `e17-wlr-foreign-toplevel`: RED/GREEN pairs
+`efac497`/`aee5af3` (vendor + codegen + global), `85c95cd`/`347cb11`
+(diff sync), `2756770`/`d1633fc` (bind replay fixture), docs `0e44fd0`.
+Preflight green: clippy `--all-targets` (baseline warnings only), 432
+inline tests, build. The operator ran the live DRM session and
+confirmed all four §18 rows (PASS_OPERATOR above); the agent records
+the operator's report and claims no visual pass of its own.
 
 ## 19. Definition of done
 
-- [ ] XML vendored, bindings generated, global advertised at v3.
-- [ ] Bind replay + diff sync pass pure and fixture tests.
-- [ ] Fullscreen bit gated below v2; no parent events.
-- [ ] §18 operator rows recorded (PASS_OPERATOR or explicit N/A).
-- [ ] Preflight and spec-lint green.
+- [x] XML vendored, bindings generated, global advertised at v3.
+- [x] Bind replay + diff sync pass pure and fixture tests.
+- [x] Fullscreen bit gated below v2; no parent events.
+- [x] §18 operator rows recorded (PASS_OPERATOR or explicit N/A).
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

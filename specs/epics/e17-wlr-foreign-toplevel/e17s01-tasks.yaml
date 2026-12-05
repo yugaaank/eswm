@@ -1,8 +1,8 @@
 spec: specs/epics/e17-wlr-foreign-toplevel/e17s01-foreign-toplevel-list.md
 story_id: e17s01
 title: 'Wlr foreign toplevel manager: protocol, global and list sync'
-status: in_progress
 bcps: 5
+status: completed
 tasks:
 - id: e17s01t1
   description: 'RED: fixture test (session-lock probe pattern) asserting a client registry sees zwlr_foreign_toplevel_manager_v1 — fails today (no such global)'
@@ -72,7 +72,7 @@ tasks:
   verify: 'verify-script: specs/epics/e17-wlr-foreign-toplevel/e17s01-foreign-toplevel-list.md §18'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e17-wlr-foreign-toplevel, uat]

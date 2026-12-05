@@ -17,13 +17,13 @@ stories:
     title: "Wlr foreign toplevel manager: protocol, global and list sync"
     bcps: 5
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e17s01-foreign-toplevel-list.md
     tasks: e17s01-tasks.yaml
   - id: e17s02
     title: "Wlr foreign toplevel requests: activate, close, presentation"
     bcps: 5
     delta: MODIFIED
-    status: pending
+    status: in_progress
     spec: e17s02-foreign-toplevel-requests.md
     tasks: e17s02-tasks.yaml

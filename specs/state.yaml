@@ -1,6 +1,6 @@
 active_flow: build_epic
 active_epic_id: e17
-active_story_id: e17s01
+active_story_id: e17s02
 active_bug_id: null
 release:
   target_version: null
@@ -116,6 +116,10 @@ handoff:
   next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e17s01
+    note: "E17S01 CLOSED 2026-12-06: operator ran the live DRM session and confirmed all four §18 rows PASS_OPERATOR (waybar/Quickshell list correct, live open/close, rename tracking, keyboard maximize/fullscreen reflected). Story marked completed; e17s02 now active on the same branch. Agent records the operator report without claiming a visual pass of its own."
+    verified_by: operator
+    added: "specs/epics/e17-wlr-foreign-toplevel/e17s01-foreign-toplevel-list.md §18, e17s01-tasks.yaml, epic.yaml"
   - story: e17s01
     note: "E17S01 CODE COMPLETE, UAT PENDING 2026-12-06: vendored wlr XML at protocols/ (MIT-style in-file license), wayland-scanner + wayland-backend direct deps at locked versions (metadata-only lock diff), generated server bindings via proc macro (no build.rs), manager global v3 with bind replay and per-tick diff sync (fullscreen bit gated to v2+ resources, parent never sent). RED/GREEN pairs efac497/aee5af3, 85c95cd/347cb11, 2756770/d1633fc; docs 0e44fd0. Preflight green: 432 tests, clippy baseline warnings only. Fixture client proves bind replay + live open over a socket pair. t8 operator UAT with waybar/Quickshell remains open; e17s02 requests start after it."
     verified_by: agent
