@@ -131,3 +131,29 @@ Status: input-isolation causes fixed; live DRM UAT (typing into the lock
 client, Super+Return and titlebar/dock clicks behind the lock) still
 pending operator confirmation — checklist in
 `specs/verifications/uat-2026-11-29-e13s01-session-lock.md`.
+
+### 2026-12-05 follow-up — hyprlock still segfaulted before sending `lock`
+
+Operator retest after the input-isolation fix: hyprlock still SIGSEGV
+(coredumps 19:30:42/19:30:45/19:31:14/19:34:18 IST), but hyprlock works on
+Hyprland. `WAYLAND_DEBUG=1` capture (`~/hl.log`) shows hyprlock binding all
+globals including `ext_session_lock_manager_v1`, completing its dmabuf
+feedback roundtrips, and dying right after the final sync callback — it
+never sent the `lock` request (eswm log has no `session lock requested`
+line in any run). Crash frames resolve to
+`std::any::_Manager_internal<void*>::_S_manage`.
+
+Root cause (hyprlock 0.9.7 source): `screencopyRequired()` is true by
+default (animations + fadeIn/fadeOut enabled), so `run()` calls
+`enqueueScreencopyFrames()` → `CScreencopyFrame::capture()` →
+`g_pHyprlock->getScreencopy()->sendCaptureOutput(...)` with **no null
+check**. eswm does not advertise `zwlr_screencopy_manager_v1`, so
+`getScreencopy()` returns null and the generated wrapper dereferences its
+empty `std::any` user-data — the `_S_manage` segfault. On Hyprland the
+manager exists, so the same config works there.
+
+Fix applied to operator config `~/.config/hypr/hyprlock.conf`:
+`general { disable_screencopy = true }` (background is a solid color
+anyway; parse verified — hyprlock now reaches the wayland-connect step).
+Implementing `wlr-screencopy` in eswm is out of scope for e13s01.
+Operator retest of the live lock UAT still pending.
