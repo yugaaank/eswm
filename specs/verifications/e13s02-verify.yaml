@@ -1,0 +1,35 @@
+story: e13s02
+epic: e13-proper-de-phase1
+date: "2026-12-05"
+agent_verification: local + live-log evidence
+operator_uat: PASS_OPERATOR
+ci_run: false
+ci_watch: false
+push: false
+summary: |
+  All five e13s02 tasks pass. Operator UAT on live DRM (2026-12-05): multiple
+  videos opened, eswm log showed inhibitor count 1 -> 2 -> 1 -> 2 -> 1 -> 0 as
+  clients created/released inhibitors. Checklist: story section 18.
+
+tasks:
+  - {id: e13s02t1, verify: PASS}
+  - {id: e13s02t2, verify: PASS}
+  - {id: e13s02t3, verify: PASS}
+  - {id: e13s02t4, verify: PASS}
+  - {id: e13s02t5, verify: PASS_OPERATOR}
+
+gates:
+  clippy_all_targets: PASS
+  cargo_test: "PASS - 428 passed, 0 failed"
+  cargo_build: PASS
+  git_diff_check: PASS
+
+uat_rows:
+  - {id: 1, check: "client creates zwp_idle_inhibitor_v1 on eswm", status: PASS_OPERATOR}
+  - {id: 2, check: "inhibit state observed compositor-side (live count)", status: PASS_OPERATOR}
+  - {id: 3, check: "destroying clients returns count to uninhibited", status: PASS_OPERATOR}
+
+notes:
+  - "Evidence (operator log grep, 2026-12-05T14:24Z): created=1, created=2, released=1, created=2, released=1, released=0 across multiple video clients."
+  - "eswm has no idle timer/blanking yet (out of scope, spec section 6); idle_inhibited() is the query a future consumer will use."
+  - "No CI run, no CI watch and no push were made for this story."

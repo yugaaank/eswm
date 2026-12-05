@@ -21,7 +21,7 @@ stories:
     title: "Idle inhibit (zwp_idle_inhibit_v1)"
     bcps: 3
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e13s02-idle-inhibit.md
     tasks: e13s02-tasks.yaml
   - id: e13s03

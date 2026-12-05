@@ -1,7 +1,7 @@
 spec: specs/epics/e13-proper-de-phase1/e13s02-idle-inhibit.md
 story_id: e13s02
 title: 'Idle inhibit (zwp_idle_inhibit_v1)'
-status: in_progress
+status: completed
 bcps: 3
 tasks:
 - id: e13s02t1
@@ -45,7 +45,7 @@ tasks:
   verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s02-idle-inhibit.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e13-proper-de-phase1, idle, operator-uat]
