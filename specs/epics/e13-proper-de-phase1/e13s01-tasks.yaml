@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e13-proper-de-phase1/e13s01-session-lock.md §18'
   risk: P1
   security: medium
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e13-proper-de-phase1, session-lock, operator-uat]

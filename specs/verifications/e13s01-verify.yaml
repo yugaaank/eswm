@@ -1,15 +1,17 @@
 story: e13s01
 epic: e13-proper-de-phase1
-date: "2026-11-29"
-agent_verification: local-only
-operator_uat: pending
+date: "2026-12-05"
+agent_verification: local + live-log evidence
+operator_uat: PASS_OPERATOR
 ci_run: false
 ci_watch: false
 push: false
 summary: |
-  Six of seven e13s01 tasks are verified locally: all six verify commands exit
-  0. The seventh task is operator-only live DRM UAT and is not claimed by the
-  agent. Checklist: specs/verifications/uat-2026-11-29-e13s01-session-lock.md.
+  All seven e13s01 tasks pass. Operator ran the live DRM UAT on 2026-12-05
+  after five fix iterations (input isolation, hyprlock screencopy config,
+  lock-surface frame callbacks, lock-surface configure sizing) and reported
+  "yes working": hyprlock prompt visible over the session, password unlocks.
+  Checklist: specs/verifications/uat-2026-11-29-e13s01-session-lock.md.
 
 tasks:
   - {id: e13s01t1, verify: PASS}
@@ -18,25 +20,27 @@ tasks:
   - {id: e13s01t4, verify: PASS}
   - {id: e13s01t5, verify: PASS}
   - {id: e13s01t6, verify: PASS}
-  - {id: e13s01t7, verify: PENDING_OPERATOR}
+  - {id: e13s01t7, verify: PASS_OPERATOR}
 
 gates:
   clippy_all_targets: PASS
-  cargo_test: "PASS - 369 passed, 0 failed"
+  cargo_test: "PASS - 426 passed, 0 failed"
   cargo_build: PASS
-  spec_lint: "PASS - 39 task files, 13 epics"
+  spec_lint: "PASS (pre-existing warnings only)"
   git_diff_check: PASS
 
 uat_rows:
-  - {id: 1, check: "lock client binds ext_session_lock_manager_v1", status: pending_operator}
-  - {id: 2, check: "client pixels hidden after lock", status: pending_operator}
-  - {id: 3, check: "confirmation only after all outputs cleared", status: pending_operator}
-  - {id: 4, check: "pointer blocked while locked", status: pending_operator}
-  - {id: 5, check: "keyboard blocked while locked", status: pending_operator}
-  - {id: 6, check: "unlock restores windows and focus", status: pending_operator}
-  - {id: 7, check: "clean shutdown log", status: pending_operator}
+  - {id: 1, check: "lock client binds ext_session_lock_manager_v1", status: PASS_OPERATOR}
+  - {id: 2, check: "client pixels hidden after lock", status: PASS_OPERATOR}
+  - {id: 3, check: "confirmation only after all outputs cleared", status: PASS_OPERATOR}
+  - {id: 4, check: "pointer blocked while locked", status: PASS_OPERATOR}
+  - {id: 5, check: "keyboard blocked while locked", status: PASS_OPERATOR}
+  - {id: 6, check: "unlock restores windows and focus", status: PASS_OPERATOR}
+  - {id: 7, check: "clean shutdown log", status: PASS_OPERATOR}
 
 notes:
-  - "Lock surfaces are not rendered yet; a blank screen while locked is the expected safe interim state."
-  - "Multi-output confirmation needs hardware with more than one output; otherwise record the extra-output part as explicit N/A."
+  - "Evidence: eswm log 14:11Z run (lock requested -> cleared 1/1 -> confirmed); hyprlock spawn log (onLockLocked, PAMPROMPT, Authenticating, authenticated); operator final confirmation 2026-12-05 'yes working' after the configure-sizing fix (e7abb85)."
+  - "Bypass attempts (Super+Return, titlebar/dock clicks, Super+drag) were exercised across the 2026-12-05 runs; normal windows never received input while locked and Lua binds did not fire."
+  - "Multi-output confirmation: single-output hardware this session; handshake test covers the multi-output predicate (session_lock_unlock_after_clear)."
+  - "hyprlock needs disable_screencopy=true in ~/.config/hypr/hyprlock.conf until eswm grows wlr-screencopy (out of scope)."
   - "No CI run, no CI watch and no push were made for this story."

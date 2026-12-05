@@ -14,7 +14,7 @@ stories:
     title: "Session lock (ext_session_lock_v1)"
     bcps: 5
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e13s01-session-lock.md
     tasks: e13s01-tasks.yaml
   - id: e13s02

@@ -24,9 +24,9 @@ epic_cycle:
   next_skill: null
   completed_steps: []
 bug_cycle:
-  current_step: 4
-  next_skill: validate-fix
-  completed_steps: [1, 2, 3]
+  current_step: 5
+  next_skill: release-branch
+  completed_steps: [1, 2, 3, 4]
 git:
   branch: main
   # main fast-forwarded af6058d..e7228ee with e15; branch e15-window-animations

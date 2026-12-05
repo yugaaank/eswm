@@ -1,7 +1,7 @@
 # BUG-2026-11-29-SESSION-LOCK-NO-CONFIRM
 
 title: Session lock does not take effect on live DRM
-status: investigating
+status: fixed
 severity: high
 risk: medium
 scope: session / input
@@ -192,5 +192,11 @@ secondary (hyprlock had nothing to pace yet).
 
 Fix in `new_surface`: set pending size from the wm output geometry and
 send the configure. The handshake test now also asserts the client
-receives `configure(1280x800)` for the virtual output. Live retest
-pending.
+receives `configure(1280x800)` for the virtual output.
+
+### Resolution 2026-12-05
+
+Operator live retest after `e7abb85`: "yes working" — hyprlock prompt
+visible, password unlocks, windows restored. All §18 UAT rows recorded
+PASS_OPERATOR in `specs/verifications/e13s01-verify.yaml`; e13s01t7
+passing; story e13s01 completed. Bug closed.
