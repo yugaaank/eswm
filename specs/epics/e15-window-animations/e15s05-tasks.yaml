@@ -1,0 +1,42 @@
+spec: specs/epics/e15-window-animations/e15s05-minimize-shrink.md
+story_id: e15s05
+title: 'Minimize shrinks while it drops'
+status: in_progress
+bcps: 2
+tasks:
+- id: e15s05t1
+  description: 'RED: extend the slide presence test to require the painted scale to shrink on minimize and grow on restore, and keep alpha at rest'
+  verify: cargo test --bin eswm anim::tests::slide_presence_offset_endpoints
+  risk: P2
+  security: low
+  status: passing
+  allure:
+    severity: minor
+    categories: [e15-window-animations, animation, tdd-red]
+- id: e15s05t2
+  description: 'GREEN: scale SlideDown presence by eased progress from full size to the minimum remainder, sharing the offset clock'
+  verify: cargo test --bin eswm anim::tests::slide_presence_offset_endpoints && cargo clippy --all-targets
+  risk: P2
+  security: low
+  status: passing
+  allure:
+    severity: minor
+    categories: [e15-window-animations, animation, tdd-green]
+- id: e15s05t3
+  description: 'GREEN: keep the end-to-end minimize/restore test honest about the shrunken frame and run preflight'
+  verify: cargo test --bin eswm tests::minimize_restore_slides_below_output && cargo test && cargo build
+  risk: P2
+  security: low
+  status: passing
+  allure:
+    severity: minor
+    categories: [e15-window-animations, animation, preflight]
+- id: e15s05t4
+  description: 'OPERATOR UAT: minimize and restore a window on the live DRM session and confirm it shrinks while dropping'
+  verify: 'verify-script: specs/epics/e15-window-animations/e15s05-minimize-shrink.md §18'
+  risk: P1
+  security: low
+  status: failing
+  allure:
+    severity: minor
+    categories: [e15-window-animations, animation, operator-uat]
