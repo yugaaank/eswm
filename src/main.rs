@@ -1012,6 +1012,24 @@ wayland_server::delegate_dispatch!(
     ] => foreign_toplevel::ForeignToplevelState
 );
 
+/// e17s02: presentation requests land via `set_mode` with the pure
+/// routing helper; closed handles never reach the wm.
+fn foreign_apply_presentation(
+    state: &mut State,
+    id: wm::WindowId,
+    request: foreign_toplevel::PresentationRequest,
+) {
+    if !state.foreign_toplevel_state.has_entry(id) {
+        return;
+    }
+    if let Some(window) = state.wm.window(id).cloned() {
+        let mode = foreign_toplevel::mode_for_request(window.mode, request);
+        state.wm.set_mode(id, mode);
+        apply_layout(state);
+        state.redraw_needed = true;
+    }
+}
+
 // e17s02: handle requests route through existing wm APIs. Every arm
 // checks the entry first — a closed window’s handle stays inert even
 // if the client never destroys its object.
@@ -1040,6 +1058,57 @@ impl wayland_server::Dispatch<
                     // land you on the window, not bounce off it.
                     state.wm.focus_workspace(window.output, window.workspace);
                     state.wm.focus_window_or_restore(data.id);
+                    apply_layout(state);
+                    state.redraw_needed = true;
+                }
+            }
+            Request::Close => {
+                if state.foreign_toplevel_state.has_entry(data.id) {
+                    close_window_with_close_snapshot(state, data.id);
+                    apply_layout(state);
+                    state.redraw_needed = true;
+                }
+            }
+            Request::SetMaximized => foreign_apply_presentation(
+                state,
+                data.id,
+                foreign_toplevel::PresentationRequest::SetMaximized,
+            ),
+            Request::UnsetMaximized => foreign_apply_presentation(
+                state,
+                data.id,
+                foreign_toplevel::PresentationRequest::UnsetMaximized,
+            ),
+            Request::SetFullscreen { .. } => {
+                if resource.version() >= 2 {
+                    foreign_apply_presentation(
+                        state,
+                        data.id,
+                        foreign_toplevel::PresentationRequest::SetFullscreen,
+                    );
+                }
+            }
+            Request::UnsetFullscreen => {
+                if resource.version() >= 2 {
+                    foreign_apply_presentation(
+                        state,
+                        data.id,
+                        foreign_toplevel::PresentationRequest::UnsetFullscreen,
+                    );
+                }
+            }
+            Request::SetMinimized | Request::UnsetMinimized => {
+                let want_minimized = matches!(request, Request::SetMinimized);
+                if state.foreign_toplevel_state.has_entry(data.id)
+                    && let Some(window) = state.wm.window(data.id).cloned()
+                    && foreign_toplevel::should_toggle_minimize(
+                        window.minimized,
+                        want_minimized,
+                    )
+                {
+                    state.wm.toggle_minimize(data.id);
+                    apply_layout(state);
+                    state.redraw_needed = true;
                 }
             }
             Request::Destroy => {
@@ -1047,7 +1116,9 @@ impl wayland_server::Dispatch<
                     .foreign_toplevel_state
                     .prune_handle_resource(data.id, resource);
             }
-            _ => {}
+            // Advisory placement hint for the client’s own rendering;
+            // the compositor may ignore it, and does.
+            Request::SetRectangle { .. } => {}
         }
     }
 
@@ -3795,6 +3866,7 @@ mod tests {
         let mut display: Display<State> = Display::new().expect("create test display");
         let dh = display.handle();
         let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
         let output_id = state.wm.focused_output_id().expect("virtual output");
         let id_one = state
             .wm
@@ -3843,6 +3915,7 @@ mod tests {
         let mut display: Display<State> = Display::new().expect("create test display");
         let dh = display.handle();
         let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
         let output_id = state.wm.focused_output_id().expect("virtual output");
         let id = state
             .wm

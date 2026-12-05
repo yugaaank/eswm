@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm foreign_activate_request_switches_workspace_and_focuses
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e17-wlr-foreign-toplevel, integration, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm foreign_activate_request_switches_workspace_and_focuses && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e17-wlr-foreign-toplevel, integration, tdd-green]
