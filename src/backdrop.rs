@@ -73,6 +73,16 @@ pub struct BackdropKey {
     pub layers: Vec<(u32, i32, i32, i32, i32)>,
 }
 
+/// Whether a placed window contributes its surface to the shared
+/// backdrop snapshot. The focused window stacks above every inactive
+/// frosted window, so including it would smear its edges through
+/// their frost as a grown ghost shadow (BUG-2026-12-06-FROST-FOCUSED-GHOST);
+/// eligible windows are excluded because they sample the snapshot
+/// rather than appear in it.
+pub fn backdrop_source_window(focused: bool, eligible: bool) -> bool {
+    !focused && !eligible
+}
+
 /// Whether the cached snapshot is stale for `current`.
 pub fn backdrop_needs_refresh(cached: &BackdropKey, current: &BackdropKey) -> bool {
     cached != current

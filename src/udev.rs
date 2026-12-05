@@ -4027,7 +4027,7 @@ impl State {
             {
                 let mut key = crate::backdrop::BackdropKey::default();
                 for t in &placed {
-                    if blur_eligible.contains(&t.3) {
+                    if !crate::backdrop::backdrop_source_window(t.4, blur_eligible.contains(&t.3)) {
                         continue;
                     }
                     let commit = self
@@ -4048,7 +4048,7 @@ impl State {
                     let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
                     for t in &placed {
-                        if blur_eligible.contains(&t.3) {
+                        if !crate::backdrop::backdrop_source_window(t.4, blur_eligible.contains(&t.3)) {
                             continue;
                         }
                         below.push((
