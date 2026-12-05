@@ -310,7 +310,7 @@ impl PresenceMotion {
     pub fn scale_at(&self, now: Instant) -> f32 {
         match self.kind {
             PresenceKind::Fade => presence_scale(self.direction, self.progress_at(now)),
-            PresenceKind::SlideDown => 1.0,
+            PresenceKind::SlideDown => slide_scale(self.direction, self.progress_at(now)),
         }
     }
 
@@ -347,6 +347,22 @@ pub fn presence_scale(transition: Presence, progress: f32) -> f32 {
     match transition {
         Presence::Opening => lerp_f32(0.87, 1.0, ease_out_quint(progress)),
         Presence::Closing => lerp_f32(1.0, 0.87, linear(progress)),
+    }
+}
+
+/// How small a minimized window gets before it is dropped: a thumbnail of the
+/// frame, not a vanishing point. Hard-coded for the first pass, like the
+/// duration; Lua settings come later.
+pub const SLIDE_MIN_SCALE: f32 = 0.2;
+
+/// Scale for a minimize/restore slide at `progress`. A closing window shrinks
+/// from full size to `SLIDE_MIN_SCALE` while it falls; restoring grows back.
+/// It shares the offset's eased clock so size and position move together.
+pub fn slide_scale(transition: Presence, progress: f32) -> f32 {
+    let p = ease_out_quint(progress);
+    match transition {
+        Presence::Closing => lerp_f32(1.0, SLIDE_MIN_SCALE, p),
+        Presence::Opening => lerp_f32(SLIDE_MIN_SCALE, 1.0, p),
     }
 }
 
@@ -452,16 +468,16 @@ mod tests {
             "a dropping window shrinks as it goes down"
         );
         assert!(closing.scale_at(half) > 0.2);
-        assert_eq!(closing.scale_at(full), 0.2, "it ends as a small remainder");
+        assert!((closing.scale_at(full) - 0.2).abs() < 1e-6, "it ends as a small remainder");
 
         let opening = PresenceMotion::new_slide(Presence::Opening, start);
         assert_eq!(opening.offset_at(start, travel), travel);
         assert!(opening.offset_at(half, travel) < travel);
         assert!(opening.offset_at(half, travel) > 0);
         assert_eq!(opening.offset_at(full, travel), 0);
-        assert_eq!(opening.scale_at(start), 0.2, "restoring grows back from small");
+        assert!((opening.scale_at(start) - 0.2).abs() < 1e-6, "restoring grows back from small");
         assert!(opening.scale_at(half) > 0.2 && opening.scale_at(half) < 1.0);
-        assert_eq!(opening.scale_at(full), 1.0);
+        assert!((opening.scale_at(full) - 1.0).abs() < 1e-6);
 
         let fade = PresenceMotion::new(Presence::Closing, start);
         assert_eq!(fade.kind, PresenceKind::Fade);
