@@ -5347,6 +5347,19 @@ mod tests {
     // e09s02t2 — one arrange pass over several outputs must not let the
     // global dirty flag quietly skip the second monitor's fresh work area.
     #[test]
+    fn logical_size_rounds_physical_to_logical() {
+        // BUG-2026-12-06-FRACTIONAL-SCALE: WM output geometry must be
+        // logical (physical / scale), or arrangement overflows at 1.25x.
+        assert_eq!(super::logical_size(1920, 1200, 1.25), (1536, 960));
+        assert_eq!(super::logical_size(1920, 1200, 1.0), (1920, 1200));
+        assert_eq!(super::logical_size(1920, 1200, 2.0), (960, 600));
+        assert_eq!(super::logical_size(1366, 768, 1.5), (911, 512));
+        assert_eq!(super::logical_size(1920, 1200, 0.0), (1920, 1200), "zero scale means 1.0");
+        assert_eq!(super::logical_size(1920, 1200, f64::NAN), (1920, 1200));
+        assert_eq!(super::logical_size(2, 2, 4.0), (1, 1), "never zero");
+    }
+
+    #[test]
     fn output_model_arrange_outputs_uses_each_work_area() {
         let mut manager = WindowManager::new();
         manager.set_outer(0);

@@ -1036,3 +1036,33 @@ bug-2026-12-06-frost-focused-ghost:
   verify: |
     cargo test --bin eswm backdrop_source_window_excludes_focused;
     full preflight green. Live DRM UAT PASS_OPERATOR 2026-12-06.
+
+bug-2026-12-06-fractional-scale:
+  id: bug-2026-12-06-fractional-scale
+  title: Fractional output scaling never worked end-to-end (geometry physical, trees placed in logical-as-physical)
+  severity: high
+  status: fixed
+  reported_by: operator
+  date: "2026-12-06"
+  fixed_in: local-branch e19-protocol-parity
+  file: specs/bugs/BUG-2026-12-06-FRACTIONAL-SCALE.md
+  files:
+    - src/wm.rs
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-06-FRACTIONAL-SCALE.md
+  description: |
+    Setting output scale 1.25 (runtime via reload, exposed during
+    e19s01 UAT) left windows shrunken/clustered and the wallpaper
+    layer offset diagonally. WM output geometry was registered in
+    physical pixels and never updated on scale change; window/layer
+    surface-tree locations passed logical coords where smithay expects
+    physical. Invisible at scale 1.0, broken at any fractional scale.
+  fix_plan: |
+    wm::logical_size helper; hotplug registers logical geometry;
+    apply_configured_scales (&mut self) recomputes geometry via
+    set_output_geometry on change; window/layer tree locations and
+    stretches converted with the output fractional scale.
+  verify: |
+    cargo test --bin eswm logical_size_rounds_physical_to_logical;
+    full preflight green. Live DRM UAT pending operator (startup and
+    runtime-toggle at 1.25 both correct).
