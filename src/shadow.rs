@@ -313,4 +313,39 @@ mod tests {
             "an unknown (zero-size) output is covered by nothing"
         );
     }
+
+    #[test]
+    fn layer_shadow_geometry_gates_on_skip_cover_and_enable() {
+        let output = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        let bar = Rect { x: 0, y: 0, width: 1920, height: 32 };
+        let skip: Vec<String> = vec!["quickshell:island".to_string()];
+
+        let g = layer_shadow_geometry(bar, output, "waybar", &skip, true, 20, (0, 8))
+            .expect("a bar layer earns its shadow");
+        assert_eq!(g.radius, [0.0, 0.0, 0.0, 0.0], "layer shadows are square");
+        assert_eq!(g.blur, 20.0);
+
+        assert!(
+            layer_shadow_geometry(bar, output, "quickshell:island", &skip, true, 20, (0, 8))
+                .is_none(),
+            "a skipped namespace gets no square halo around its pill"
+        );
+        assert!(
+            layer_shadow_geometry(output, output, "waybar", &skip, true, 20, (0, 8)).is_none(),
+            "a wallpaper covering the output gets no offscreen halo"
+        );
+        assert!(
+            layer_shadow_geometry(bar, output, "waybar", &skip, false, 20, (0, 8)).is_none(),
+            "the global shadow switch governs layers too"
+        );
+        assert!(
+            layer_shadow_geometry(bar, output, "waybar", &skip, true, 0, (0, 8)).is_none(),
+            "zero blur draws nothing, same as windows"
+        );
+        assert!(
+            layer_shadow_geometry(bar, output, "quickshell:island", &[], true, 20, (0, 8))
+                .is_some(),
+            "an empty skip list shadows even the island"
+        );
+    }
 }
