@@ -184,6 +184,15 @@ spec-lint. Operator (live DRM, VT only), rows PENDING_OPERATOR:
 | 3 | backdrop_blur = 0 restores e18s01 behavior exactly | PENDING_OPERATOR |
 | 4 | Dragging/resizing/animating with blur on stays smooth; no stale-edge artifacts after moves | PENDING_OPERATOR |
 
+Code-complete 2026-12-06 on branch `e18-transparency-glass`, operator
+§18 pending: spike `a14e48e` + verdict `2957bfa` (per-window snapshots
+NO-GO at 59 ms frames; shared-snapshot redesign), RED `68272af`,
+production `8fa8a2c` (shared reused texture, BackdropKey-gated refresh,
+no fence waits), cache-key tests + docs `73f0310`. Preflight green:
+clippy `--all-targets` (baseline warnings only), 441 inline tests,
+build. Task t6 stays failing until the operator records the §18 rows
+above.
+
 ## 19. Definition of done
 
 - [ ] Spike go/no-go recorded with evidence before production code.

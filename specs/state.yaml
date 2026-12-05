@@ -116,6 +116,10 @@ handoff:
   next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e18s02
+    note: "E18S02 CODE COMPLETE, UAT PENDING 2026-12-06: spike verdict recorded (per-window snapshots NO-GO: 59.5ms max frames vs 2.4ms baseline, fence waits + allocs + O(n^2) re-renders). Production redesign: one shared downscaled snapshot texture per output reused across frames, refreshed only when BackdropKey (below-surface commits+rects) changes, no fence wait, composites sample window subrects with 9-tap gaussian + rounded mask. Config backdrop_blur + blur_app_ids (+dsp setters). Preflight green: 441 tests. t6 operator UAT (frost look + smoothness vs spike) remains open."
+    verified_by: agent
+    added: "src/backdrop.rs (gating/key/BlurElement), src/udev.rs shared snapshot cache + composites, src/lua_state.rs blur config/setters, specs/archive/spikes/SPIKE-backdrop-blur.md"
   - story: e18s01
     note: "E18S01 CLOSED 2026-12-06: operator ran the live DRM session (UAT values added to ~/.config/eswm/config.lua: inactive 0.85, sheen 0.35) and confirmed all four §18 rows PASS_OPERATOR. Story marked completed; e18s02 (backdrop blur spike) now active on the same stacked branch. Agent records the operator report without claiming a visual pass of its own."
     verified_by: operator
