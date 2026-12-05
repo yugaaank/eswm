@@ -16,6 +16,7 @@ mod border;
 mod clip;
 mod control;
 mod edid;
+mod foreign_toplevel;
 mod glyph;
 mod lua_state;
 mod pixel;
@@ -968,6 +969,24 @@ pub(crate) fn layer_work_area(
     }
 }
 
+impl foreign_toplevel::ForeignToplevelHandler for State {
+    fn foreign_toplevel_state(&mut self) -> &mut foreign_toplevel::ForeignToplevelState {
+        &mut self.foreign_toplevel_state
+    }
+}
+
+wayland_server::delegate_global_dispatch!(
+    State: [
+        foreign_toplevel::protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1:
+            foreign_toplevel::ForeignToplevelGlobalData
+    ] => foreign_toplevel::ForeignToplevelState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        foreign_toplevel::protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1: ()
+    ] => foreign_toplevel::ForeignToplevelState
+);
+
 impl WlrLayerShellHandler for State {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
         &mut self.layer_shell_state
@@ -1641,6 +1660,8 @@ pub(crate) struct State {
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
     layer_shell_state: WlrLayerShellState,
+    /// e17s01: wlr foreign toplevel manager (taskbar window lists).
+    foreign_toplevel_state: foreign_toplevel::ForeignToplevelState,
     // These protocol states are never read directly, but dropping them would
     // leave live globals pointing at freed handler data, so they are owned here
     // for their lifetime side effect. (Yes, that is an unusual kind of field.)
@@ -1856,6 +1877,7 @@ fn new_state(
     let activation_state = XdgActivationState::new::<State>(dh);
     let session_lock_state = SessionLockManagerState::new::<State, _>(dh, |_| true);
     let idle_inhibit_state = IdleInhibitManagerState::new::<State>(dh);
+    let foreign_toplevel_state = foreign_toplevel::ForeignToplevelState::new::<State>(dh);
 
     // Tests fabricate one 1280x800 virtual output. The DRM backend attaches real
     // outputs per connector instead (and does not call this with true).
@@ -1902,6 +1924,7 @@ fn new_state(
         compositor_state,
         xdg_shell_state: XdgShellState::new::<State>(dh),
         layer_shell_state,
+        foreign_toplevel_state,
         decoration_state,
         shm_state,
         viewporter_state,

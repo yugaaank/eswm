@@ -18,6 +18,8 @@ mlua = { version = "0.12", features = ["lua54"] }
 smithay-drm-extras = { version = "0.1.0", default-features = false }
 xcursor = "0.3"
 xkbcommon = "0.8"
+wayland-scanner = "0.31.11"
+wayland-backend = "0.3.17"
 
 [dev-dependencies]
 wayland-client = "0.31.15"
