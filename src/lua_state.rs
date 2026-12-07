@@ -1875,14 +1875,14 @@ mod tests {
     fn config_titlebar_inherit_window_validates_and_applies() {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
         assert!(
-            decoration.borrow().titlebar_inherit_window,
-            "titlebars inherit by default (e20s01)"
+            !decoration.borrow().titlebar_inherit_window,
+            "default is the flat opaque configured colour; the clone is opt-in (e20s01 operator correction)"
         );
 
-        lua.load(r#"es.config { titlebar_inherit_window = false }"#)
+        lua.load(r#"es.config { titlebar_inherit_window = true }"#)
             .exec()
             .expect("inherit toggle must apply");
-        assert!(!decoration.borrow().titlebar_inherit_window);
+        assert!(decoration.borrow().titlebar_inherit_window);
 
         // Wrong type fails by key name and changes nothing.
         let err = lua
@@ -1893,21 +1893,22 @@ mod tests {
             err.to_string().contains("titlebar_inherit_window"),
             "error must name the key: {err}"
         );
-        assert!(!decoration.borrow().titlebar_inherit_window);
+        assert!(decoration.borrow().titlebar_inherit_window);
 
         // Imperative setter covers the same knob both ways.
-        lua.load(r#"es.dsp.set_titlebar_inherit_window(true)"#)
-            .exec()
-            .expect("dsp inherit setter");
-        assert!(decoration.borrow().titlebar_inherit_window);
         lua.load(r#"es.dsp.set_titlebar_inherit_window(false)"#)
             .exec()
             .expect("dsp inherit setter");
         assert!(!decoration.borrow().titlebar_inherit_window);
+        lua.load(r#"es.dsp.set_titlebar_inherit_window(true)"#)
+            .exec()
+            .expect("dsp inherit setter");
+        assert!(decoration.borrow().titlebar_inherit_window);
         assert!(
             lua.load(r#"es.dsp.set_titlebar_inherit_window("yes")"#).exec().is_err(),
             "dsp setter takes a boolean"
         );
+        assert!(decoration.borrow().titlebar_inherit_window);
     }
 
     #[test]

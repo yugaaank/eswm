@@ -222,4 +222,5 @@ epics:
       dark-chrome band slightly lighter than plain black so glyph ink
       stays legible. Configured titlebar colors are the fallback;
       titlebar sheen gradient is gone (borders keep sheen);
-      titlebar_inherit_window Lua toggle defaults on.
+      titlebar_inherit_window Lua toggle is opt-in (default off:
+      flat completely opaque configured colour, no blur).

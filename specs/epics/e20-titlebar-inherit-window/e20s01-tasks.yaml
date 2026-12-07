@@ -50,7 +50,7 @@ tasks:
     severity: low
     categories: [e20-titlebar-inherit-window, docs]
 - id: e20s01t6
-  description: 'OPERATOR UAT: live DRM — colored toolbar hue inherited blurred+flat, black terminal a little lighter than black with no gradient, light app stays dark chrome with legible glyphs, focus dim/desat reads, inherit=false restores flat configured color, no resize/stream lag; follow story section 18'
+  description: 'OPERATOR UAT: live DRM — DEFAULT: flat completely opaque configured titlebar (even with a translucent configured colour), no gradient/blur; inherit=true: coloured toolbar hue inherited blurred+flat opaque, black terminal a little lighter than black, light app stays dark chrome with legible glyphs, focus dim/desat reads, no resize/stream lag; follow story section 18'
   verify: 'verify-script: specs/epics/e20-titlebar-inherit-window/e20s01-titlebar-clone.md §18'
   risk: P2
   security: none
@@ -67,3 +67,21 @@ tasks:
   allure:
     severity: normal
     categories: [e20-titlebar-inherit-window, preflight]
+- id: e20s01t8
+  description: 'RED (operator correction 2026-12-07): default titlebar must be flat and completely opaque, clone opt-in — lua test expects titlebar_inherit_window default false, and opaque_titlebar_color pure test forces configured alpha to 255 before presence fade'
+  verify: 'cargo test --bin eswm config_titlebar_inherit_window && cargo test --bin eswm titlebar_color_is_forced_opaque'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e20-titlebar-inherit-window, titlebar, tdd-red]
+- id: e20s01t9
+  description: 'GREEN: DecorationConfig.titlebar_inherit_window defaults false; udev titlebar branch forces opaque via opaque_titlebar_color for flat fill, glyphs and clone alpha; docs (README/config.example/release-plan/story) flip default-on wording to opt-in'
+  verify: 'cargo test --bin eswm config_titlebar_inherit_window && cargo test --bin eswm titlebar_color_is_forced_opaque && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e20-titlebar-inherit-window, titlebar, tdd-green]

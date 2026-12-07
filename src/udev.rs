@@ -5696,6 +5696,22 @@ mod tests {
     }
 
     #[test]
+    fn titlebar_color_is_forced_opaque_before_presence_fade() {
+        // e20s01 operator correction: the default titlebar is flat and
+        // completely opaque — a configured translucent titlebar colour
+        // must not make the bar see-through in steady state. Presence
+        // animation alpha still folds in on top of the forced 255.
+        assert_eq!(opaque_titlebar_color([56, 58, 62, 150], 1.0), [56, 58, 62, 255]);
+        assert_eq!(opaque_titlebar_color([56, 58, 62, 255], 1.0), [56, 58, 62, 255]);
+        assert_eq!(opaque_titlebar_color([30, 30, 30, 0], 1.0), [30, 30, 30, 255]);
+        assert_eq!(
+            opaque_titlebar_color([56, 58, 62, 150], 0.5),
+            [56, 58, 62, 128],
+            "presence fade halves the forced alpha, not the configured one"
+        );
+    }
+
+    #[test]
     fn cursor_shape_maps_to_theme_names() {
         use smithay::input::pointer::CursorIcon;
         // Every CursorIcon variant smithay can hand us must resolve to

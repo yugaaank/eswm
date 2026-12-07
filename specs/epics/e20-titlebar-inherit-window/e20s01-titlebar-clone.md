@@ -42,10 +42,13 @@ default.
 - Fallback: configured `titlebar_color_focused/unfocused` flat fill
   (sheen 0) before the first texture capture, for transparent-top
   apps (shader blends toward the fallback color by sampled alpha),
-  and when `titlebar_inherit_window = false`.
-- On by default (`titlebar_inherit_window`, new Lua bool config key +
-  `es.dsp.set_titlebar_inherit_window(bool)`); opting out restores the
-  flat configured fill on titlebars (borders unaffected).
+  and whenever inherit is off.
+- Opt-in (`titlebar_inherit_window`, new Lua bool config key +
+  `es.dsp.set_titlebar_inherit_window(bool)`); the DEFAULT is the
+  flat configured colour, forced completely opaque (configured alpha
+  ignored; presence-animation fade still folds in above it), no
+  sheen, no blur. Operator correction 2026-12-07 flipped the
+  original default-on decision.
 
 ## 4. Users
 
@@ -109,19 +112,22 @@ default.
 
 #### MODIFIED: Titlebar inherits the app's top-row colors
 **Before:** Titlebar = configured grey + sheen gradient.
-**After:** Titlebar = blurred top-strip clone, luma-compressed to
-flat dark chrome slightly lighter than black; unfocused darker and
+**After:** Opt-in (`titlebar_inherit_window = true`): titlebar =
+blurred top-strip clone, luma-compressed to flat dark chrome
+slightly lighter than black, forced opaque; unfocused darker and
 desaturated; fallback = flat configured color when no texture.
+By default (inherit off): flat configured colour, completely
+opaque, no sheen, no blur.
 
 ## 18. Verification (operator UAT, live DRM)
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Browser with a colored toolbar/tab strip: titlebar carries that hue, blurred flat, boundaries with the window content continuous | |
-| 2 | Black terminal: titlebar is dark grey a little lighter than the terminal black, no white gradient anywhere on the strip | |
-| 3 | White/light app (file manager): titlebar stays dark chrome (light glyph ink legible), hue of the app top visible | |
-| 4 | Focus switch: unfocused titlebar visibly darker/desaturated than focused; borders unchanged | |
-| 5 | `titlebar_inherit_window = false` reload: flat configured titlebar color, no gradient, no clone | |
+| 1 | DEFAULT (no inherit key): titlebar is the flat configured colour, completely opaque even if the configured colour carries alpha — no gradient, no blur; browser toolbar hue does NOT appear | |
+| 2 | `titlebar_inherit_window = true` reload, browser with a colored toolbar/tab strip: titlebar carries that hue, blurred flat but completely opaque, boundaries with the window content continuous | |
+| 3 | Black terminal (inherit on): titlebar is dark grey a little lighter than the terminal black, no white gradient anywhere on the strip | |
+| 4 | Focus switch (inherit on): unfocused titlebar visibly darker/desaturated than focused; borders unchanged | |
+| 5 | Inherit on, light app (file manager): titlebar stays dark chrome (light glyph ink legible), hue of the app top visible | |
 | 6 | No frame-time regression felt while resizing/streaming video (clone samples the already-cached texture; no new snapshot) | |
 
 ## 19. Risks
