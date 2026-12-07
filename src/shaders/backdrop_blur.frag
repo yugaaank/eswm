@@ -1,6 +1,23 @@
-// SPIKE e18s02t1 — throwaway prototype shader, NOT production.
-// 9-tap gaussian blur over the backdrop snapshot texture, masked to a
-// per-corner rounded rect (same SDF coverage as rounded_surface.frag).
+// e22s01 liquid glass over the shared backdrop snapshot: gaussian
+// blur sample, then optical terms — edge refraction toward the
+// window center, chromatic split at the rim, fresnel glow, angled
+// specular light, frosted grain, color grading and tint — masked to
+// the per-corner rounded rect (same SDF coverage as
+// rounded_surface.frag). Every term defaults to identity, so the
+// pre-e22 frost is reproduced bit-for-bit in behavior.
+//
+// Interior pixels pay one blur sample; the rim band (within the
+// edge falloff) is the only place refraction/chromatic fetch extra
+// taps. Blur itself is baked per-window here until e22s02 moves it
+// into the shared snapshot refresh.
+//
+// Uniforms supplied by smithay: `tex`, `alpha`, `v_coords`.
+// Additional: `geo_origin`, `geo_size`, `corner_radius` (tl, tr, br,
+// bl), `blur_step`, `tint_color` (rgba; a = strength), `brightness`,
+// `contrast`, `saturation`, `vibrancy`, `adaptive_dim`,
+// `adaptive_boost`, `noise_strength`, `fresnel_strength`,
+// `specular_strength`, `specular_dir` (y-down, 0deg = from top),
+// `chromatic_aberration`, `refraction_strength`, `refraction_spread`.
 
 precision highp float;
 
@@ -12,6 +29,22 @@ uniform vec2 geo_origin;
 uniform vec2 geo_size;
 uniform vec4 corner_radius;
 uniform vec2 blur_step;
+uniform vec4 tint_color;
+uniform float brightness;
+uniform float contrast;
+uniform float saturation;
+uniform float vibrancy;
+uniform float adaptive_dim;
+uniform float adaptive_boost;
+uniform float noise_strength;
+uniform float fresnel_strength;
+uniform float specular_strength;
+uniform vec2 specular_dir;
+uniform float chromatic_aberration;
+uniform float refraction_strength;
+uniform float refraction_spread;
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 float rounding_alpha(vec2 coords, vec2 size, vec4 radius) {
     vec2 center;
@@ -25,7 +58,7 @@ float rounding_alpha(vec2 coords, vec2 size, vec4 radius) {
         center = vec2(size.x - r, r);
     } else if (size.x - radius.z < coords.x && size.y - radius.z < coords.y) {
         r = radius.z;
-        center = vec2(size.x - r, r);
+        center = vec2(size.x - r, size.y - r);
     } else if (coords.x < radius.w && size.y - radius.w < coords.y) {
         r = radius.w;
         center = vec2(r, size.y - r);
@@ -56,15 +89,68 @@ void main() {
         discard;
     }
 
-    vec4 color = blur_sample(clamp(v_coords, 0.001, 0.999));
-
     vec2 coords = gl_FragCoord.xy - geo_origin;
     if (coords.x < 0.0 || geo_size.x < coords.x
             || coords.y < 0.0 || geo_size.y < coords.y) {
         discard;
     }
-    color *= rounding_alpha(coords, geo_size, corner_radius);
+    float coverage = rounding_alpha(coords, geo_size, corner_radius);
+    if (coverage <= 0.0) {
+        discard;
+    }
 
+    // Edge band: rim pixels carry the lens optics, the interior is
+    // a single sample. Distance is rectilinear (corner radius is
+    // handled by the coverage mask above).
+    float edge_dist = min(min(coords.x, coords.y),
+                          min(geo_size.x - coords.x, geo_size.y - coords.y));
+    float band = max(min(geo_size.x, geo_size.y) * 0.18, 1.0);
+    float edge = 1.0 - smoothstep(0.0, band, edge_dist);
+    vec2 to_center = normalize(geo_size * 0.5 - coords + vec2(0.0001));
+
+    vec2 uv = clamp(v_coords, 0.001, 0.999);
+    // Refraction: sample pulled toward the center near the rim,
+    // like light bending through a thick glass edge.
+    float refr_px = refraction_strength * refraction_spread * edge * band * 0.35;
+    vec2 sample_uv = clamp(uv + to_center * refr_px / max(geo_size, vec2(1.0)), 0.001, 0.999);
+
+    vec4 color;
+    if (chromatic_aberration > 0.001 && edge > 0.001) {
+        vec2 off = to_center * (chromatic_aberration * edge * band * 0.18) / max(geo_size, vec2(1.0));
+        vec4 mid = blur_sample(sample_uv);
+        color = vec4(
+            blur_sample(clamp(sample_uv + off, 0.001, 0.999)).r,
+            mid.g,
+            blur_sample(clamp(sample_uv - off, 0.001, 0.999)).b,
+            mid.a);
+    } else {
+        color = blur_sample(sample_uv);
+    }
+
+    // Color grading (premultiplied space; backdrop alpha is ~1 in
+    // the regions that matter, so straight-space intuitions hold).
+    float luma = dot(color.rgb, LUMA);
+    color.rgb = mix(vec3(luma), color.rgb, saturation);
+    float vib = vibrancy * (1.0 - luma);
+    color.rgb = mix(vec3(luma), color.rgb, 1.0 + vib);
+    color.rgb *= brightness;
+    color.rgb = (color.rgb - 0.5) * contrast + 0.5;
+    float graded_luma = dot(color.rgb, LUMA);
+    color.rgb *= 1.0 - adaptive_dim * smoothstep(0.4, 1.0, graded_luma);
+    color.rgb += vec3(adaptive_boost * 0.25) * (1.0 - smoothstep(0.0, 0.4, graded_luma));
+
+    // Tint, then additive rim light terms.
+    color.rgb = mix(color.rgb, tint_color.rgb, tint_color.a);
+    color.rgb += vec3(fresnel_strength) * edge * edge;
+    vec2 centered = coords / max(geo_size, vec2(1.0)) - 0.5;
+    float spec_t = clamp(dot(centered, specular_dir) * 2.0 + 0.5, 0.0, 1.0);
+    color.rgb += vec3(specular_strength * pow(spec_t, 3.0) * edge);
+
+    // Frosted grain: screen-space hash, stable while the window sits.
+    float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    color.rgb += (grain - 0.5) * noise_strength * 0.08;
+
+    color *= coverage;
     if (color.a <= 0.0) {
         discard;
     }

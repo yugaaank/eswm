@@ -1,16 +1,11 @@
-//! SPIKE e18s02t1 — throwaway prototype, NOT production code.
+//! Backdrop frost for translucent windows (e18s02, promoted from
+//! the spike in specs/archive/spikes/SPIKE-backdrop-blur.md).
 //!
-//! Question: can we snapshot the render stack below a translucent
-//! window into a downscaled texture, blur it cheaply, and composite
-//! it back clipped to the window's rounded rect, using only smithay
-//! 0.7 element APIs already exercised in this codebase
-//! (`Offscreen` textures + `draw_render_elements` from
-//! `capture_window_texture`, `TextureRenderElement` from
-//! `snapshot_render_element`, custom texture programs from
-//! `rounded_surface.rs`)?
-//!
-//! Findings land in specs/archive/spikes/SPIKE-backdrop-blur.md;
-//! this module is deleted or promoted by plan-work afterwards.
+//! The render stack below a frosted window is snapshotted into a
+//! downscaled texture (refreshed only when the `BackdropKey`
+//! changes), then composited back under the window clipped to its
+//! rounded rect. e22s01 adds the liquid-glass optical terms
+//! (grading, tint, rim light, refraction) to the same shader.
 
 use smithay::backend::renderer::element::{
     Element, Id, Kind, RenderElement, UnderlyingStorage,
@@ -25,6 +20,7 @@ use smithay::utils::{
     Buffer as BufferCoords, Physical, Point, Rectangle, Scale, Size, Transform,
 };
 
+use crate::lua_state::GlassSettings;
 use crate::rounded_surface::AsGlRenderer;
 use crate::rounding::Corners;
 
@@ -96,6 +92,78 @@ pub fn backdrop_needs_refresh(cached: &BackdropKey, current: &BackdropKey) -> bo
 
 struct BackdropShader(GlesTexProgram);
 
+/// Shader inputs for one glass element (e22s01). Pure, so the
+/// derivation can be checked without a GL context.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassUniforms {
+    pub geo_origin: [f32; 2],
+    pub geo_size: [f32; 2],
+    pub corner_radius: [f32; 4],
+    pub blur_step: [f32; 2],
+    /// RGBA normalised; alpha is the tint strength.
+    pub tint_color: [f32; 4],
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub vibrancy: f32,
+    pub adaptive_dim: f32,
+    pub adaptive_boost: f32,
+    pub noise: f32,
+    pub fresnel: f32,
+    pub specular: f32,
+    /// Light direction in shader coords (y down): angle 0 = from the
+    /// top (0,-1), 90 = from the right (1,0), clockwise.
+    pub specular_dir: [f32; 2],
+    pub chromatic: f32,
+    pub refraction: f32,
+    pub refraction_spread: f32,
+}
+
+/// Map a resolved glass look onto shader uniforms. `geometry` is the
+/// window's final physical rect; `blur_radius_px` is in destination
+/// pixels (tap step derives from it exactly as before e22s01).
+pub fn glass_uniforms(
+    settings: &GlassSettings,
+    geometry: Rectangle<i32, Physical>,
+    corners: Corners,
+    blur_radius_px: f32,
+) -> GlassUniforms {
+    let angle = settings.specular_angle.to_radians() as f32;
+    GlassUniforms {
+        geo_origin: [geometry.loc.x as f32, geometry.loc.y as f32],
+        geo_size: [geometry.size.w as f32, geometry.size.h as f32],
+        corner_radius: [
+            corners.tl as f32,
+            corners.tr as f32,
+            corners.br as f32,
+            corners.bl as f32,
+        ],
+        blur_step: [
+            blur_radius_px * 0.5 / geometry.size.w.max(1) as f32,
+            blur_radius_px * 0.5 / geometry.size.h.max(1) as f32,
+        ],
+        tint_color: [
+            settings.tint[0] as f32 / 255.0,
+            settings.tint[1] as f32 / 255.0,
+            settings.tint[2] as f32 / 255.0,
+            settings.tint[3] as f32 / 255.0,
+        ],
+        brightness: settings.brightness as f32,
+        contrast: settings.contrast as f32,
+        saturation: settings.saturation as f32,
+        vibrancy: settings.vibrancy as f32,
+        adaptive_dim: settings.adaptive_dim as f32,
+        adaptive_boost: settings.adaptive_boost as f32,
+        noise: settings.noise as f32,
+        fresnel: settings.fresnel as f32,
+        specular: settings.specular as f32,
+        specular_dir: [angle.sin(), -angle.cos()],
+        chromatic: settings.chromatic as f32,
+        refraction: settings.refraction as f32,
+        refraction_spread: settings.refraction_spread as f32,
+    }
+}
+
 fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
     if let Some(cached) = renderer
         .gl_renderer()
@@ -115,6 +183,20 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("geo_size", UniformType::_2f),
                 UniformName::new("corner_radius", UniformType::_4f),
                 UniformName::new("blur_step", UniformType::_2f),
+                UniformName::new("tint_color", UniformType::_4f),
+                UniformName::new("brightness", UniformType::_1f),
+                UniformName::new("contrast", UniformType::_1f),
+                UniformName::new("saturation", UniformType::_1f),
+                UniformName::new("vibrancy", UniformType::_1f),
+                UniformName::new("adaptive_dim", UniformType::_1f),
+                UniformName::new("adaptive_boost", UniformType::_1f),
+                UniformName::new("noise_strength", UniformType::_1f),
+                UniformName::new("fresnel_strength", UniformType::_1f),
+                UniformName::new("specular_strength", UniformType::_1f),
+                UniformName::new("specular_dir", UniformType::_2f),
+                UniformName::new("chromatic_aberration", UniformType::_1f),
+                UniformName::new("refraction_strength", UniformType::_1f),
+                UniformName::new("refraction_spread", UniformType::_1f),
             ],
         )
         .map_err(|err| tracing::warn!(?err, "backdrop-blur shader compile failed"))
@@ -142,39 +224,38 @@ impl BlurElement {
     /// `geometry` is the window's physical rect (the clip), `inner`
     /// draws the snapshot texture stretched over it.
     /// `blur_radius_px` is the desired blur radius in destination px.
+    /// `glass` carries the e22s01 optical terms (identity = plain blur).
     pub fn new<R: AsGlRenderer>(
         renderer: &mut R,
         inner: TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
         geometry: Rectangle<i32, Physical>,
         corners: Corners,
         blur_radius_px: f32,
+        glass: &GlassSettings,
     ) -> Self {
         let program = program(renderer);
         // Tap spacing in UV space: half the radius, per axis, so the
         // 3x3 kernel spans the requested radius across the element.
-        let step = (
-            blur_radius_px * 0.5 / geometry.size.w.max(1) as f32,
-            blur_radius_px * 0.5 / geometry.size.h.max(1) as f32,
-        );
+        let u = glass_uniforms(glass, geometry, corners, blur_radius_px);
         let uniforms = vec![
-            Uniform::new(
-                "geo_origin",
-                (geometry.loc.x as f32, geometry.loc.y as f32),
-            ),
-            Uniform::new(
-                "geo_size",
-                (geometry.size.w as f32, geometry.size.h as f32),
-            ),
-            Uniform::new(
-                "corner_radius",
-                [
-                    corners.tl as f32,
-                    corners.tr as f32,
-                    corners.br as f32,
-                    corners.bl as f32,
-                ],
-            ),
-            Uniform::new("blur_step", step),
+            Uniform::new("geo_origin", u.geo_origin),
+            Uniform::new("geo_size", u.geo_size),
+            Uniform::new("corner_radius", u.corner_radius),
+            Uniform::new("blur_step", u.blur_step),
+            Uniform::new("tint_color", u.tint_color),
+            Uniform::new("brightness", u.brightness),
+            Uniform::new("contrast", u.contrast),
+            Uniform::new("saturation", u.saturation),
+            Uniform::new("vibrancy", u.vibrancy),
+            Uniform::new("adaptive_dim", u.adaptive_dim),
+            Uniform::new("adaptive_boost", u.adaptive_boost),
+            Uniform::new("noise_strength", u.noise),
+            Uniform::new("fresnel_strength", u.fresnel),
+            Uniform::new("specular_strength", u.specular),
+            Uniform::new("specular_dir", u.specular_dir),
+            Uniform::new("chromatic_aberration", u.chromatic),
+            Uniform::new("refraction_strength", u.refraction),
+            Uniform::new("refraction_spread", u.refraction_spread),
         ];
         Self {
             inner,

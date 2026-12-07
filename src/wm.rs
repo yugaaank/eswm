@@ -1196,6 +1196,23 @@ pub struct DecorationConfig {
     pub backdrop_blur: f32,
     /// App ids whose windows always get a frosted backdrop (e18s02).
     pub blur_app_ids: Vec<String>,
+    /// Liquid-glass optical terms over the backdrop blur (e22s01).
+    /// Defaults reproduce the plain e18s02 frost exactly.
+    pub glass_tint: [u8; 4],
+    pub glass_brightness: f32,
+    pub glass_contrast: f32,
+    pub glass_saturation: f32,
+    pub glass_vibrancy: f32,
+    pub glass_adaptive_dim: f32,
+    pub glass_adaptive_boost: f32,
+    pub glass_noise: f32,
+    pub glass_fresnel: f32,
+    pub glass_specular: f32,
+    /// Specular light angle in degrees, clockwise from the top.
+    pub glass_specular_angle: f32,
+    pub glass_chromatic: f32,
+    pub glass_refraction: f32,
+    pub glass_refraction_spread: f32,
 }
 
 impl Default for DecorationConfig {
@@ -1245,6 +1262,20 @@ impl DecorationConfig {
             titlebar_inherit_window: false,
             backdrop_blur: 0.0,
             blur_app_ids: Vec::new(),
+            glass_tint: [136, 153, 170, 0],
+            glass_brightness: 1.0,
+            glass_contrast: 1.0,
+            glass_saturation: 1.0,
+            glass_vibrancy: 0.0,
+            glass_adaptive_dim: 0.0,
+            glass_adaptive_boost: 0.0,
+            glass_noise: 0.0,
+            glass_fresnel: 0.0,
+            glass_specular: 0.0,
+            glass_specular_angle: 0.0,
+            glass_chromatic: 0.0,
+            glass_refraction: 0.0,
+            glass_refraction_spread: 1.0,
         }
     }
 }

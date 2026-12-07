@@ -4292,6 +4292,9 @@ impl State {
         let decoration_sheen = dec.decoration_sheen;
         let titlebar_inherit_window = dec.titlebar_inherit_window;
         let backdrop_blur = dec.backdrop_blur;
+        // e22s01: resolved once per frame; per-app selection lands
+        // with presets in e22s03.
+        let glass_settings = crate::lua_state::resolve_glass(&dec, None);
         let blur_app_ids = dec.blur_app_ids.clone();
         drop(dec);
 
@@ -4932,6 +4935,7 @@ impl State {
                             Rectangle::new(win_loc, win_size),
                             corners,
                             backdrop_blur,
+                            &glass_settings,
                         );
                         elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }

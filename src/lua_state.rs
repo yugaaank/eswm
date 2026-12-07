@@ -104,6 +104,69 @@ impl InputConfig {
     }
 }
 
+/// Resolved liquid-glass settings (e22s01): the plain backdrop
+/// terms from `DecorationConfig`, identity by default. Preset/app
+/// selection joins in e22s03; the app parameter is already here so
+/// callers never change shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassSettings {
+    pub tint: [u8; 4],
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub vibrancy: f64,
+    pub adaptive_dim: f64,
+    pub adaptive_boost: f64,
+    pub noise: f64,
+    pub fresnel: f64,
+    pub specular: f64,
+    /// Degrees clockwise from the top.
+    pub specular_angle: f64,
+    pub chromatic: f64,
+    pub refraction: f64,
+    pub refraction_spread: f64,
+}
+
+impl Default for GlassSettings {
+    fn default() -> Self {
+        Self {
+            tint: [136, 153, 170, 0],
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            vibrancy: 0.0,
+            adaptive_dim: 0.0,
+            adaptive_boost: 0.0,
+            noise: 0.0,
+            fresnel: 0.0,
+            specular: 0.0,
+            specular_angle: 0.0,
+            chromatic: 0.0,
+            refraction: 0.0,
+            refraction_spread: 1.0,
+        }
+    }
+}
+
+pub fn resolve_glass(config: &DecorationConfig, _app_id: Option<&str>) -> GlassSettings {
+    GlassSettings {
+        tint: config.glass_tint,
+        brightness: config.glass_brightness as f64,
+        contrast: config.glass_contrast as f64,
+        saturation: config.glass_saturation as f64,
+        vibrancy: config.glass_vibrancy as f64,
+        adaptive_dim: config.glass_adaptive_dim as f64,
+        adaptive_boost: config.glass_adaptive_boost as f64,
+        noise: config.glass_noise as f64,
+        fresnel: config.glass_fresnel as f64,
+        specular: config.glass_specular as f64,
+        specular_angle: config.glass_specular_angle as f64,
+        chromatic: config.glass_chromatic as f64,
+        refraction: config.glass_refraction as f64,
+        refraction_spread: config.glass_refraction_spread as f64,
+    }
+}
+
 /// Resolved touchpad settings. e08s03t2: defaults preserve the values that
 /// used to be hardcoded in the libinput device-added callback; e21s01
 /// extends the set without changing any of those defaults.
@@ -467,6 +530,20 @@ struct ConfigValues {
     touchpad_flip_x: Option<bool>,
     touchpad_flip_y: Option<bool>,
     devices: Option<HashMap<String, DeviceOverride>>,
+    glass_tint: Option<[u8; 4]>,
+    glass_brightness: Option<f64>,
+    glass_contrast: Option<f64>,
+    glass_saturation: Option<f64>,
+    glass_vibrancy: Option<f64>,
+    glass_adaptive_dim: Option<f64>,
+    glass_adaptive_boost: Option<f64>,
+    glass_noise: Option<f64>,
+    glass_fresnel: Option<f64>,
+    glass_specular: Option<f64>,
+    glass_specular_angle: Option<f64>,
+    glass_chromatic: Option<f64>,
+    glass_refraction: Option<f64>,
+    glass_refraction_spread: Option<f64>,
     keymap: Option<String>,
     alt_tab_scope: Option<FocusCycleScope>,
     shadow_enabled: Option<bool>,
@@ -487,7 +564,7 @@ const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
-    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "keymap",
+    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "glass", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
@@ -1080,6 +1157,52 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         values.devices = Some(parsed);
     }
 
+    if let Some(glass) = config_table_field(table, "glass")? {
+        check_config_keys(
+            &glass,
+            &[
+                "tint", "brightness", "contrast", "saturation", "vibrancy",
+                "adaptive_dim", "adaptive_boost", "noise", "fresnel", "specular",
+                "specular_angle", "chromatic", "refraction", "refraction_spread",
+            ],
+            "glass.",
+        )?;
+        values.glass_tint = config_color(&glass, "tint")?;
+        // Strengths live in 0..=1, grading multipliers in 0..=4 —
+        // validated here so the shader never sees nonsense.
+        let bounded = |key: &str, min: f64, max: f64| -> Result<Option<f64>, mlua::Error> {
+            let value = config_number(&glass, key)?;
+            if let Some(v) = value
+                && (!v.is_finite() || !(min..=max).contains(&v))
+            {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key 'glass.{key}': {v} is outside {min}..={max}"
+                )));
+            }
+            Ok(value)
+        };
+        values.glass_brightness = bounded("brightness", 0.0, 4.0)?;
+        values.glass_contrast = bounded("contrast", 0.0, 4.0)?;
+        values.glass_saturation = bounded("saturation", 0.0, 4.0)?;
+        values.glass_vibrancy = bounded("vibrancy", 0.0, 1.0)?;
+        values.glass_adaptive_dim = bounded("adaptive_dim", 0.0, 1.0)?;
+        values.glass_adaptive_boost = bounded("adaptive_boost", 0.0, 1.0)?;
+        values.glass_noise = bounded("noise", 0.0, 1.0)?;
+        values.glass_fresnel = bounded("fresnel", 0.0, 1.0)?;
+        values.glass_specular = bounded("specular", 0.0, 1.0)?;
+        values.glass_chromatic = bounded("chromatic", 0.0, 1.0)?;
+        values.glass_refraction = bounded("refraction", 0.0, 1.0)?;
+        values.glass_refraction_spread = bounded("refraction_spread", 0.0, 1.0)?;
+        values.glass_specular_angle = config_number(&glass, "specular_angle")?;
+        if let Some(angle) = values.glass_specular_angle
+            && !angle.is_finite()
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'glass.specular_angle': {angle} must be finite"
+            )));
+        }
+    }
+
     // Reuse the existing strict setters as validators: a bad entry must fail
     // here, before any value is written to live state.
     let mut probe_decoration = DecorationConfig::standard();
@@ -1156,6 +1279,20 @@ fn apply_config_values(
         if let Some(v) = values.window_opacity_inactive { dec.window_opacity_inactive = v as f32; }
         if let Some(v) = values.window_opacity_active { dec.window_opacity_active = v as f32; }
         if let Some(v) = values.decoration_sheen { dec.decoration_sheen = v as f32; }
+    if let Some(v) = values.glass_tint { dec.glass_tint = v; }
+    if let Some(v) = values.glass_brightness { dec.glass_brightness = v as f32; }
+    if let Some(v) = values.glass_contrast { dec.glass_contrast = v as f32; }
+    if let Some(v) = values.glass_saturation { dec.glass_saturation = v as f32; }
+    if let Some(v) = values.glass_vibrancy { dec.glass_vibrancy = v as f32; }
+    if let Some(v) = values.glass_adaptive_dim { dec.glass_adaptive_dim = v as f32; }
+    if let Some(v) = values.glass_adaptive_boost { dec.glass_adaptive_boost = v as f32; }
+    if let Some(v) = values.glass_noise { dec.glass_noise = v as f32; }
+    if let Some(v) = values.glass_fresnel { dec.glass_fresnel = v as f32; }
+    if let Some(v) = values.glass_specular { dec.glass_specular = v as f32; }
+    if let Some(v) = values.glass_specular_angle { dec.glass_specular_angle = v as f32; }
+    if let Some(v) = values.glass_chromatic { dec.glass_chromatic = v as f32; }
+    if let Some(v) = values.glass_refraction { dec.glass_refraction = v as f32; }
+    if let Some(v) = values.glass_refraction_spread { dec.glass_refraction_spread = v as f32; }
         if let Some(v) = values.titlebar_inherit_window { dec.titlebar_inherit_window = v; }
         if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
         if let Some(v) = values.blur_app_ids { dec.blur_app_ids = v; }
@@ -1625,6 +1762,54 @@ pub fn register_api(
             Ok(())
         })?;
         dsp_table.set("set_touchpad_scroll_factor", setter)?;
+    }
+    // e22s01: glass setters — tint by channels, numerics through one
+    // range-validated registrar (strengths 0..=1, multipliers 0..=4).
+    {
+        let decoration = decoration.clone();
+        let setter = lua.create_function(
+            move |_, (r, g, b, a): (u8, u8, u8, u8)| -> Result<(), mlua::Error> {
+                decoration.borrow_mut().glass_tint = [r, g, b, a];
+                Ok(())
+            },
+        )?;
+        dsp_table.set("set_glass_tint", setter)?;
+    }
+    {
+        let glass_num_setter = |dsp_table: &Table,
+                                name: &str,
+                                apply: fn(&mut DecorationConfig, f32),
+                                min: f32,
+                                max: f32|
+         -> Result<(), mlua::Error> {
+            let decoration = decoration.clone();
+            let name = name.to_string();
+            let set_name = name.clone();
+            let setter = lua.create_function(move |_, value: f64| -> Result<(), mlua::Error> {
+                let value = value as f32;
+                if !value.is_finite() || !(min..=max).contains(&value) {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "{name} must be within {min}..={max}"
+                    )));
+                }
+                apply(&mut decoration.borrow_mut(), value);
+                Ok(())
+            })?;
+            dsp_table.set(set_name, setter)
+        };
+        glass_num_setter(&dsp_table, "set_glass_brightness", |d, v| d.glass_brightness = v, 0.0, 4.0)?;
+        glass_num_setter(&dsp_table, "set_glass_contrast", |d, v| d.glass_contrast = v, 0.0, 4.0)?;
+        glass_num_setter(&dsp_table, "set_glass_saturation", |d, v| d.glass_saturation = v, 0.0, 4.0)?;
+        glass_num_setter(&dsp_table, "set_glass_vibrancy", |d, v| d.glass_vibrancy = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_adaptive_dim", |d, v| d.glass_adaptive_dim = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_adaptive_boost", |d, v| d.glass_adaptive_boost = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_noise", |d, v| d.glass_noise = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_fresnel", |d, v| d.glass_fresnel = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_specular", |d, v| d.glass_specular = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_specular_angle", |d, v| d.glass_specular_angle = v, -360.0, 720.0)?;
+        glass_num_setter(&dsp_table, "set_glass_chromatic", |d, v| d.glass_chromatic = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_refraction", |d, v| d.glass_refraction = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_refraction_spread", |d, v| d.glass_refraction_spread = v, 0.0, 1.0)?;
     }
     // e21s02: keyboard setters. Layout must be non-empty; repeats are
     // range-checked like every other numeric knob in this file.
