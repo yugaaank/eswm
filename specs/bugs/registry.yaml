@@ -1066,3 +1066,29 @@ bug-2026-12-06-fractional-scale:
     cargo test --bin eswm logical_size_rounds_physical_to_logical;
     full preflight green. Live DRM UAT pending operator (startup and
     runtime-toggle at 1.25 both correct).
+
+bug-2026-12-07-glass-white-wash:
+  id: bug-2026-12-07-glass-white-wash
+  title: Liquid-glass rims wash white instead of refracting (fresnel/specular over a wide edge band)
+  severity: low
+  status: fixed
+  reported_by: operator
+  date: "2026-12-07"
+  fixed_in: local-branch e19-protocol-parity
+  file: specs/bugs/BUG-2026-12-07-GLASS-WHITE-WASH.md
+  files:
+    - src/shaders/backdrop_blur.frag
+    - specs/bugs/BUG-2026-12-07-GLASS-WHITE-WASH.md
+  description: |
+    Operator on the clear preset: refraction present but borders
+    look like a white wash, not liquid glass. Edge band was 18% of
+    the smaller dimension and fresnel (+0.6 white) / specular
+    (+0.7 at the top edge) added raw white across it.
+  fix_plan: |
+    Band narrows to 12%; lit terms use rim=edge^2 hugging the
+    border; fresnel capped at 35% of strength; specular pow 6
+    streak; refraction quadratic in edge at band*0.6 pull so the
+    bend concentrates at the rim like a lens.
+  verify: |
+    glslangValidator -S frag src/shaders/backdrop_blur.frag;
+    cargo test green. Live visual UAT pending operator.

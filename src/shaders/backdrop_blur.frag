@@ -101,22 +101,27 @@ void main() {
 
     // Edge band: rim pixels carry the lens optics, the interior is
     // a single sample. Distance is rectilinear (corner radius is
-    // handled by the coverage mask above).
+    // handled by the coverage mask above). BUG-2026-12-07: the band
+    // is 12% of the smaller side and lit terms use rim = edge^2, so
+    // fresnel/specular hug the border as a thin line instead of
+    // washing a broad white gradient into the window.
     float edge_dist = min(min(coords.x, coords.y),
                           min(geo_size.x - coords.x, geo_size.y - coords.y));
-    float band = max(min(geo_size.x, geo_size.y) * 0.18, 1.0);
+    float band = max(min(geo_size.x, geo_size.y) * 0.12, 1.0);
     float edge = 1.0 - smoothstep(0.0, band, edge_dist);
+    float rim = edge * edge;
     vec2 to_center = normalize(geo_size * 0.5 - coords + vec2(0.0001));
 
     vec2 uv = clamp(v_coords, 0.001, 0.999);
     // Refraction: sample pulled toward the center near the rim,
-    // like light bending through a thick glass edge.
-    float refr_px = refraction_strength * refraction_spread * edge * band * 0.35;
+    // like light bending through a thick glass edge. Quadratic in
+    // edge so the bend concentrates at the border itself.
+    float refr_px = refraction_strength * refraction_spread * rim * band * 0.6;
     vec2 sample_uv = clamp(uv + to_center * refr_px / max(geo_size, vec2(1.0)), 0.001, 0.999);
 
     vec4 color;
     if (chromatic_aberration > 0.001 && edge > 0.001) {
-        vec2 off = to_center * (chromatic_aberration * edge * band * 0.18) / max(geo_size, vec2(1.0));
+        vec2 off = to_center * (chromatic_aberration * rim * band * 0.25) / max(geo_size, vec2(1.0));
         vec4 mid = blur_sample(sample_uv);
         color = vec4(
             blur_sample(clamp(sample_uv + off, 0.001, 0.999)).r,
@@ -139,12 +144,15 @@ void main() {
     color.rgb *= 1.0 - adaptive_dim * smoothstep(0.4, 1.0, graded_luma);
     color.rgb += vec3(adaptive_boost * 0.25) * (1.0 - smoothstep(0.0, 0.4, graded_luma));
 
-    // Tint, then additive rim light terms.
+    // Tint, then additive rim light terms. Both lit terms are
+    // capped/concentrated (BUG-2026-12-07): fresnel at 35% strength
+    // max, specular as a narrow streak — a lit glass line, not a
+    // white wash inside the border.
     color.rgb = mix(color.rgb, tint_color.rgb, tint_color.a);
-    color.rgb += vec3(fresnel_strength) * edge * edge;
+    color.rgb += vec3(fresnel_strength * 0.35) * rim;
     vec2 centered = coords / max(geo_size, vec2(1.0)) - 0.5;
     float spec_t = clamp(dot(centered, specular_dir) * 2.0 + 0.5, 0.0, 1.0);
-    color.rgb += vec3(specular_strength * pow(spec_t, 3.0) * edge);
+    color.rgb += vec3(specular_strength * pow(spec_t, 6.0) * rim);
 
     // Frosted grain: screen-space hash, stable while the window sits.
     float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
