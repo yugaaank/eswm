@@ -72,7 +72,7 @@ tasks:
   verify: 'cargo test --bin eswm config_titlebar_inherit_window && cargo test --bin eswm titlebar_color_is_forced_opaque'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e20-titlebar-inherit-window, titlebar, tdd-red]
@@ -81,7 +81,7 @@ tasks:
   verify: 'cargo test --bin eswm config_titlebar_inherit_window && cargo test --bin eswm titlebar_color_is_forced_opaque && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e20-titlebar-inherit-window, titlebar, tdd-green]

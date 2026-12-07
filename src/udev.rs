@@ -1398,6 +1398,16 @@ fn with_alpha(color: [u8; 4], alpha: f32) -> [u8; 4] {
     [color[0], color[1], color[2], value]
 }
 
+/// e20s01 operator correction: titlebars are flat and completely
+/// opaque — a configured translucent titlebar colour is ignored in
+/// steady state (a bar you can see through is a name tag made of
+/// fog). Presence-animation alpha still folds in above the forced
+/// 255, so open/close fades keep their manners. One helper covers
+/// the flat fill, the glyph ink, and the clone's element alpha.
+fn opaque_titlebar_color(color: [u8; 4], presence_alpha: f32) -> [u8; 4] {
+    with_alpha([color[0], color[1], color[2], 255], presence_alpha)
+}
+
 fn render_timer_delay(redraw_needed: bool, _frame_duration: Duration) -> Option<Duration> {
     // Paint as soon as the vblank frees the output. The old 0.6-frame client
     // head start assumes a repaint under ~2ms; ours is ~15ms, so waiting meant
@@ -4328,10 +4338,12 @@ impl State {
                 elements.extend(border_elements);
                 // Titlebar strip (middle layer: on top of surface, under borders).
                 if decorated && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen {
+                    // e20s01: flat and completely opaque by default;
+                    // the opt-in clone borrows the app's top rows.
                     let tb_px = if *focused {
-                        with_alpha(titlebar_color_focused, alpha)
+                        opaque_titlebar_color(titlebar_color_focused, alpha)
                     } else {
-                        with_alpha(titlebar_color_unfocused, alpha)
+                        opaque_titlebar_color(titlebar_color_unfocused, alpha)
                     };
                     // Button elements collected first so they draw on top of
                     // the titlebar background (smithay draws index 0 last).
