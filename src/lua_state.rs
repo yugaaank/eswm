@@ -128,6 +128,7 @@ struct ConfigValues {
     layer_shadow_skip_namespaces: Option<Vec<String>>,
     window_opacity_inactive: Option<f64>,
     decoration_sheen: Option<f64>,
+    titlebar_inherit_window: Option<bool>,
     backdrop_blur: Option<f64>,
     blur_app_ids: Option<Vec<String>>,
     window_opacity_active: Option<f64>,
@@ -140,7 +141,7 @@ const CONFIG_KEYS: &[&str] = &[
     "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
-    "decoration_sheen", "backdrop_blur", "blur_app_ids", "window_opacity_active",
+    "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -426,6 +427,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.window_opacity_inactive = config_number(table, "window_opacity_inactive")?;
     values.window_opacity_active = config_number(table, "window_opacity_active")?;
     values.decoration_sheen = config_number(table, "decoration_sheen")?;
+    values.titlebar_inherit_window = config_bool(table, "titlebar_inherit_window")?;
     values.backdrop_blur = config_number(table, "backdrop_blur")?;
     values.blur_app_ids = config_string_list(table, "blur_app_ids")?;
     if let Some(v) = values.backdrop_blur
@@ -562,6 +564,7 @@ fn apply_config_values(
         if let Some(v) = values.window_opacity_inactive { dec.window_opacity_inactive = v as f32; }
         if let Some(v) = values.window_opacity_active { dec.window_opacity_active = v as f32; }
         if let Some(v) = values.decoration_sheen { dec.decoration_sheen = v as f32; }
+        if let Some(v) = values.titlebar_inherit_window { dec.titlebar_inherit_window = v; }
         if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
         if let Some(v) = values.blur_app_ids { dec.blur_app_ids = v; }
         if let Some((w, h)) = values.min_size {
@@ -1009,6 +1012,29 @@ pub fn register_api(
         }
     })?;
     dsp_table.set("set_shadow_enabled", dsp_set_shadow_enabled)?;
+
+    // es.dsp.set_titlebar_inherit_window(bool) -> titlebar shows a blurred
+    // clone of the window's top rows (e20s01); false = flat configured colour.
+    // The value is matched by hand: mlua's bool argument extraction happily
+    // coerces a Lua string by truthiness, and a toggle that accepts "yes" is
+    // a toggle nobody asked for.
+    let dsp_set_titlebar_inherit_window = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, inherit: mlua::Value| -> Result<(), mlua::Error> {
+            let inherit = match inherit {
+                mlua::Value::Boolean(v) => v,
+                other => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "titlebar_inherit_window must be a boolean, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            decoration.borrow_mut().titlebar_inherit_window = inherit;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_titlebar_inherit_window", dsp_set_titlebar_inherit_window)?;
 
     // es.dsp.set_shadow_blur(n) -> shadow softness in px.
     let dsp_set_shadow_blur = lua.create_function({

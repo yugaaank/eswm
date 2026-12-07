@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm config_titlebar_inherit_window
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e20-titlebar-inherit-window, lua-config, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm config_titlebar_inherit_window && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e20-titlebar-inherit-window, lua-config, tdd-green]
