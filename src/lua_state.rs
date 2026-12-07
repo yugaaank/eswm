@@ -148,8 +148,24 @@ impl Default for GlassSettings {
     }
 }
 
-pub fn resolve_glass(config: &DecorationConfig, _app_id: Option<&str>) -> GlassSettings {
-    GlassSettings {
+pub fn resolve_glass(config: &DecorationConfig, app_id: Option<&str>) -> GlassSettings {
+    let preset_name = app_id
+        .and_then(|app| config.glass_apps.get(app))
+        .map(String::as_str)
+        .or((!config.glass_default_preset.is_empty())
+            .then_some(config.glass_default_preset.as_str()));
+    resolve_glass_preset(config, preset_name)
+}
+
+/// Glass settings for one named preset (e22s03; layers resolve
+/// through here per namespace). Layer order, later wins:
+/// defaults → globals → preset chain shared (ancestor first) →
+/// global theme variant → preset theme variant.
+pub fn resolve_glass_preset(
+    config: &DecorationConfig,
+    preset_name: Option<&str>,
+) -> GlassSettings {
+    let mut out = GlassSettings {
         tint: config.glass_tint,
         brightness: config.glass_brightness as f64,
         contrast: config.glass_contrast as f64,
@@ -164,6 +180,110 @@ pub fn resolve_glass(config: &DecorationConfig, _app_id: Option<&str>) -> GlassS
         chromatic: config.glass_chromatic as f64,
         refraction: config.glass_refraction as f64,
         refraction_spread: config.glass_refraction_spread as f64,
+    };
+    let theme = config.glass_theme;
+    for preset in glass_preset_chain(config, preset_name) {
+        apply_glass_values(&mut out, &preset.shared);
+    }
+    apply_glass_values(
+        &mut out,
+        glass_theme_values(theme, &config.glass_dark, &config.glass_light),
+    );
+    if let Some(name) = preset_name
+        && let Some(preset) = config.glass_presets.get(name)
+    {
+        apply_glass_values(&mut out, glass_theme_values(theme, &preset.dark, &preset.light));
+    }
+    out
+}
+
+fn glass_theme_values<'a>(
+    theme: crate::wm::GlassTheme,
+    dark: &'a crate::wm::GlassValues,
+    light: &'a crate::wm::GlassValues,
+) -> &'a crate::wm::GlassValues {
+    match theme {
+        crate::wm::GlassTheme::Dark => dark,
+        crate::wm::GlassTheme::Light => light,
+    }
+}
+
+/// Ancestor-first preset chain for `name` (e22s03). Unknown names
+/// and cycles stop the walk — parse-time validation rejects both,
+/// this is only belt-and-braces so resolve can never hang.
+fn glass_preset_chain<'a>(
+    config: &'a DecorationConfig,
+    mut name: Option<&'a str>,
+) -> Vec<&'a crate::wm::GlassPreset> {
+    let mut chain = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    while let Some(current) = name {
+        if seen.contains(&current) {
+            break;
+        }
+        seen.push(current);
+        match config.glass_presets.get(current) {
+            Some(preset) => {
+                chain.push(preset);
+                name = preset.inherits.as_deref();
+            }
+            None => break,
+        }
+    }
+    chain.reverse();
+    chain
+}
+
+fn apply_glass_values(out: &mut GlassSettings, values: &crate::wm::GlassValues) {
+    if let Some(v) = values.tint {
+        out.tint = v;
+    }
+    if let Some(v) = values.brightness {
+        out.brightness = v as f64;
+    }
+    if let Some(v) = values.contrast {
+        out.contrast = v as f64;
+    }
+    if let Some(v) = values.saturation {
+        out.saturation = v as f64;
+    }
+    if let Some(v) = values.vibrancy {
+        out.vibrancy = v as f64;
+    }
+    if let Some(v) = values.adaptive_dim {
+        out.adaptive_dim = v as f64;
+    }
+    if let Some(v) = values.adaptive_boost {
+        out.adaptive_boost = v as f64;
+    }
+    if let Some(v) = values.noise {
+        out.noise = v as f64;
+    }
+    if let Some(v) = values.fresnel {
+        out.fresnel = v as f64;
+    }
+    if let Some(v) = values.specular {
+        out.specular = v as f64;
+    }
+    if let Some(v) = values.specular_angle {
+        out.specular_angle = v as f64;
+    }
+    if let Some(v) = values.chromatic {
+        out.chromatic = v as f64;
+    }
+    if let Some(v) = values.refraction {
+        out.refraction = v as f64;
+    }
+    if let Some(v) = values.refraction_spread {
+        out.refraction_spread = v as f64;
+    }
+}
+
+pub fn glass_theme_setting(text: &str) -> Option<crate::wm::GlassTheme> {
+    match text {
+        "dark" => Some(crate::wm::GlassTheme::Dark),
+        "light" => Some(crate::wm::GlassTheme::Light),
+        _ => None,
     }
 }
 
@@ -544,6 +664,13 @@ struct ConfigValues {
     glass_chromatic: Option<f64>,
     glass_refraction: Option<f64>,
     glass_refraction_spread: Option<f64>,
+    glass_theme: Option<crate::wm::GlassTheme>,
+    glass_default_preset: Option<String>,
+    glass_dark: Option<crate::wm::GlassValues>,
+    glass_light: Option<crate::wm::GlassValues>,
+    glass_presets: Option<HashMap<String, crate::wm::GlassPreset>>,
+    glass_apps: Option<HashMap<String, String>>,
+    glass_layers: Option<HashMap<String, Option<String>>>,
     keymap: Option<String>,
     alt_tab_scope: Option<FocusCycleScope>,
     shadow_enabled: Option<bool>,
@@ -564,7 +691,7 @@ const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
-    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "glass", "keymap",
+    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "glass", "glass_presets", "glass_apps", "glass_layers", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
@@ -623,6 +750,56 @@ fn config_bool(table: &Table, key: &str) -> Result<Option<bool>, mlua::Error> {
         mlua::Value::Boolean(v) => Ok(Some(v)),
         value => Err(config_err(key, "boolean", &value)),
     }
+}
+
+const GLASS_VALUE_KEYS: &[&str] = &[
+    "tint", "brightness", "contrast", "saturation", "vibrancy", "adaptive_dim",
+    "adaptive_boost", "noise", "fresnel", "specular", "specular_angle", "chromatic",
+    "refraction", "refraction_spread",
+];
+
+/// Optional glass values from one table (e22s03): theme variants and
+/// preset shared blocks alike. Caller allowlists keys first; this
+/// reads the known ones with the same ranges as the glass table.
+fn parse_glass_values(
+    table: &Table,
+    scope: &str,
+) -> Result<crate::wm::GlassValues, mlua::Error> {
+    let bounded = |key: &str, min: f64, max: f64| -> Result<Option<f32>, mlua::Error> {
+        let value = config_number(table, key)?;
+        if let Some(v) = value
+            && (!v.is_finite() || !(min..=max).contains(&v))
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key '{scope}{key}': {v} is outside {min}..={max}"
+            )));
+        }
+        Ok(value.map(|v| v as f32))
+    };
+    let angle = config_number(table, "specular_angle")?;
+    if let Some(a) = angle
+        && !a.is_finite()
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key '{scope}specular_angle': {a} must be finite"
+        )));
+    }
+    Ok(crate::wm::GlassValues {
+        tint: config_color(table, "tint")?,
+        brightness: bounded("brightness", 0.0, 4.0)?,
+        contrast: bounded("contrast", 0.0, 4.0)?,
+        saturation: bounded("saturation", 0.0, 4.0)?,
+        vibrancy: bounded("vibrancy", 0.0, 1.0)?,
+        adaptive_dim: bounded("adaptive_dim", 0.0, 1.0)?,
+        adaptive_boost: bounded("adaptive_boost", 0.0, 1.0)?,
+        noise: bounded("noise", 0.0, 1.0)?,
+        fresnel: bounded("fresnel", 0.0, 1.0)?,
+        specular: bounded("specular", 0.0, 1.0)?,
+        specular_angle: angle.map(|a| a as f32),
+        chromatic: bounded("chromatic", 0.0, 1.0)?,
+        refraction: bounded("refraction", 0.0, 1.0)?,
+        refraction_spread: bounded("refraction_spread", 0.0, 1.0)?,
+    })
 }
 
 /// One `devices[name]` block (e21s03): the pointer/touchpad keys
@@ -1164,6 +1341,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 "tint", "brightness", "contrast", "saturation", "vibrancy",
                 "adaptive_dim", "adaptive_boost", "noise", "fresnel", "specular",
                 "specular_angle", "chromatic", "refraction", "refraction_spread",
+                "theme", "default_preset", "dark", "light",
             ],
             "glass.",
         )?;
@@ -1200,6 +1378,167 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
             return Err(mlua::Error::RuntimeError(format!(
                 "config key 'glass.specular_angle': {angle} must be finite"
             )));
+        }
+        values.glass_theme = config_enum_field(
+            &glass,
+            "theme",
+            "\"dark\" or \"light\"",
+            glass_theme_setting,
+        )?;
+        values.glass_default_preset = config_string(&glass, "default_preset")?;
+        if let Some(dark) = config_table_field(&glass, "dark")? {
+            check_config_keys(&dark, GLASS_VALUE_KEYS, "glass.dark.")?;
+            values.glass_dark = Some(parse_glass_values(&dark, "glass.dark.")?);
+        }
+        if let Some(light) = config_table_field(&glass, "light")? {
+            check_config_keys(&light, GLASS_VALUE_KEYS, "glass.light.")?;
+            values.glass_light = Some(parse_glass_values(&light, "glass.light.")?);
+        }
+    }
+
+    if let Some(presets) = config_table_field(table, "glass_presets")? {
+        let mut preset_keys: Vec<&str> = GLASS_VALUE_KEYS.to_vec();
+        preset_keys.extend(["inherits", "dark", "light"]);
+        let mut parsed = HashMap::new();
+        for entry in presets.clone().pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = entry?;
+            let mlua::Value::String(key) = key else {
+                return Err(mlua::Error::RuntimeError(
+                    "config key 'glass_presets': preset name must be a string".into(),
+                ));
+            };
+            let name = key.to_str()?.to_string();
+            let mlua::Value::Table(entry_table) = value else {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key 'glass_presets.{name}': expected a table of options"
+                )));
+            };
+            let scope = format!("glass_presets.{name}.");
+            check_config_keys(&entry_table, &preset_keys, &scope)?;
+            let inherits = config_string(&entry_table, "inherits")?;
+            let shared = parse_glass_values(&entry_table, &scope)?;
+            let mut preset = crate::wm::GlassPreset {
+                inherits,
+                shared,
+                ..Default::default()
+            };
+            if let Some(dark) = config_table_field(&entry_table, "dark")? {
+                check_config_keys(&dark, GLASS_VALUE_KEYS, &format!("{scope}dark."))?;
+                preset.dark = parse_glass_values(&dark, &format!("{scope}dark."))?;
+            }
+            if let Some(light) = config_table_field(&entry_table, "light")? {
+                check_config_keys(&light, GLASS_VALUE_KEYS, &format!("{scope}light."))?;
+                preset.light = parse_glass_values(&light, &format!("{scope}light."))?;
+            }
+            parsed.insert(name, preset);
+        }
+        values.glass_presets = Some(parsed);
+    }
+
+    if let Some(apps) = config_table_field(table, "glass_apps")? {
+        let mut parsed = HashMap::new();
+        for entry in apps.clone().pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = entry?;
+            let mlua::Value::String(key) = key else {
+                return Err(mlua::Error::RuntimeError(
+                    "config key 'glass_apps': app id must be a string".into(),
+                ));
+            };
+            let app = key.to_str()?.to_string();
+            let mlua::Value::String(preset) = value else {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key 'glass_apps.{app}': expected a preset name string"
+                )));
+            };
+            parsed.insert(app, preset.to_str()?.to_string());
+        }
+        values.glass_apps = Some(parsed);
+    }
+
+    if let Some(layers) = config_table_field(table, "glass_layers")? {
+        let mut parsed = HashMap::new();
+        for entry in layers.clone().pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = entry?;
+            let mlua::Value::String(key) = key else {
+                return Err(mlua::Error::RuntimeError(
+                    "config key 'glass_layers': namespace must be a string".into(),
+                ));
+            };
+            let namespace = key.to_str()?.to_string();
+            let preset = match value {
+                mlua::Value::String(preset) => Some(preset.to_str()?.to_string()),
+                mlua::Value::Boolean(false) => None,
+                other => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "config key 'glass_layers.{namespace}': expected a preset name or false, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            parsed.insert(namespace, preset);
+        }
+        values.glass_layers = Some(parsed);
+    }
+
+    // e22s03: preset references must resolve and chains must be
+    // acyclic — checked here (sorted names for deterministic
+    // errors) so the runtime resolver can stay a simple walk.
+    {
+        let presets = values.glass_presets.clone().unwrap_or_default();
+        let known = |name: &str| presets.contains_key(name);
+        if let Some(default_preset) = &values.glass_default_preset
+            && !default_preset.is_empty()
+            && !known(default_preset)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'glass.default_preset': unknown glass preset '{default_preset}'"
+            )));
+        }
+        if let Some(apps) = &values.glass_apps {
+            let mut names: Vec<&String> = apps.keys().collect();
+            names.sort();
+            for app in names {
+                let preset = &apps[app];
+                if !preset.is_empty() && !known(preset) {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "config key 'glass_apps.{app}': unknown glass preset '{preset}'"
+                    )));
+                }
+            }
+        }
+        if let Some(layers) = &values.glass_layers {
+            let mut names: Vec<&String> = layers.keys().collect();
+            names.sort();
+            for namespace in names {
+                if let Some(preset) = &layers[namespace]
+                    && !preset.is_empty()
+                    && !known(preset)
+                {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "config key 'glass_layers.{namespace}': unknown glass preset '{preset}'"
+                    )));
+                }
+            }
+        }
+        let mut preset_names: Vec<&String> = presets.keys().collect();
+        preset_names.sort();
+        for name in preset_names {
+            let mut seen: Vec<&str> = vec![name.as_str()];
+            let mut current = presets[name].inherits.as_deref();
+            while let Some(parent) = current {
+                if seen.contains(&parent) {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "config key 'glass_presets.{name}.inherits': inheritance cycle involving '{parent}'"
+                    )));
+                }
+                let Some(parent_preset) = presets.get(parent) else {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "config key 'glass_presets.{name}.inherits': unknown glass preset '{parent}'"
+                    )));
+                };
+                seen.push(parent);
+                current = parent_preset.inherits.as_deref();
+            }
         }
     }
 
@@ -1293,6 +1632,13 @@ fn apply_config_values(
     if let Some(v) = values.glass_chromatic { dec.glass_chromatic = v as f32; }
     if let Some(v) = values.glass_refraction { dec.glass_refraction = v as f32; }
     if let Some(v) = values.glass_refraction_spread { dec.glass_refraction_spread = v as f32; }
+    if let Some(v) = values.glass_theme { dec.glass_theme = v; }
+    if let Some(v) = values.glass_default_preset { dec.glass_default_preset = v; }
+    if let Some(v) = values.glass_dark { dec.glass_dark = v; }
+    if let Some(v) = values.glass_light { dec.glass_light = v; }
+    if let Some(v) = values.glass_presets { dec.glass_presets = v; }
+    if let Some(v) = values.glass_apps { dec.glass_apps = v; }
+    if let Some(v) = values.glass_layers { dec.glass_layers = v; }
         if let Some(v) = values.titlebar_inherit_window { dec.titlebar_inherit_window = v; }
         if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
         if let Some(v) = values.blur_app_ids { dec.blur_app_ids = v; }
@@ -1774,6 +2120,19 @@ pub fn register_api(
             },
         )?;
         dsp_table.set("set_glass_tint", setter)?;
+    }
+    {
+        let decoration = decoration.clone();
+        let setter = lua.create_function(move |_, value: String| -> Result<(), mlua::Error> {
+            let theme = glass_theme_setting(&value).ok_or_else(|| {
+                mlua::Error::RuntimeError(format!(
+                    "glass theme must be \"dark\" or \"light\", got {value:?}"
+                ))
+            })?;
+            decoration.borrow_mut().glass_theme = theme;
+            Ok(())
+        })?;
+        dsp_table.set("set_glass_theme", setter)?;
     }
     {
         let glass_num_setter = |dsp_table: &Table,
@@ -2386,7 +2745,7 @@ pub fn _do_chunk(lua: &Lua, source: &str) -> Result<(), mlua::Error> {
 mod tests {
     use super::*;
     use crate::control::{Event, EventKind};
-    use crate::wm::{ClientMode, Rect, WindowManager};
+    use crate::wm::{ClientMode, GlassPreset, GlassTheme, GlassValues, Rect, WindowManager};
     use serde_json::json;
     use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex}};
 

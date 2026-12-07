@@ -4302,9 +4302,19 @@ impl State {
         let decoration_sheen = dec.decoration_sheen;
         let titlebar_inherit_window = dec.titlebar_inherit_window;
         let backdrop_blur = dec.backdrop_blur;
-        // e22s01: resolved once per frame; per-app selection lands
-        // with presets in e22s03.
-        let glass_settings = crate::lua_state::resolve_glass(&dec, None);
+        // e22s03: per-namespace layer glass resolved once (settings
+        // only; the texture comes from the previous frame's snapshot
+        // in the layer loop below — one frame of lag, same class as
+        // the titlebar clone).
+        let glass_layers_resolved: HashMap<String, crate::lua_state::GlassSettings> = dec
+            .glass_layers
+            .iter()
+            .filter_map(|(namespace, preset)| {
+                preset
+                    .as_ref()
+                    .map(|name| (namespace.clone(), crate::lua_state::resolve_glass_preset(&dec, Some(name))))
+            })
+            .collect();
         let blur_app_ids = dec.blur_app_ids.clone();
         drop(dec);
 
@@ -4375,6 +4385,61 @@ impl State {
                     WlrLayer::Bottom | WlrLayer::Background => &mut layer_elements_below,
                 };
                 target.extend(tree.into_iter().map(EswmRenderElements::Surface));
+                // e22s03: opt-in liquid glass under this layer surface,
+                // sampling last frame's shared snapshot (the refresh
+                // below has not run yet — one frame of lag, same class
+                // as the titlebar clone). Pushed after the tree so it
+                // lands underneath it, above the shadow.
+                if backdrop_blur > 0.0
+                    && let Some(layer_glass) = glass_layers_resolved.get(layer.namespace())
+                    && let Some(snapshot_tex) = udev
+                        .backdrop_blur_texture
+                        .clone()
+                        .or_else(|| udev.backdrop_texture.clone())
+                {
+                    let layer_radius = if udev.backdrop_blur_texture.is_some() {
+                        0.0
+                    } else {
+                        backdrop_blur
+                    };
+                    let loc_phys = Point::<i32, Physical>::from((
+                        (global_loc.x as f64 * out_scale).round() as i32,
+                        (global_loc.y as f64 * out_scale).round() as i32,
+                    ));
+                    let size_phys = Size::<i32, Physical>::from((
+                        ((geom.size.w as f64 * out_scale).round() as i32).max(1),
+                        ((geom.size.h as f64 * out_scale).round() as i32).max(1),
+                    ));
+                    let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
+                    let src_rect = Rectangle::<f64, Logical>::new(
+                        Point::from((loc_phys.x as f64 / ds, loc_phys.y as f64 / ds)),
+                        Size::from((size_phys.w as f64 / ds, size_phys.h as f64 / ds)),
+                    );
+                    let buffer = TextureBuffer::from_texture(
+                        renderer.gl_renderer(),
+                        snapshot_tex,
+                        1,
+                        Transform::Normal,
+                        None,
+                    );
+                    let tex_elem = TextureRenderElement::from_texture_buffer(
+                        (loc_phys.x as f64, loc_phys.y as f64),
+                        &buffer,
+                        Some(1.0),
+                        Some(src_rect),
+                        Some(geom.size),
+                        Kind::Unspecified,
+                    );
+                    let elem = crate::backdrop::BlurElement::new(
+                        &mut renderer,
+                        tex_elem,
+                        Rectangle::new(loc_phys, size_phys),
+                        crate::rounding::Corners::default(),
+                        layer_radius,
+                        layer_glass,
+                    );
+                    target.push(EswmRenderElements::Backdrop(elem));
+                }
                 // Rect shadow behind this layer (e16s01), pushed after the
                 // surface tree: band lists are top-first (index 0 draws
                 // last), so a later push lands underneath — reversed, the
@@ -4980,6 +5045,16 @@ impl State {
                             false,
                         )
                         .outer;
+                        // e22s03: per-app preset selection.
+                        let app_id = self
+                            .wm
+                            .window(*id)
+                            .map(|w| w.app_id.clone())
+                            .unwrap_or_default();
+                        let glass_settings = {
+                            let dec = self.decoration.borrow();
+                            crate::lua_state::resolve_glass(&dec, Some(&app_id))
+                        };
                         let blur_elem = crate::backdrop::BlurElement::new(
                             &mut renderer,
                             tex_elem,

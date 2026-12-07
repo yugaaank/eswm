@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm glass_preset_resolution
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, presets, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm glass_preset_resolution && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, presets, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm config_glass_presets_validates
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, lua-config, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm config_glass_presets_validates && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, lua-config, tdd-green]
@@ -45,7 +45,7 @@ tasks:
   verify: 'cargo test --bin eswm glass_preset_resolution && cargo test && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, udev, tdd-green]
@@ -54,7 +54,7 @@ tasks:
   verify: grep -q glass_presets README.md
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: low
     categories: [e22-liquid-glass, docs]

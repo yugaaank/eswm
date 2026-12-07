@@ -1213,6 +1213,54 @@ pub struct DecorationConfig {
     pub glass_chromatic: f32,
     pub glass_refraction: f32,
     pub glass_refraction_spread: f32,
+    /// e22s03: theme variants and named presets over the globals.
+    pub glass_theme: GlassTheme,
+    pub glass_default_preset: String,
+    pub glass_dark: GlassValues,
+    pub glass_light: GlassValues,
+    pub glass_presets: HashMap<String, GlassPreset>,
+    pub glass_apps: HashMap<String, String>,
+    /// Namespace -> preset name (Some) or explicit exclusion (None).
+    /// Absent namespaces get no glass.
+    pub glass_layers: HashMap<String, Option<String>>,
+}
+
+/// Which theme-variant table applies (e22s03).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GlassTheme {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// Optional glass values (e22s03): every field unset = inherit from
+/// the next level down. Used for theme variants and presets alike.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GlassValues {
+    pub tint: Option<[u8; 4]>,
+    pub brightness: Option<f32>,
+    pub contrast: Option<f32>,
+    pub saturation: Option<f32>,
+    pub vibrancy: Option<f32>,
+    pub adaptive_dim: Option<f32>,
+    pub adaptive_boost: Option<f32>,
+    pub noise: Option<f32>,
+    pub fresnel: Option<f32>,
+    pub specular: Option<f32>,
+    pub specular_angle: Option<f32>,
+    pub chromatic: Option<f32>,
+    pub refraction: Option<f32>,
+    pub refraction_spread: Option<f32>,
+}
+
+/// A named glass look (e22s03): shared values plus per-theme
+/// variants, optionally inheriting another preset's values.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GlassPreset {
+    pub inherits: Option<String>,
+    pub shared: GlassValues,
+    pub dark: GlassValues,
+    pub light: GlassValues,
 }
 
 impl Default for DecorationConfig {
@@ -1276,6 +1324,13 @@ impl DecorationConfig {
             glass_chromatic: 0.0,
             glass_refraction: 0.0,
             glass_refraction_spread: 1.0,
+            glass_theme: GlassTheme::Dark,
+            glass_default_preset: String::new(),
+            glass_dark: GlassValues::default(),
+            glass_light: GlassValues::default(),
+            glass_presets: HashMap::new(),
+            glass_apps: HashMap::new(),
+            glass_layers: HashMap::new(),
         }
     }
 }
