@@ -1540,6 +1540,38 @@ pub(crate) fn backdrop_alpha_for_self_sample(self_sample: f32) -> f32 {
     }
 }
 
+/// E22 layer glass clip: the exclusive-zone band of a layer surface
+/// (e.g. rune-bar's 36px strip inside its full-height surface).
+/// Meaningful only for single-edge anchors (optionally with both
+/// perpendicular edges); anything else frosts the whole rect.
+pub(crate) fn layer_glass_rect(
+    geom: wm::Rect,
+    anchor: smithay::wayland::shell::wlr_layer::Anchor,
+    exclusive_zone: u32,
+) -> wm::Rect {
+    use smithay::wayland::shell::wlr_layer::Anchor;
+    if exclusive_zone == 0 {
+        return geom;
+    }
+    let top = anchor.contains(Anchor::TOP);
+    let bottom = anchor.contains(Anchor::BOTTOM);
+    let left = anchor.contains(Anchor::LEFT);
+    let right = anchor.contains(Anchor::RIGHT);
+    let mut out = geom;
+    if top && !bottom && left == right {
+        out.height = exclusive_zone.min(geom.height);
+    } else if bottom && !top && left == right {
+        out.height = exclusive_zone.min(geom.height);
+        out.y = geom.y + geom.height as i32 - out.height as i32;
+    } else if left && !right && top == bottom {
+        out.width = exclusive_zone.min(geom.width);
+    } else if right && !left && top == bottom {
+        out.width = exclusive_zone.min(geom.width);
+        out.x = geom.x + geom.width as i32 - out.width as i32;
+    }
+    out
+}
+
 /// BUG-2026-12-07-GLASS-XRAY-LOOK: ids of windows *below* `target`
 /// in stack order (top-first slice) whose titlebar-expanded rects
 /// overlap the target's. Only those windows can show through its
@@ -4583,13 +4615,28 @@ impl State {
                     } else {
                         backdrop_blur
                     };
+                    // Clip to the exclusive-zone band: rune-bar's
+                    // surface is full-height for drawers, but only
+                    // its reserved strip may frost (the rest of the
+                    // surface is transparent and must stay invisible).
+                    let cached = layer.cached_state();
+                    let glass_rect = layer_glass_rect(
+                        wm::Rect {
+                            x: global_loc.x,
+                            y: global_loc.y,
+                            width: geom.size.w.max(0) as u32,
+                            height: geom.size.h.max(0) as u32,
+                        },
+                        cached.anchor,
+                        i32::from(cached.exclusive_zone).max(0) as u32,
+                    );
                     let loc_phys = Point::<i32, Physical>::from((
-                        (global_loc.x as f64 * out_scale).round() as i32,
-                        (global_loc.y as f64 * out_scale).round() as i32,
+                        (glass_rect.x as f64 * out_scale).round() as i32,
+                        (glass_rect.y as f64 * out_scale).round() as i32,
                     ));
                     let size_phys = Size::<i32, Physical>::from((
-                        ((geom.size.w as f64 * out_scale).round() as i32).max(1),
-                        ((geom.size.h as f64 * out_scale).round() as i32).max(1),
+                        ((glass_rect.width as f64 * out_scale).round() as i32).max(1),
+                        ((glass_rect.height as f64 * out_scale).round() as i32).max(1),
                     ));
                     let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
                     let src_rect = Rectangle::<f64, Logical>::new(
@@ -4608,7 +4655,10 @@ impl State {
                         &buffer,
                         Some(1.0),
                         Some(src_rect),
-                        Some(geom.size),
+                        Some(Size::<i32, Logical>::from((
+                            glass_rect.width as i32,
+                            glass_rect.height as i32,
+                        ))),
                         Kind::Unspecified,
                     );
                     let elem = crate::backdrop::BlurElement::new(
