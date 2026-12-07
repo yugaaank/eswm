@@ -72,7 +72,8 @@ es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px
 --   noise = 0.0, fresnel = 0.0, specular = 0.0, specular_angle = 0,
 --   chromatic = 0.0, refraction = 0.0, refraction_spread = 1.0,
 --   self_sample = 0.0, xray = false } }
--- es.config { glass_presets = { clear = { refraction = 0.6 } },
+-- es.config { glass_presets = { clear = { refraction = 0.3, chromatic = 0.15,
+--   fresnel = 0.3, specular = 0.4, tint = { 136, 153, 170, 17 } } },
 --   glass_apps = { ["kitty"] = "clear" },
 --   glass_layers = { ["waybar"] = "clear" } }
 -- Layer surfaces (bars/panels) share this shadow, except skip-listed
