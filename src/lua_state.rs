@@ -46,6 +46,16 @@ pub struct InputConfig {
     /// Windows Alt+Tab visits: the active workspace (default) or every
     /// workspace. Set with `es.config { alt_tab_scope = "global" }`.
     pub alt_tab_scope: FocusCycleScope,
+    // e21s02: keyboard configuration from XKB parts. The raw `keymap`
+    // string above still wins when set.
+    pub kb_layout: Option<String>,
+    pub kb_variant: Option<String>,
+    pub kb_model: Option<String>,
+    pub kb_options: Option<String>,
+    pub kb_rules: Option<String>,
+    pub keyboard_repeat_rate: Option<i32>,
+    pub keyboard_repeat_delay: Option<i32>,
+    pub keyboard_numlock_by_default: Option<bool>,
 }
 
 impl InputConfig {
@@ -188,6 +198,63 @@ pub fn resolve_touchpad(config: &InputConfig) -> TouchpadSettings {
     }
 }
 
+/// Resolved keyboard settings (e21s02): XKB parts with Hyprland's
+/// defaults. Repeat defaults replace the old hardcoded 200/200 —
+/// 200 repeats per second is not a setting, it's a cry for help.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyboardSettings {
+    pub layout: String,
+    pub variant: String,
+    pub model: String,
+    pub options: String,
+    pub rules: String,
+    pub repeat_rate: i32,
+    pub repeat_delay: i32,
+    pub numlock_by_default: bool,
+}
+
+pub fn resolve_keyboard(config: &InputConfig) -> KeyboardSettings {
+    KeyboardSettings {
+        layout: config.kb_layout.clone().unwrap_or_else(|| "us".to_string()),
+        variant: config.kb_variant.clone().unwrap_or_default(),
+        model: config.kb_model.clone().unwrap_or_default(),
+        options: config.kb_options.clone().unwrap_or_default(),
+        rules: config.kb_rules.clone().unwrap_or_default(),
+        repeat_rate: config
+            .keyboard_repeat_rate
+            .filter(|r| (0..=200).contains(r))
+            .unwrap_or(25),
+        repeat_delay: config
+            .keyboard_repeat_delay
+            .filter(|d| (0..=2000).contains(d))
+            .unwrap_or(600),
+        numlock_by_default: config.keyboard_numlock_by_default.unwrap_or(false),
+    }
+}
+
+/// Compile XKB parts to keymap text (e21s02), mirroring smithay's own
+/// `XkbConfig::compile_keymap` but returning the text so the existing
+/// `set_keymap_from_string` apply path can consume it. Bogus parts
+/// (unknown layout) yield `None` — callers keep the current keymap.
+pub fn compile_xkb_parts(settings: &KeyboardSettings) -> Option<String> {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let options = if settings.options.is_empty() {
+        None
+    } else {
+        Some(settings.options.clone())
+    };
+    let keymap = xkb::Keymap::new_from_names(
+        &context,
+        &settings.rules,
+        &settings.model,
+        &settings.layout,
+        &settings.variant,
+        options,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )?;
+    Some(keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1))
+}
+
 /// An empty or whitespace-only keymap would fail at compile time; reject it
 /// early so the current keymap stays in effect (e08s03t2).
 pub fn validate_keymap(keymap: &str) -> bool {
@@ -260,6 +327,14 @@ struct ConfigValues {
     pointer_left_handed: Option<bool>,
     pointer_natural_scroll: Option<bool>,
     pointer_middle_emulation: Option<bool>,
+    kb_layout: Option<String>,
+    kb_variant: Option<String>,
+    kb_model: Option<String>,
+    kb_options: Option<String>,
+    kb_rules: Option<String>,
+    keyboard_repeat_rate: Option<i32>,
+    keyboard_repeat_delay: Option<i32>,
+    keyboard_numlock_by_default: Option<bool>,
     keymap: Option<String>,
     alt_tab_scope: Option<FocusCycleScope>,
     shadow_enabled: Option<bool>,
@@ -280,7 +355,7 @@ const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
-    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keymap",
+    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
@@ -716,6 +791,46 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         values.pointer_middle_emulation = config_bool(&pointer, "middle_emulation")?;
     }
 
+    if let Some(keyboard) = config_table_field(table, "keyboard")? {
+        check_config_keys(
+            &keyboard,
+            &[
+                "layout", "variant", "model", "options", "rules", "repeat_rate",
+                "repeat_delay", "numlock_by_default",
+            ],
+            "keyboard.",
+        )?;
+        values.kb_layout = config_string(&keyboard, "layout")?;
+        if let Some(layout) = &values.kb_layout
+            && layout.is_empty()
+        {
+            return Err(mlua::Error::RuntimeError(
+                "config key 'keyboard.layout': layout must not be empty".into(),
+            ));
+        }
+        values.kb_variant = config_string(&keyboard, "variant")?;
+        values.kb_model = config_string(&keyboard, "model")?;
+        values.kb_options = config_string(&keyboard, "options")?;
+        values.kb_rules = config_string(&keyboard, "rules")?;
+        values.keyboard_repeat_rate = config_int(&keyboard, "repeat_rate")?;
+        if let Some(rate) = values.keyboard_repeat_rate
+            && !(0..=200).contains(&rate)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'keyboard.repeat_rate': {rate} is outside 0..=200"
+            )));
+        }
+        values.keyboard_repeat_delay = config_int(&keyboard, "repeat_delay")?;
+        if let Some(delay) = values.keyboard_repeat_delay
+            && !(0..=2000).contains(&delay)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'keyboard.repeat_delay': {delay} is outside 0..=2000"
+            )));
+        }
+        values.keyboard_numlock_by_default = config_bool(&keyboard, "numlock_by_default")?;
+    }
+
     // Reuse the existing strict setters as validators: a bad entry must fail
     // here, before any value is written to live state.
     let mut probe_decoration = DecorationConfig::standard();
@@ -830,6 +945,14 @@ fn apply_config_values(
     if let Some(v) = values.pointer_natural_scroll { cfg.pointer_natural_scroll = Some(v); }
     if let Some(v) = values.pointer_middle_emulation { cfg.pointer_middle_emulation = Some(v); }
     if let Some(v) = values.keymap { cfg.keymap = Some(v); }
+    if let Some(v) = values.kb_layout { cfg.kb_layout = Some(v); }
+    if let Some(v) = values.kb_variant { cfg.kb_variant = Some(v); }
+    if let Some(v) = values.kb_model { cfg.kb_model = Some(v); }
+    if let Some(v) = values.kb_options { cfg.kb_options = Some(v); }
+    if let Some(v) = values.kb_rules { cfg.kb_rules = Some(v); }
+    if let Some(v) = values.keyboard_repeat_rate { cfg.keyboard_repeat_rate = Some(v); }
+    if let Some(v) = values.keyboard_repeat_delay { cfg.keyboard_repeat_delay = Some(v); }
+    if let Some(v) = values.keyboard_numlock_by_default { cfg.keyboard_numlock_by_default = Some(v); }
     if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
     Ok(())
 }
@@ -1158,6 +1281,7 @@ pub fn register_api(
         bool_setter(&dsp_table, "set_touchpad_clickfinger", |c, v| c.touchpad_clickfinger = Some(v))?;
         bool_setter(&dsp_table, "set_touchpad_middle_emulation", |c, v| c.touchpad_middle_emulation = Some(v))?;
         bool_setter(&dsp_table, "set_touchpad_scroll_button_lock", |c, v| c.touchpad_scroll_button_lock = Some(v))?;
+        bool_setter(&dsp_table, "set_numlock_by_default", |c, v| c.keyboard_numlock_by_default = Some(v))?;
     }
     {
         let cfg = input_config.clone();
@@ -1221,6 +1345,62 @@ pub fn register_api(
             Ok(())
         })?;
         dsp_table.set("set_touchpad_scroll_button", setter)?;
+    }
+    // e21s02: keyboard setters. Layout must be non-empty; repeats are
+    // range-checked like every other numeric knob in this file.
+    for (name, apply) in [
+        (
+            "set_kb_layout",
+            (|c: &mut InputConfig, v: String| c.kb_layout = Some(v)) as fn(&mut InputConfig, String),
+        ),
+        (
+            "set_kb_variant",
+            (|c: &mut InputConfig, v: String| c.kb_variant = Some(v)) as fn(&mut InputConfig, String),
+        ),
+        (
+            "set_kb_model",
+            (|c: &mut InputConfig, v: String| c.kb_model = Some(v)) as fn(&mut InputConfig, String),
+        ),
+        (
+            "set_kb_options",
+            (|c: &mut InputConfig, v: String| c.kb_options = Some(v)) as fn(&mut InputConfig, String),
+        ),
+        (
+            "set_kb_rules",
+            (|c: &mut InputConfig, v: String| c.kb_rules = Some(v)) as fn(&mut InputConfig, String),
+        ),
+    ] {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: String| -> Result<(), mlua::Error> {
+            if name == "set_kb_layout" && value.is_empty() {
+                return Err(mlua::Error::RuntimeError("kb layout must not be empty".into()));
+            }
+            apply(&mut cfg.lock().unwrap(), value);
+            Ok(())
+        })?;
+        dsp_table.set(name, setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: i32| -> Result<(), mlua::Error> {
+            if !(0..=200).contains(&value) {
+                return Err(mlua::Error::RuntimeError("repeat rate must be within 0..=200".into()));
+            }
+            cfg.lock().unwrap().keyboard_repeat_rate = Some(value);
+            Ok(())
+        })?;
+        dsp_table.set("set_repeat_rate", setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: i32| -> Result<(), mlua::Error> {
+            if !(0..=2000).contains(&value) {
+                return Err(mlua::Error::RuntimeError("repeat delay must be within 0..=2000".into()));
+            }
+            cfg.lock().unwrap().keyboard_repeat_delay = Some(value);
+            Ok(())
+        })?;
+        dsp_table.set("set_repeat_delay", setter)?;
     }
     {
         let keymap_config = input_config.clone();
