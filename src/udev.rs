@@ -1546,6 +1546,27 @@ pub(crate) fn flipped_motion_delta(delta: (f64, f64), flip_x: bool, flip_y: bool
     )
 }
 
+/// e23s01: where a locked pointer warps back to between motion
+/// events — client hint first, then region center, then stay put.
+pub(crate) fn lock_warp_point(
+    hint: Option<Point<f64, Logical>>,
+    region_center: Option<Point<f64, Logical>>,
+    current: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    hint.or(region_center).unwrap_or(current)
+}
+
+/// e23s01: clamp a screen-space point into a confined region.
+pub(crate) fn clamp_point_to_region(
+    location: Point<f64, Logical>,
+    region: Rectangle<f64, Logical>,
+) -> Point<f64, Logical> {
+    Point::from((
+        location.x.clamp(region.loc.x, region.loc.x + region.size.w),
+        location.y.clamp(region.loc.y, region.loc.y + region.size.h),
+    ))
+}
+
 /// e22s04: the backdrop element's alpha when self-sampling — the
 /// complement of the own-content share. Out-of-range clamps; NaN
 /// means "no self-sample" (full backdrop), never a NaN alpha.
@@ -2915,9 +2936,49 @@ impl State {
                     flip_x,
                     flip_y,
                 ));
+                // e23s01: locked pointer — relative deltas only, warp
+                // back to the lock point, no absolute motion leaves
+                // the compositor while a game holds the pointer.
+                if let Some(locked_surface) = self.locked_pointer_surface.clone() {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    let still_locked = smithay::wayland::pointer_constraints::with_pointer_constraint(
+                        &locked_surface,
+                        &pointer,
+                        |constraint| constraint.is_some_and(|c| c.is_active()),
+                    );
+                    if still_locked {
+                        let warp = self
+                            .locked_warp_point
+                            .unwrap_or_else(|| self.udev.as_ref().unwrap().pointer_location);
+                        let origin = self.surface_screen_origin(&locked_surface);
+                        let local = Point::from((warp.x - origin.x, warp.y - origin.y));
+                        pointer.relative_motion(
+                            self,
+                            Some((locked_surface, local)),
+                            &smithay::input::pointer::RelativeMotionEvent {
+                                delta,
+                                delta_unaccel: delta,
+                                utime: event.time_msec() as u64 * 1000,
+                            },
+                        );
+                        self.udev.as_mut().unwrap().pointer_location = warp;
+                        self.redraw_needed = true;
+                        pointer.frame(self);
+                        return;
+                    }
+                    // Lock ended (unlock/destroy): restore the cursor.
+                    self.locked_pointer_surface = None;
+                    self.locked_warp_point = None;
+                    if let Some(udev) = self.udev.as_mut() {
+                        udev.client_cursor_image =
+                            smithay::input::pointer::CursorImageStatus::default_named();
+                        udev.cursor_image =
+                            smithay::input::pointer::CursorImageStatus::default_named();
+                    }
+                }
                 let moved = self.udev.as_ref().unwrap().pointer_location + delta;
                 let (x, y) = wm::clamp_point_to_bounds(bounds, (moved.x, moved.y));
-                let pointer_location = Point::<f64, Logical>::from((x, y));
+                let mut pointer_location = Point::<f64, Logical>::from((x, y));
                 self.udev.as_mut().unwrap().pointer_location = pointer_location;
                 self.wm.sync_pointer_output((pointer_location.x, pointer_location.y));
                 drag_update(self, pointer_location);
@@ -2935,15 +2996,127 @@ impl State {
                 }
                 let focus = pointer_focus(self, pointer_location);
                 let pointer = self.seat.get_pointer().unwrap();
-                pointer.motion(
-                    self,
-                    focus,
-                    &MotionEvent {
-                        location: pointer_location,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
+                // e23s01: confined/locked constraints on the focus
+                // surface. Locked activates + warps + suppresses
+                // absolute motion; confined clamps and also gets
+                // relative deltas.
+                let mut skip_absolute = false;
+                if let Some((focus_surface, _)) = &focus {
+                    use smithay::wayland::pointer_constraints::PointerConstraint;
+                    enum ConstraintProbe {
+                        Locked,
+                        Confined(Option<Rectangle<i32, Logical>>),
+                    }
+                    let probe = smithay::wayland::pointer_constraints::with_pointer_constraint(
+                        focus_surface,
+                        &pointer,
+                        |constraint| {
+                            let constraint = constraint?;
+                            match &*constraint {
+                                PointerConstraint::Locked(_) => Some(ConstraintProbe::Locked),
+                                PointerConstraint::Confined(confined) => Some(
+                                    ConstraintProbe::Confined(
+                                        confined.region().and_then(crate::constraint_region_bbox),
+                                    ),
+                                ),
+                            }
+                        },
+                    );
+                    match probe {
+                        Some(ConstraintProbe::Locked) => {
+                            smithay::wayland::pointer_constraints::with_pointer_constraint(
+                                focus_surface,
+                                &pointer,
+                                |constraint| {
+                                    if let Some(constraint) = constraint {
+                                        constraint.activate();
+                                    }
+                                },
+                            );
+                            let warp_target =
+                                smithay::wayland::pointer_constraints::with_pointer_constraint(
+                                    focus_surface,
+                                    &pointer,
+                                    |constraint| {
+                                        constraint.and_then(|c| {
+                                            self.locked_warp_target(focus_surface, &c)
+                                        })
+                                    },
+                                );
+                            let warp = lock_warp_point(None, warp_target, pointer_location);
+                            self.locked_pointer_surface = Some(focus_surface.clone());
+                            self.locked_warp_point = Some(warp);
+                            if let Some(udev) = self.udev.as_mut() {
+                                udev.client_cursor_image =
+                                    smithay::input::pointer::CursorImageStatus::Hidden;
+                                udev.cursor_image =
+                                    smithay::input::pointer::CursorImageStatus::Hidden;
+                            }
+                            let origin = self.surface_screen_origin(focus_surface);
+                            let local = Point::from((warp.x - origin.x, warp.y - origin.y));
+                            pointer.relative_motion(
+                                self,
+                                Some((focus_surface.clone(), local)),
+                                &smithay::input::pointer::RelativeMotionEvent {
+                                    delta,
+                                    delta_unaccel: delta,
+                                    utime: event.time_msec() as u64 * 1000,
+                                },
+                            );
+                            pointer_location = warp;
+                            self.udev.as_mut().unwrap().pointer_location = warp;
+                            skip_absolute = true;
+                        }
+                        Some(ConstraintProbe::Confined(bbox)) => {
+                            smithay::wayland::pointer_constraints::with_pointer_constraint(
+                                focus_surface,
+                                &pointer,
+                                |constraint| {
+                                    if let Some(constraint) = constraint {
+                                        constraint.activate();
+                                    }
+                                },
+                            );
+                            let origin = self.surface_screen_origin(focus_surface);
+                            if let Some(bbox) = bbox {
+                                let region = Rectangle::<f64, Logical>::new(
+                                    Point::from((
+                                        origin.x + bbox.loc.x as f64,
+                                        origin.y + bbox.loc.y as f64,
+                                    )),
+                                    Size::from((bbox.size.w as f64, bbox.size.h as f64)),
+                                );
+                                pointer_location = clamp_point_to_region(pointer_location, region);
+                                self.udev.as_mut().unwrap().pointer_location = pointer_location;
+                            }
+                            let local = Point::from((
+                                pointer_location.x - origin.x,
+                                pointer_location.y - origin.y,
+                            ));
+                            pointer.relative_motion(
+                                self,
+                                Some((focus_surface.clone(), local)),
+                                &smithay::input::pointer::RelativeMotionEvent {
+                                    delta,
+                                    delta_unaccel: delta,
+                                    utime: event.time_msec() as u64 * 1000,
+                                },
+                            );
+                        }
+                        None => {}
+                    }
+                }
+                if !skip_absolute {
+                    pointer.motion(
+                        self,
+                        focus,
+                        &MotionEvent {
+                            location: pointer_location,
+                            serial,
+                            time: event.time_msec(),
+                        },
+                    );
+                }
                 pointer.frame(self);
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {

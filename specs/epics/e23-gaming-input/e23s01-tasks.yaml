@@ -9,7 +9,7 @@ tasks:
   verify: 'cargo test --bin eswm lock_warp_point && cargo test --bin eswm clamp_point_to_region'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, pointer, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm lock_warp_point && cargo test --bin eswm clamp_point_to_region'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, pointer, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm gaming_input_globals_registered
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, protocols, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm gaming_input_globals_registered && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, protocols, tdd-green]
@@ -45,7 +45,7 @@ tasks:
   verify: 'cargo test --bin eswm lock_warp_point && cargo test && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, udev, tdd-green]

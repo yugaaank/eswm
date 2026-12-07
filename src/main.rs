@@ -73,6 +73,8 @@ use smithay::{
         fractional_scale::{
             FractionalScaleHandler, FractionalScaleManagerState, FractionalScaleStateUserData,
         },
+        pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
+        relative_pointer::RelativePointerManagerState,
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shm::{ShmHandler, ShmState},
@@ -93,6 +95,53 @@ use wayland_server::{
     },
     Client, Resource,
 };
+
+
+impl State {
+    /// Screen-space origin of a surface's wl_surface (visual rect
+    /// minus xdg window-geometry offset), for constraint math.
+    pub(crate) fn surface_screen_origin(&self, surface: &WlSurface) -> Point<f64, Logical> {
+        window_id_of(surface)
+            .and_then(|id| {
+                let visual = self.wm.visual_rect_at(id, Instant::now())?;
+                let off = self.wm.window(id).map(|w| w.xdg_offset).unwrap_or((0, 0));
+                Some(Point::from((
+                    (visual.x - off.0) as f64,
+                    (visual.y - off.1) as f64,
+                )))
+            })
+            .unwrap_or_else(|| Point::from((0.0, 0.0)))
+    }
+
+    pub(crate) fn surface_to_screen_point(
+        &self,
+        surface: &WlSurface,
+        local: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let origin = self.surface_screen_origin(surface);
+        Point::from((origin.x + local.x, origin.y + local.y))
+    }
+
+    pub(crate) fn locked_warp_target(
+        &self,
+        surface: &WlSurface,
+        constraint: &smithay::wayland::pointer_constraints::PointerConstraint,
+    ) -> Option<Point<f64, Logical>> {
+        use smithay::wayland::pointer_constraints::PointerConstraint;
+        let local = match constraint {
+            PointerConstraint::Locked(locked) => locked.cursor_position_hint().or_else(|| {
+                constraint_region_bbox(locked.region()?).map(|rect| {
+                    Point::from((
+                        rect.loc.x as f64 + rect.size.w as f64 / 2.0,
+                        rect.loc.y as f64 + rect.size.h as f64 / 2.0,
+                    ))
+                })
+            }),
+            PointerConstraint::Confined(_) => None,
+        };
+        local.map(|p| self.surface_to_screen_point(surface, p))
+    }
+}
 
 impl OutputHandler for State {}
 
@@ -1041,7 +1090,65 @@ wayland_server::delegate_dispatch!(
         foreign_toplevel::protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1: ()
     ] => foreign_toplevel::ForeignToplevelState
 );
+
+/// e23s01: bounding box of a constraint region's Add rects (the
+/// Subtract rects are ignored in v1 — regions are rectangular in
+/// every real game/VM client).
+pub(crate) fn constraint_region_bbox(
+    region: &smithay::wayland::compositor::RegionAttributes,
+) -> Option<Rectangle<i32, Logical>> {
+    use smithay::wayland::compositor::RectangleKind;
+    let mut bbox: Option<Rectangle<i32, Logical>> = None;
+    for (kind, rect) in &region.rects {
+        if !matches!(kind, RectangleKind::Add) {
+            continue;
+        }
+        bbox = Some(match bbox {
+            None => *rect,
+            Some(current) => current.merge(*rect),
+        });
+    }
+    bbox
+}
+
+impl PointerConstraintsHandler for State {
+    fn new_constraint(
+        &mut self,
+        surface: &WlSurface,
+        pointer: &smithay::input::pointer::PointerHandle<Self>,
+    ) {
+        use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
+        with_pointer_constraint(surface, pointer, |constraint| {
+            let Some(constraint) = constraint else { return };
+            let locked = matches!(&*constraint, PointerConstraint::Locked(_));
+            constraint.activate();
+            if locked {
+                self.locked_pointer_surface = Some(surface.clone());
+                self.locked_warp_point = self.locked_warp_target(surface, &constraint);
+                if let Some(udev) = self.udev.as_mut() {
+                    udev.client_cursor_image =
+                        smithay::input::pointer::CursorImageStatus::Hidden;
+                    udev.cursor_image = smithay::input::pointer::CursorImageStatus::Hidden;
+                }
+            }
+        });
+    }
+
+    fn cursor_position_hint(
+        &mut self,
+        surface: &WlSurface,
+        _pointer: &smithay::input::pointer::PointerHandle<Self>,
+        location: Point<f64, Logical>,
+    ) {
+        if self.locked_pointer_surface.as_ref() == Some(surface) {
+            self.locked_warp_point = Some(self.surface_to_screen_point(surface, location));
+        }
+    }
+}
+
 smithay::delegate_fractional_scale!(State);
+smithay::delegate_relative_pointer!(State);
+smithay::delegate_pointer_constraints!(State);
 smithay::delegate_cursor_shape!(State);
 
 /// e17s02: presentation requests land via `set_mode` with the pure
@@ -1849,6 +1956,16 @@ pub(crate) struct State {
     /// e19s01: cursor-shape manager (named cursor requests).
     #[allow(dead_code)] // global registration only; smithay drives requests
     cursor_shape_state: CursorShapeManagerState,
+    /// e23s01: relative-pointer manager (raw motion for games).
+    #[allow(dead_code)] // global registration only; smithay drives events
+    relative_pointer_state: RelativePointerManagerState,
+    /// e23s01: pointer-constraints manager (lock/confine).
+    #[allow(dead_code)] // global registration only; handler trait drives callbacks
+    pointer_constraints_state: PointerConstraintsState,
+    /// e23s01: surface holding an activated pointer lock, if any.
+    locked_pointer_surface: Option<WlSurface>,
+    /// e23s01: screen-space warp target while locked.
+    locked_warp_point: Option<Point<f64, Logical>>,
     // These protocol states are never read directly, but dropping them would
     // leave live globals pointing at freed handler data, so they are owned here
     // for their lifetime side effect. (Yes, that is an unusual kind of field.)
@@ -2067,6 +2184,8 @@ fn new_state(
     let foreign_toplevel_state = foreign_toplevel::ForeignToplevelState::new::<State>(dh);
     let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
+    let relative_pointer_state = RelativePointerManagerState::new::<State>(dh);
+    let pointer_constraints_state = PointerConstraintsState::new::<State>(dh);
 
     // Tests fabricate one 1280x800 virtual output. The DRM backend attaches real
     // outputs per connector instead (and does not call this with true).
@@ -2116,6 +2235,10 @@ fn new_state(
         foreign_toplevel_state,
         fractional_scale_state,
         cursor_shape_state,
+        relative_pointer_state,
+        pointer_constraints_state,
+        locked_pointer_surface: None,
+        locked_warp_point: None,
         decoration_state,
         shm_state,
         viewporter_state,
