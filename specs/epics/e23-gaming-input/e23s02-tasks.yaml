@@ -1,0 +1,24 @@
+spec: specs/epics/e23-gaming-input/e23s02-gaming-uat.md
+story_id: e23s02
+title: 'Gaming UAT and capture polish'
+bcps: 3
+status: in_progress
+tasks:
+- id: e23s02t1
+  description: 'OPERATOR UAT: Lutris/native FPS mouse-look + hidden cursor, unlock restore, confined app borders, kill-while-locked recovery, desktop pointer unchanged; record results in story spec'
+  verify: 'verify-script: specs/epics/e23-gaming-input/e23s01-relative-constraints.md §18'
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e23-gaming-input, uat]
+- id: e23s02t2
+  description: 'Fix-forward polish from UAT (hint warps, fractional-scale warp, CSD region offsets) with RED/GREEN pairs as needed; decide XWayland-vs-gamescope guidance for X11-only titles and record it'
+  verify: 'cargo test && cargo clippy --all-targets'
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e23-gaming-input, polish]

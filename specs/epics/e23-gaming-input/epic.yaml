@@ -1,0 +1,27 @@
+id: e23
+slug: gaming-input
+title: "Gaming Input (Relative Pointer + Pointer Constraints)"
+status: in_progress
+wsjf_rank: 22
+bcps_total: 9
+core_value: |
+  Mouse-look games work: zwp_relative_pointer_v1 delivers raw
+  motion deltas, zwp_pointer_constraints_v1 lock/confine keeps the
+  pointer captured with cursor hidden and warped to the lock
+  point. Without these, Lutris/native games freeze the cursor
+  (operator report 2026-12-08). XWayland stays out of scope.
+stories:
+  - id: e23s01
+    title: "Relative pointer + pointer constraints core"
+    bcps: 6
+    delta: ADDED
+    status: in_progress
+    spec: e23s01-relative-constraints.md
+    tasks: e23s01-tasks.yaml
+  - id: e23s02
+    title: "Gaming UAT and capture polish"
+    bcps: 3
+    delta: MODIFIED
+    status: in_progress
+    spec: e23s02-gaming-uat.md
+    tasks: e23s02-tasks.yaml

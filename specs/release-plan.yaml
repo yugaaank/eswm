@@ -252,3 +252,16 @@ epics:
       per-surface config, self-sample and xray — efficiency-first
       (blur paid once per snapshot refresh; zero cost when off/idle).
       Feasibility: specs/tech-architecture/GLASS-HYPRGLASS-FEASIBILITY.md.
+
+  - id: e23
+    slug: gaming-input
+    title: "Gaming Input (Relative Pointer + Pointer Constraints)"
+    wsjf_rank: 22
+    status: in_progress
+    stories: []
+    description: |
+      Mouse-look games work: zwp_relative_pointer_v1 delivers raw
+      motion deltas and zwp_pointer_constraints_v1 lock/confine
+      captures the pointer (cursor hidden, warped to lock point).
+      Operator report 2026-12-08: Lutris games freeze the cursor
+      without these protocols. XWayland remains a separate epic.
