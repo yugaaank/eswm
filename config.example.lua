@@ -52,7 +52,7 @@ es.dsp.set_border_color_focused(0, 200, 0, 255)   -- green
 es.dsp.set_border_color_unfocused(80, 80, 80, 255) -- gray
 es.dsp.set_titlebar_color_focused(40, 40, 60, 255)   -- dark slate when focused (fallback when inheriting)
 es.dsp.set_titlebar_color_unfocused(30, 30, 30, 255) -- dark gray when unfocused (fallback when inheriting)
-es.dsp.set_titlebar_inherit_window(true)             -- titlebar = blurred clone of the window's top rows, flat dark chrome; false = flat colours above
+es.dsp.set_titlebar_inherit_window(true)             -- opt-in: titlebar = blurred clone of the window's top rows, flat dark chrome (default off = flat opaque colours above)
 es.dsp.set_corner_radius(0)                        -- stored; renderer clipping TBD
 es.dsp.set_maximize_mode("edge")                   -- "edge" = no gaps/border + flat bottom corners when maximized; "default" = normal rules
 -- Window drop shadow: wide and faint, just enough to lift the window off the
