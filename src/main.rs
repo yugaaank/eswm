@@ -1347,6 +1347,25 @@ impl XdgDecorationHandler for State {
     }
 }
 
+/// BUG-2026-12-08 follow-up: should `candidate` (a mapped Exclusive
+/// layer) take the keyboard right now? Only when it is a *new*
+/// candidate — re-stealing on every layer commit (rune-bar's 1s
+/// clock) evicted the user's terminal within a second of every
+/// click. A pointer-locked surface (game) is never evicted.
+pub(crate) fn should_steal_exclusive<T: PartialEq>(
+    candidate: Option<&T>,
+    last_stolen: Option<&T>,
+    pointer_locked: bool,
+) -> bool {
+    if pointer_locked {
+        return false;
+    }
+    match candidate {
+        Some(candidate) => last_stolen != Some(candidate),
+        None => false,
+    }
+}
+
 impl State {
     /// Global origin of the parent surface a popup positions against: the
     /// toplevel's window-geometry origin, or another popup's own origin.
@@ -1458,6 +1477,12 @@ impl State {
             return;
         }
 
+        // e23s01: a pointer-locked surface (running game) owns the
+        // keyboard too — layer arbitration must not evict it.
+        if self.locked_pointer_surface.is_some() {
+            return;
+        }
+
         let current_focus = self
             .seat
             .get_keyboard()
@@ -1496,17 +1521,37 @@ impl State {
 
         if let Some(layer) = exclusive_candidate {
             let surf = layer.wl_surface().clone();
-            if current_focus.as_ref() != Some(&surf) {
-                if let Some(keyboard) = self.seat.get_keyboard() {
-                    keyboard.set_focus(self, Some(surf), crate::udev::SCOUNTER.next_serial());
+            // BUG-2026-12-08 follow-up: steal only for a *new*
+            // candidate. Vicinae's hidden Exclusive surface stays
+            // mapped permanently; re-stealing on every layer commit
+            // (rune-bar's 1s clock) evicted the user's terminal
+            // within a second of every click.
+            if should_steal_exclusive(
+                Some(&surf),
+                self.exclusive_steal_surface.as_ref(),
+                self.locked_pointer_surface.is_some(),
+            ) {
+                self.exclusive_steal_surface = Some(surf.clone());
+                if current_focus.as_ref() != Some(&surf) {
+                    if let Some(keyboard) = self.seat.get_keyboard() {
+                        keyboard.set_focus(self, Some(surf), crate::udev::SCOUNTER.next_serial());
+                    }
+                    tracing::info!(
+                        "keyboard focus -> exclusive layer ns={:?}",
+                        layer.namespace()
+                    );
+                    crate::udev::keyboard_focus_set_layer(self);
                 }
-                tracing::info!(
-                    "keyboard focus -> exclusive layer ns={:?}",
-                    layer.namespace()
-                );
-                crate::udev::keyboard_focus_set_layer(self);
+                return;
             }
-            return;
+            if current_focus.as_ref() == Some(&surf) {
+                return; // still holding the focus from the original steal
+            }
+            // Same candidate as last steal, but the user reclaimed
+            // focus (e.g. clicked a toplevel): fall through and
+            // follow the toplevel below instead of re-stealing.
+        } else {
+            self.exclusive_steal_surface = None;
         }
 
         if let Some(layer) = current_layer
@@ -1966,6 +2011,9 @@ pub(crate) struct State {
     locked_pointer_surface: Option<WlSurface>,
     /// e23s01: screen-space warp target while locked.
     locked_warp_point: Option<Point<f64, Logical>>,
+    /// BUG-2026-12-08: last Exclusive layer surface we stole
+    /// keyboard focus for; cleared when no candidate remains.
+    exclusive_steal_surface: Option<WlSurface>,
     // These protocol states are never read directly, but dropping them would
     // leave live globals pointing at freed handler data, so they are owned here
     // for their lifetime side effect. (Yes, that is an unusual kind of field.)
@@ -2239,6 +2287,7 @@ fn new_state(
         pointer_constraints_state,
         locked_pointer_surface: None,
         locked_warp_point: None,
+        exclusive_steal_surface: None,
         decoration_state,
         shm_state,
         viewporter_state,

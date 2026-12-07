@@ -38,3 +38,15 @@ commit handler bypassed it.
 - Operator UAT: type in terminal across >2 rune-bar clock ticks;
   open vicinae (Super+Space) — it takes keys while open, returns
   them on close.
+
+## Follow-up (same day, operator log)
+
+Typing still died within ~1s of clicking a window. Log showed
+`keyboard focus -> exclusive layer ns="vicinae"` repeatedly:
+vicinae's hidden surface stays mapped+Exclusive permanently, and
+arbitration re-stole on *every* layer commit (rune-bar ticks its
+clock every second). Fix: steal only when the Exclusive candidate
+is new (`should_steal_exclusive` + remembered surface, cleared
+when no candidate remains), and never while a pointer lock is
+active (game owns the keyboard). Clicking a toplevel after a
+steal now sticks.
