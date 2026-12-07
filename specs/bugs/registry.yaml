@@ -1151,3 +1151,32 @@ bug-2026-12-08-glass-preset-cross-call:
     cargo test --bin eswm config_glass_presets_cross_call_references;
     existing presets test green. Operator restart to confirm clean
     config load in log.
+
+bug-2026-12-08-layer-keyboard-steal:
+  id: bug-2026-12-08-layer-keyboard-steal
+  title: Layer-surface commits steal wl_keyboard from toplevels (typing dead, keybinds alive)
+  severity: high
+  status: fixed
+  reported_by: operator
+  date: "2026-12-08"
+  fixed_in: local-branch e19-protocol-parity
+  file: specs/bugs/BUG-2026-12-08-LAYER-KEYBOARD-STEAL.md
+  files:
+    - src/main.rs
+    - specs/bugs/BUG-2026-12-08-LAYER-KEYBOARD-STEAL.md
+  description: |
+    Operator: keyboard input dead in windows, keybinds working.
+    Layer commit handler unconditionally set wl_keyboard focus to
+    any can-receive-keyboard-focus layer surface on every commit
+    (rune-bar clock ticks, vicinae HUD), bypassing the e06s03
+    arbitration policy. Keybinds survived because the compositor
+    filter runs before grab dispatch.
+  fix_plan: |
+    Layer commits delegate to update_keyboard_focus arbitration
+    (Exclusive steals, OnDemand keeps click-granted focus, else
+    toplevel). Exclusive candidate must be mapped in a LayerMap,
+    not merely alive. Steals logged with namespace.
+  verify: |
+    cargo test (arbitration tests green), clippy baseline.
+    Operator UAT: type in terminal across rune-bar clock ticks;
+    vicinae opens/closes return focus correctly.

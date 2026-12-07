@@ -1363,7 +1363,16 @@ impl State {
             .iter()
             .rev() // last/topmost in registration order as a reasonable proxy
             .find(|l| {
+                // BUG-2026-12-08: only a *mapped* Exclusive layer may
+                // hold the keyboard — a hidden-but-alive launcher
+                // surface (vicinae idle) must not steal it forever.
+                let mapped = self.layer_outputs.values().any(|output| {
+                    layer_map_for_output(output)
+                        .layer_for_surface(l.wl_surface(), WindowSurfaceType::ALL)
+                        .is_some()
+                });
                 l.alive()
+                    && mapped
                     && matches!(
                         l.cached_state().keyboard_interactivity,
                         KeyboardInteractivity::Exclusive
@@ -1377,6 +1386,10 @@ impl State {
                 if let Some(keyboard) = self.seat.get_keyboard() {
                     keyboard.set_focus(self, Some(surf), crate::udev::SCOUNTER.next_serial());
                 }
+                tracing::info!(
+                    "keyboard focus -> exclusive layer ns={:?}",
+                    layer.namespace()
+                );
                 crate::udev::keyboard_focus_set_layer(self);
             }
             return;
@@ -1604,27 +1617,15 @@ impl CompositorHandler for State {
         if is_layer_surface {
             // e06s03: run layer mapping/configuration only for layer surfaces.
             self.map_layer_surfaces();
-            // e06s03t2: on layer surface commit with keyboard interactivity,
-            // move wl_keyboard focus to it.
-            if let Some(layer) = self
-                .layer_wrappers
-                .iter()
-                .find(|l| l.wl_surface() == surface)
-                .cloned()
-            {
-                // e13s01: while locked, layer commits go through
-                // update_keyboard_focus's lock branch, never straight to a layer.
-                if layer.can_receive_keyboard_focus() && !self.session_locked {
-                    let surf = layer.wl_surface().clone();
-                    if let Some(keyboard) = self.seat.get_keyboard() {
-                        keyboard.set_focus(self, Some(surf), crate::udev::SCOUNTER.next_serial());
-                    }
-                    crate::udev::keyboard_focus_set_layer(self);
-                } else {
-                    // If this layer lost interactivity, re-evaluate focus.
-                    self.update_keyboard_focus();
-                }
-            }
+            // BUG-2026-12-08-LAYER-KEYBOARD-STEAL: layer commits used
+            // to unconditionally steal wl_keyboard from the focused
+            // toplevel (any OnDemand layer, e.g. rune-bar ticking its
+            // clock every second, killed typing in windows while
+            // keybinds kept working). Focus now follows the e06s03
+            // arbitration: Exclusive layers steal, OnDemand layers
+            // only keep focus already given by click, otherwise the
+            // focused toplevel keeps the keyboard.
+            self.update_keyboard_focus();
         }
         // e06s02t1: track committed input region for toplevel window surfaces.
         crate::sync_window_input_region(self, surface);
