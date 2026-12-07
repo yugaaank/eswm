@@ -71,6 +71,9 @@ es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px
 --   saturation = 1.0, vibrancy = 0.0, adaptive_dim = 0.0, adaptive_boost = 0.0,
 --   noise = 0.0, fresnel = 0.0, specular = 0.0, specular_angle = 0,
 --   chromatic = 0.0, refraction = 0.0, refraction_spread = 1.0 } }
+-- es.config { glass_presets = { clear = { refraction = 0.6 } },
+--   glass_apps = { ["kitty"] = "clear" },
+--   glass_layers = { ["waybar"] = "clear" } }
 -- Layer surfaces (bars/panels) share this shadow, except skip-listed
 -- namespaces (their visible shape is a pill, not the rect). An entry
 -- skips its whole family (entry and entry:...). Replace via es.config;

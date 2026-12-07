@@ -248,6 +248,29 @@ es.config {
 `es.dsp.set_glass_tint(200, 80, 80, 120)` and `es.dsp.set_glass_fresnel(0.7)`
 cover the same knobs imperatively.
 
+Named presets compose those values (with optional inheritance and
+per-theme variants), apply per app or per layer namespace:
+
+```lua
+es.config {
+  glass = {
+    theme = "dark",               -- or "light"
+    default_preset = "clear",
+    dark = { brightness = 0.82 }, light = { brightness = 1.12 },
+  },
+  glass_presets = {
+    clear = { refraction = 0.6, chromatic = 0.5 },
+    contrasted = { inherits = "clear", contrast = 0.9 },
+  },
+  glass_apps = { ["kitty"] = "contrasted" },
+  glass_layers = { ["waybar"] = "clear", ["debug-panel"] = false },
+}
+```
+
+Resolution order: defaults → globals → preset chain → theme variant →
+preset theme variant. Unknown presets and inheritance cycles fail the
+reload by name.
+
 ### Run arbitrary commands on keypress
 
 Bind a key to any shell command via `es.bind_cmd("modifiers+key", "command")`:
