@@ -370,6 +370,34 @@ mod tests {
         assert!(!backdrop_needs_refresh(&empty, &BackdropKey::default()));
     }
 
+    // e22s01 — uniform derivation carries grading and edge terms.
+    #[test]
+    fn glass_uniforms_carry_grading_and_tint() {
+        let mut settings = crate::lua_state::resolve_glass(&crate::wm::DecorationConfig::default(), None);
+        settings.tint = [200, 80, 80, 120];
+        settings.brightness = 0.8;
+        settings.specular = 0.9;
+        settings.specular_angle = 90.0;
+        settings.chromatic = 0.5;
+        settings.refraction = 0.6;
+        let geometry = Rectangle::new(Point::from((10, 20)), Size::from((100, 30)));
+        let corners = Corners { tl: 4, tr: 4, br: 0, bl: 0 };
+        let u = glass_uniforms(&settings, geometry, corners, 24.0);
+        assert_eq!(u.geo_origin, [10.0, 20.0]);
+        assert_eq!(u.geo_size, [100.0, 30.0]);
+        assert_eq!(u.corner_radius, [4.0, 4.0, 0.0, 0.0]);
+        assert_eq!(
+            u.tint_color,
+            [200.0 / 255.0, 80.0 / 255.0, 80.0 / 255.0, 120.0 / 255.0]
+        );
+        assert!((u.brightness - 0.8).abs() < 1e-6);
+        assert!((u.chromatic - 0.5).abs() < 1e-6);
+        assert!((u.refraction - 0.6).abs() < 1e-6);
+        // 90 degrees clockwise from the top = light from the right.
+        assert!(u.specular_dir[0] > 0.99 && u.specular_dir[1].abs() < 0.01);
+        assert_eq!(u.blur_step, [24.0 * 0.5 / 100.0, 24.0 * 0.5 / 30.0]);
+    }
+
     #[test]
     fn backdrop_source_window_excludes_focused() {
         // BUG-2026-12-06-FROST-FOCUSED-GHOST: the focused window stacks

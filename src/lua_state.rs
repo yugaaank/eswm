@@ -2632,6 +2632,87 @@ mod tests {
         );
     }
 
+    // e22s01 — glass defaults must reproduce today's backdrop exactly.
+    #[test]
+    fn glass_config_defaults_reproduce_today() {
+        let g = resolve_glass(&DecorationConfig::default(), None);
+        assert_eq!(g.tint, [136, 153, 170, 0], "tint present but strength 0");
+        assert_eq!(g.brightness, 1.0);
+        assert_eq!(g.contrast, 1.0);
+        assert_eq!(g.saturation, 1.0);
+        assert_eq!(g.refraction_spread, 1.0);
+        for strength in [
+            g.vibrancy,
+            g.adaptive_dim,
+            g.adaptive_boost,
+            g.noise,
+            g.fresnel,
+            g.specular,
+            g.chromatic,
+            g.refraction,
+        ] {
+            assert_eq!(strength, 0.0, "every optical term starts off");
+        }
+    }
+
+    #[test]
+    fn config_glass_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                glass = {
+                    tint = { 200, 80, 80, 120 },
+                    brightness = 0.8,
+                    fresnel = 0.7,
+                    specular_angle = 90,
+                },
+            }"#,
+        )
+        .exec()
+        .expect("glass config must apply");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.glass_tint, [200, 80, 80, 120]);
+            assert!((d.glass_brightness - 0.8).abs() < 1e-6);
+            assert!((d.glass_fresnel - 0.7).abs() < 1e-6);
+            assert!((d.glass_specular_angle - 90.0).abs() < 1e-6);
+        }
+
+        for (source, key) in [
+            (r#"es.config { glass = { brightness = 9.0 } }"#, "brightness"),
+            (r#"es.config { glass = { fresnel = 2.0 } }"#, "fresnel"),
+            (r#"es.config { glass = { bogus = 1 } }"#, "bogus"),
+            (r#"es.config { glass = { tint = { 1, 2, 3 } } }"#, "tint"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+        }
+        assert!((decoration.borrow().glass_brightness - 0.8).abs() < 1e-6);
+
+        lua.load(
+            r#"
+            es.dsp.set_glass_tint(1, 2, 3, 4)
+            es.dsp.set_glass_brightness(0.9)
+            es.dsp.set_glass_fresnel(0.3)
+            "#,
+        )
+        .exec()
+        .expect("dsp glass setters");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.glass_tint, [1, 2, 3, 4]);
+            assert!((d.glass_brightness - 0.9).abs() < 1e-6);
+            assert!((d.glass_fresnel - 0.3).abs() < 1e-6);
+        }
+        assert!(
+            lua.load(r#"es.dsp.set_glass_fresnel(9.0)"#).exec().is_err(),
+            "dsp fresnel enforces the same range"
+        );
+    }
+
     // e21s03 — per-device overrides win per key; globals fill the rest.
     #[test]
     fn device_override_merges_over_globals() {
