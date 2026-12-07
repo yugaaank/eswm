@@ -6750,6 +6750,39 @@ mod tests {
         assert_eq!(flipped_motion_delta((3.0, -4.0), true, true), (-3.0, 4.0));
     }
 
+    // BUG-2026-12-08-DMABUF-RETRY-STORM: capture/refresh throttles.
+    #[test]
+    fn window_capture_throttle_decision() {
+        let now = Instant::now();
+        let recent = now - Duration::from_millis(50);
+        let old = now - Duration::from_millis(150);
+        assert!(window_capture_due(None, now, false, false), "first capture always");
+        assert!(window_capture_due(Some(recent), now, true, false), "resize always");
+        assert!(!window_capture_due(Some(recent), now, false, false), "no new commit");
+        assert!(
+            !window_capture_due(Some(recent), now, false, true),
+            "50ms-old capture is fresh enough"
+        );
+        assert!(
+            window_capture_due(Some(old), now, false, true),
+            "150ms-old capture refreshes on new commit"
+        );
+    }
+
+    #[test]
+    fn backdrop_refresh_throttle_decision() {
+        let now = Instant::now();
+        assert!(backdrop_refresh_due(None, now), "first refresh always");
+        assert!(
+            !backdrop_refresh_due(Some(now - Duration::from_millis(50)), now),
+            "50ms is too soon to re-render the snapshot"
+        );
+        assert!(
+            backdrop_refresh_due(Some(now - Duration::from_millis(150)), now),
+            "150ms is due"
+        );
+    }
+
     // e23s01: locked-pointer warp target priority hint > center > current.
     #[test]
     fn lock_warp_point_prefers_hint_then_center() {
