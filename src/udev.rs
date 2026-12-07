@@ -2886,14 +2886,14 @@ impl State {
                             .as_mut()
                             .map(|u| std::mem::take(&mut u.intercepted_keys))
                             .unwrap_or_default();
+                        let raw_sym = keysym
+                            .raw_latin_sym_or_raw_current_sym()
+                            .map(|sym| sym.raw())
+                            .unwrap_or(0);
                         let result = key_filter_result(&mut intercepted, key_code_u32, pressed, || {
                             process_shortcut(state, mods, keysym)
                         });
                         if pressed {
-                            let raw_sym = keysym
-                                .raw_latin_sym_or_raw_current_sym()
-                                .map(|sym| sym.raw())
-                                .unwrap_or(0);
                             let outcome = if matches!(result, FilterResult::Forward) {
                                 "forward"
                             } else {
