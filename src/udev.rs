@@ -109,6 +109,7 @@ render_elements! {
     RoundedSurface = RoundedElement<ClippedSurfaceElement<R>>,
     Snapshot = SnapshotElement,
     Pixel = crate::pixel::PixelElement,
+    TitlebarClone = crate::titlebar_clone::TitlebarCloneElement,
     Backdrop = crate::backdrop::BlurElement,
 }
 
@@ -4038,6 +4039,7 @@ impl State {
         let window_opacity_inactive = dec.window_opacity_inactive;
         let window_opacity_active = dec.window_opacity_active;
         let decoration_sheen = dec.decoration_sheen;
+        let titlebar_inherit_window = dec.titlebar_inherit_window;
         let backdrop_blur = dec.backdrop_blur;
         let blur_app_ids = dec.blur_app_ids.clone();
         drop(dec);
@@ -4403,14 +4405,55 @@ impl State {
                     // Borders pushed earlier are at low index (on top). Buttons next,
                     // then titlebar background last (below buttons, above surface).
                     elements.extend(button_elements);
-                    if let Some(elem) = crate::border::border_element(
+                    // e20s01: the titlebar inherits the app's own top-row
+                    // colours, blurred flat into dark chrome — it wears
+                    // the window's jacket instead of a white-to-black
+                    // gradient hand-me-down. The clone samples the
+                    // already-cached window texture, so it costs one
+                    // quad and zero readbacks; until the first capture
+                    // lands (or when inherit is off) the flat configured
+                    // colour paints instead, sheen 0 — titlebars gave
+                    // up gradients, borders kept theirs.
+                    let cloned = if titlebar_inherit_window {
+                        udev.cached_window_textures.borrow().get(id).map(|c| {
+                            (c.texture.clone(), c.size.w.max(0) as u32, c.size.h.max(0) as u32)
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((texture, tex_w, tex_h)) = cloned {
+                        let phys = Rectangle::<i32, Physical>::new(
+                            Point::from((
+                                (rect.x as f64 * deco_scale).round() as i32,
+                                ((rect.y - titlebar_height as i32) as f64 * deco_scale).round() as i32,
+                            )),
+                            Size::from((
+                                ((rect.width as f64 * deco_scale).round() as i32).max(1),
+                                ((titlebar_height as f64 * deco_scale).round() as i32).max(1),
+                            )),
+                        );
+                        let elem = crate::titlebar_clone::TitlebarCloneElement::new(
+                            &mut renderer,
+                            texture,
+                            phys,
+                            plan.titlebar,
+                            *focused,
+                            tb_px,
+                            alpha * (tb_px[3] as f32 / 255.0),
+                            tex_w,
+                            tex_h,
+                            titlebar_height,
+                            Size::<i32, Logical>::from((rect.width as i32, titlebar_height as i32)),
+                        );
+                        elements.push(EswmRenderElements::TitlebarClone(elem));
+                    } else if let Some(elem) = crate::border::border_element(
                         &mut renderer,
                         tb_geometry,
                         plan.titlebar,
                         0,
                         tb_px,
                         deco_scale,
-                        decoration_sheen,
+                        0.0,
                     ) {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }

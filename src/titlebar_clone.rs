@@ -1,10 +1,36 @@
-//! Titlebar colour inheritance: pure policy for the blurred top-strip
-//! clone (e20s01). The render element and shader live below this
-//! policy surface; everything here is testable without a GL context.
+//! Titlebar colour inheritance (e20s01): the server-side titlebar
+//! paints a blurred clone of the window's own top rows instead of a
+//! sheen-gradient grey sticker.
+//!
+//! The clone samples the per-window offscreen texture eswm already
+//! captures on every commit (`capture_window_texture` in udev.rs),
+//! so inheriting a colour costs one textured quad — no CPU readback,
+//! no fence wait. The e18s02 spike measured per-window snapshots at
+//! 59ms frames; this module exists so we never pay that toll twice.
+//!
+//! The pure policy (strip height, focus tint, blur step, src rect,
+//! uniform values) is testable without a GL context; the element
+//! wraps a `TextureRenderElement<GlesTexture>` exactly like
+//! `backdrop::BlurElement`, with `titlebar_clone.frag` doing the
+//! blur, hue-preserving luma compression, lift, and corner mask.
 
-use smithay::utils::{Logical, Physical, Rectangle};
+use smithay::backend::renderer::element::{
+    Element, Id, Kind, RenderElement, UnderlyingStorage,
+    texture::{TextureBuffer, TextureRenderElement},
+};
+use smithay::backend::renderer::gles::{
+    GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType,
+};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
+use smithay::backend::renderer::Renderer;
+use smithay::utils::{
+    Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform,
+};
 
+use crate::rounded_surface::AsGlRenderer;
 use crate::rounding::Corners;
+
+static CLONE_SHADER: &str = include_str!("shaders/titlebar_clone.frag");
 
 /// Per-focus chrome tint applied to the sampled strip: sampled luma
 /// `l` is compressed to `luma_base + luma_gain * l` (hue preserved),
@@ -20,13 +46,35 @@ pub struct CloneTint {
     pub lift: f32,
 }
 
+/// Focus tint for a clone: brighter, fully saturated, lifted a
+/// little harder — the focused window gets the good jacket.
+pub fn clone_tint(focused: bool) -> CloneTint {
+    if focused {
+        CloneTint {
+            luma_base: 0.07,
+            luma_gain: 0.27,
+            desaturation: 0.0,
+            lift: 0.06,
+        }
+    } else {
+        CloneTint {
+            luma_base: 0.045,
+            luma_gain: 0.17,
+            desaturation: 0.35,
+            lift: 0.04,
+        }
+    }
+}
+
 /// Rows of the window texture the clone samples: twice the titlebar
 /// height, clamped to a sane band and to the texture itself. A window
 /// shorter than the band clones its whole height — borrowing a
 /// jacket two sizes too big still beats a gradient sticker.
 pub fn clone_strip_height(tex_h: u32, titlebar_h: u32) -> u32 {
-    let _ = (tex_h, titlebar_h);
-    0
+    titlebar_h
+        .saturating_mul(2)
+        .clamp(8, 64)
+        .min(tex_h.max(1))
 }
 
 /// Blur tap spacing in UV units: a wide horizontal smear (28 texture
@@ -35,26 +83,19 @@ pub fn clone_strip_height(tex_h: u32, titlebar_h: u32) -> u32 {
 /// Zero-sized textures step nowhere instead of dividing by zero and
 /// producing NaNs with main-character energy.
 pub fn clone_blur_step(tex_w: u32, tex_h: u32) -> [f32; 2] {
-    let _ = (tex_w, tex_h);
-    [0.0, 0.0]
+    [
+        if tex_w > 0 { 28.0 / tex_w as f32 } else { 0.0 },
+        if tex_h > 0 { 6.0 / tex_h as f32 } else { 0.0 },
+    ]
 }
 
 /// The sampled region: the full-width top strip of the window
 /// texture, in buffer pixels.
 pub fn clone_src_rect(tex_w: u32, tex_h: u32, titlebar_h: u32) -> Rectangle<f64, Logical> {
-    let _ = (tex_w, tex_h, titlebar_h);
-    Rectangle::default()
-}
-
-/// Focus tint for the clone uniforms.
-pub fn clone_tint(focused: bool) -> CloneTint {
-    let _ = focused;
-    CloneTint {
-        luma_base: 0.0,
-        luma_gain: 0.0,
-        desaturation: 0.0,
-        lift: 0.0,
-    }
+    Rectangle::new(
+        Point::from((0.0, 0.0)),
+        Size::from((tex_w as f64, clone_strip_height(tex_h, titlebar_h) as f64)),
+    )
 }
 
 /// Shader inputs for one titlebar clone. Pure, so the derivation can
@@ -85,17 +126,221 @@ pub fn clone_uniforms(
     tex_w: u32,
     tex_h: u32,
 ) -> CloneUniforms {
-    let _ = (geometry, corners, focused, fallback, tex_w, tex_h);
+    let tint = clone_tint(focused);
     CloneUniforms {
-        geo_origin: [0.0, 0.0],
-        geo_size: [0.0, 0.0],
-        corner_radius: [0.0; 4],
-        fallback: [0.0; 3],
-        blur_step: [0.0; 2],
-        luma_base: 0.0,
-        luma_gain: 0.0,
-        desaturation: 0.0,
-        lift: 0.0,
+        geo_origin: [geometry.loc.x as f32, geometry.loc.y as f32],
+        geo_size: [geometry.size.w as f32, geometry.size.h as f32],
+        corner_radius: [
+            corners.tl as f32,
+            corners.tr as f32,
+            corners.br as f32,
+            corners.bl as f32,
+        ],
+        fallback: [
+            fallback[0] as f32 / 255.0,
+            fallback[1] as f32 / 255.0,
+            fallback[2] as f32 / 255.0,
+        ],
+        blur_step: clone_blur_step(tex_w, tex_h),
+        luma_base: tint.luma_base,
+        luma_gain: tint.luma_gain,
+        desaturation: tint.desaturation,
+        lift: tint.lift,
+    }
+}
+
+struct CloneShader(GlesTexProgram);
+
+/// Compile the clone shader once and cache it in the EGL context,
+/// the same place `border.rs` and `backdrop.rs` keep theirs.
+fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
+    if let Some(cached) = renderer
+        .gl_renderer()
+        .egl_context()
+        .user_data()
+        .get::<CloneShader>()
+    {
+        return Some(cached.0.clone());
+    }
+
+    let gl = renderer.gl_renderer();
+    let compiled = gl
+        .compile_custom_texture_shader(
+            CLONE_SHADER,
+            &[
+                UniformName::new("geo_origin", UniformType::_2f),
+                UniformName::new("geo_size", UniformType::_2f),
+                UniformName::new("corner_radius", UniformType::_4f),
+                UniformName::new("fallback", UniformType::_3f),
+                UniformName::new("blur_step", UniformType::_2f),
+                UniformName::new("luma_base", UniformType::_1f),
+                UniformName::new("luma_gain", UniformType::_1f),
+                UniformName::new("desaturation", UniformType::_1f),
+                UniformName::new("lift", UniformType::_1f),
+            ],
+        )
+        .map_err(|err| tracing::warn!(?err, "titlebar clone shader compile failed"))
+        .ok()?;
+
+    gl.egl_context()
+        .user_data()
+        .insert_if_missing(|| CloneShader(compiled.clone()));
+    Some(compiled)
+}
+
+/// The titlebar fill: the window texture's top strip, blurred and
+/// tinted into flat dark chrome, clipped to the titlebar rect.
+/// Concrete over `TextureRenderElement<GlesTexture>` like
+/// `BlurElement`, since the multi-renderer's TextureId is not
+/// `GlesTexture`.
+pub struct TitlebarCloneElement {
+    inner: TextureRenderElement<GlesTexture>,
+    program: Option<GlesTexProgram>,
+    uniforms: Vec<Uniform<'static>>,
+    geometry: Rectangle<i32, Physical>,
+}
+
+impl TitlebarCloneElement {
+    /// `geometry` is the titlebar's final physical rect (the clip);
+    /// `texture` is the window's cached capture, `tex_w`/`tex_h` its
+    /// buffer size, `titlebar_h` the logical titlebar height used to
+    /// size the sampled strip, and `dst_size` the logical size the
+    /// strip stretches over.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new<R: AsGlRenderer>(
+        renderer: &mut R,
+        texture: GlesTexture,
+        geometry: Rectangle<i32, Physical>,
+        corners: Corners,
+        focused: bool,
+        fallback: [u8; 4],
+        alpha: f32,
+        tex_w: u32,
+        tex_h: u32,
+        titlebar_h: u32,
+        dst_size: Size<i32, Logical>,
+    ) -> Self {
+        let program = program(renderer);
+        let u = clone_uniforms(geometry, corners, focused, fallback, tex_w, tex_h);
+        let uniforms = vec![
+            Uniform::new("geo_origin", u.geo_origin),
+            Uniform::new("geo_size", u.geo_size),
+            Uniform::new("corner_radius", u.corner_radius),
+            Uniform::new("fallback", u.fallback),
+            Uniform::new("blur_step", u.blur_step),
+            Uniform::new("luma_base", u.luma_base),
+            Uniform::new("luma_gain", u.luma_gain),
+            Uniform::new("desaturation", u.desaturation),
+            Uniform::new("lift", u.lift),
+        ];
+        let buffer = TextureBuffer::from_texture(
+            renderer.gl_renderer(),
+            texture,
+            1,
+            Transform::Normal,
+            None,
+        );
+        let inner = TextureRenderElement::from_texture_buffer(
+            (geometry.loc.x as f64, geometry.loc.y as f64),
+            &buffer,
+            Some(alpha),
+            Some(clone_src_rect(tex_w, tex_h, titlebar_h)),
+            Some(dst_size),
+            Kind::Unspecified,
+        );
+        Self {
+            inner,
+            program,
+            uniforms,
+            geometry,
+        }
+    }
+}
+
+impl Element for TitlebarCloneElement {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+
+    fn src(&self) -> Rectangle<f64, BufferCoords> {
+        self.inner.src()
+    }
+
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.geometry
+    }
+
+    fn location(&self, _scale: Scale<f64>) -> Point<i32, Physical> {
+        self.geometry.loc
+    }
+
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        // The cached window texture refreshes on commit (the udev
+        // capture path); element damage follows the texture buffer,
+        // same contract as BlurElement.
+        self.inner.damage_since(scale, commit)
+    }
+
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        // Conservative: the fallback blend and corner mask mean no
+        // pixel is guaranteed opaque, so never over-claim occlusion.
+        OpaqueRegions::default()
+    }
+
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl<R: Renderer + AsGlRenderer> RenderElement<R> for TitlebarCloneElement {
+    fn draw(
+        &self,
+        frame: &mut R::Frame<'_, '_>,
+        src: Rectangle<f64, BufferCoords>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), R::Error> {
+        if let Some(program) = self.program.as_ref() {
+            R::gl_frame(frame).override_default_tex_program(program.clone(), self.uniforms.clone());
+        }
+        let result = <TextureRenderElement<GlesTexture> as RenderElement<GlesRenderer>>::draw(
+            &self.inner,
+            R::gl_frame(frame),
+            src,
+            dst,
+            damage,
+            opaque_regions,
+        );
+        R::gl_frame(frame).clear_tex_program_override();
+        if let Err(err) = result {
+            tracing::warn!("titlebar clone draw failed: {err:?}");
+        }
+        Ok(())
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        // The clone shader samples a sub-rect of the window texture;
+        // direct scanout of the full window buffer here would paint
+        // the entire app over its own titlebar. Enthusiasm noted,
+        // scanout declined.
+        None
     }
 }
 

@@ -1182,8 +1182,14 @@ pub struct DecorationConfig {
     /// fully opaque (today's behavior).
     pub window_opacity_active: f32,
     /// Specular sheen strength on border/titlebar decorations (e18s01),
-    /// 0.0..=1.0. 0.0 = flat, as before.
+    /// 0.0..=1.0. 0.0 = flat, as before. Titlebars stopped wearing the
+    /// sheen in e20s01 (flat clone or flat fallback); borders keep it.
     pub decoration_sheen: f32,
+    /// Titlebar fill inherits the window's own top-row colours,
+    /// blurred flat into dark chrome (e20s01). Default true: the bar
+    /// borrows the app's jacket instead of a grey gradient sticker.
+    /// Configured titlebar colours remain the fallback.
+    pub titlebar_inherit_window: bool,
     /// Backdrop blur radius in px for eligible windows (e18s02).
     /// 0.0 = off (today's behavior). Eligibility: listed app_id, or
     /// inactive while `window_opacity_inactive < 1.0`.
@@ -1236,6 +1242,7 @@ impl DecorationConfig {
             window_opacity_inactive: 1.0,
             window_opacity_active: 1.0,
             decoration_sheen: 0.2,
+            titlebar_inherit_window: true,
             backdrop_blur: 0.0,
             blur_app_ids: Vec::new(),
         }
