@@ -6083,6 +6083,28 @@ mod tests {
         );
     }
 
+    // BUG-2026-12-08 follow-up: an already-stolen-for Exclusive
+    // surface must not re-steal on every layer commit (rune-bar's
+    // 1s clock tick kept evicting the terminal within a second of
+    // clicking it); a locked game pointer is never evicted.
+    #[test]
+    fn exclusive_steal_only_for_new_candidate() {
+        assert!(should_steal_exclusive(Some(&1u32), None, false), "first steal");
+        assert!(
+            !should_steal_exclusive(Some(&1u32), Some(&1u32), false),
+            "same candidate must not re-steal"
+        );
+        assert!(
+            should_steal_exclusive(Some(&2u32), Some(&1u32), false),
+            "a different Exclusive surface steals"
+        );
+        assert!(
+            !should_steal_exclusive(Some(&2u32), None, true),
+            "pointer-locked game keeps the keyboard"
+        );
+        assert!(!should_steal_exclusive(None, Some(&1u32), false));
+    }
+
     // e06s04t1: wl_data_device set/get selection — clipboard tracked per seat.
     #[test]
     fn data_device_selection_tracks_clipboard_per_seat() {
