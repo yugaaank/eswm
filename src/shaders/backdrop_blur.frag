@@ -115,13 +115,16 @@ void main() {
     vec2 uv = clamp(v_coords, 0.001, 0.999);
     // Refraction: sample pulled toward the center near the rim,
     // like light bending through a thick glass edge. Quadratic in
-    // edge so the bend concentrates at the border itself.
-    float refr_px = refraction_strength * refraction_spread * rim * band * 0.6;
+    // edge so the bend concentrates at the border itself. The pull
+    // is in absolute pixels, NOT scaled by the band: a 36px bar
+    // strip must bend as visibly as a tall window, or the lens
+    // effect vanishes with min(size).
+    float refr_px = refraction_strength * refraction_spread * rim * 26.0;
     vec2 sample_uv = clamp(uv + to_center * refr_px / max(geo_size, vec2(1.0)), 0.001, 0.999);
 
     vec4 color;
     if (chromatic_aberration > 0.001 && edge > 0.001) {
-        vec2 off = to_center * (chromatic_aberration * rim * band * 0.25) / max(geo_size, vec2(1.0));
+        vec2 off = to_center * (chromatic_aberration * rim * 10.0) / max(geo_size, vec2(1.0));
         vec4 mid = blur_sample(sample_uv);
         color = vec4(
             blur_sample(clamp(sample_uv + off, 0.001, 0.999)).r,
