@@ -251,6 +251,14 @@ pub struct UdevData {
     backdrop_blur_mid_texture: Option<GlesTexture>,
     backdrop_blur_size: Size<i32, Physical>,
     backdrop_blurred_key: crate::backdrop::BackdropKey,
+    /// e22s04 xray: layers-only snapshot + its blur pair/key.
+    backdrop_xray_texture: Option<GlesTexture>,
+    backdrop_xray_blur_texture: Option<GlesTexture>,
+    backdrop_xray_blur_mid_texture: Option<GlesTexture>,
+    backdrop_xray_size: Size<i32, Physical>,
+    backdrop_xray_blur_size: Size<i32, Physical>,
+    backdrop_xray_key: crate::backdrop::BackdropKey,
+    backdrop_xray_blurred_key: crate::backdrop::BackdropKey,
     /// Every libinput device seen since startup, kept so a config
     /// reload can re-apply input settings (e21s01) instead of waiting
     /// for a replug. Pruned on DeviceRemoved.
@@ -598,6 +606,13 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_blur_mid_texture: None,
         backdrop_blur_size: Size::from((0, 0)),
         backdrop_blurred_key: crate::backdrop::BackdropKey::default(),
+        backdrop_xray_texture: None,
+        backdrop_xray_blur_texture: None,
+        backdrop_xray_blur_mid_texture: None,
+        backdrop_xray_size: Size::from((0, 0)),
+        backdrop_xray_blur_size: Size::from((0, 0)),
+        backdrop_xray_key: crate::backdrop::BackdropKey::default(),
+        backdrop_xray_blurred_key: crate::backdrop::BackdropKey::default(),
         input_devices: Vec::new(),
     };
 
@@ -1493,6 +1508,17 @@ pub(crate) fn flipped_motion_delta(delta: (f64, f64), flip_x: bool, flip_y: bool
         if flip_x { -delta.0 } else { delta.0 },
         if flip_y { -delta.1 } else { delta.1 },
     )
+}
+
+/// e22s04: the backdrop element's alpha when self-sampling — the
+/// complement of the own-content share. Out-of-range clamps; NaN
+/// means "no self-sample" (full backdrop), never a NaN alpha.
+pub(crate) fn backdrop_alpha_for_self_sample(self_sample: f32) -> f32 {
+    if self_sample.is_finite() {
+        1.0 - self_sample.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 /// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
@@ -4302,6 +4328,16 @@ impl State {
         let decoration_sheen = dec.decoration_sheen;
         let titlebar_inherit_window = dec.titlebar_inherit_window;
         let backdrop_blur = dec.backdrop_blur;
+        // e22s04: does anything resolve to xray this frame? (global,
+        // theme variants, or any preset) — gates the second snapshot.
+        let glass_any_xray = dec.glass_xray
+            || dec.glass_dark.xray.unwrap_or(false)
+            || dec.glass_light.xray.unwrap_or(false)
+            || dec.glass_presets.values().any(|preset| {
+                preset.shared.xray.unwrap_or(false)
+                    || preset.dark.xray.unwrap_or(false)
+                    || preset.light.xray.unwrap_or(false)
+            });
         // e22s03: per-namespace layer glass resolved once (settings
         // only; the texture comes from the previous frame's snapshot
         // in the layer loop below — one frame of lag, same class as
@@ -4496,6 +4532,9 @@ impl State {
         let mut backdrop_texture: Option<GlesTexture> = None;
         // e22s02: 0.0 when the pre-blurred snapshot is sampled.
         let mut composite_blur_radius = backdrop_blur;
+        // e22s04: this frame's xray key (layers-only), set in the
+        // snapshot refresh below when any window is eligible.
+        let mut frame_xray_key = crate::backdrop::BackdropKey::default();
         if backdrop_blur > 0.0 {
             for t in &placed {
                 let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
@@ -4609,6 +4648,72 @@ impl State {
                     composite_blur_radius = 0.0;
                 } else {
                     backdrop_texture = udev.backdrop_texture.clone();
+                }
+                // e22s04: xray snapshot (below-band layers only)
+                // under its own key, blurred with the same two
+                // shared passes. Windows under xray glass show only
+                // wallpaper/layers through it.
+                frame_xray_key = crate::backdrop::BackdropKey {
+                    windows: Vec::new(),
+                    layers: key.layers.clone(),
+                };
+                if glass_any_xray
+                    && (udev.backdrop_xray_texture.is_none()
+                        || crate::backdrop::backdrop_needs_refresh(
+                            &udev.backdrop_xray_key,
+                            &frame_xray_key,
+                        ))
+                {
+                    let mut below_xray: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
+                        Vec::new();
+                    for (surf, loc, _size) in &below_layer_surfaces {
+                        below_xray.push((
+                            surf.clone(),
+                            Point::from((
+                                (loc.x as f64 * deco_scale).round() as i32,
+                                (loc.y as f64 * deco_scale).round() as i32,
+                            )),
+                            Scale { x: deco_scale, y: deco_scale },
+                        ));
+                    }
+                    if below_xray.is_empty() {
+                        udev.backdrop_xray_texture = None;
+                    } else {
+                        snapshot_shared_backdrop(
+                            &mut renderer,
+                            &mut udev.backdrop_xray_texture,
+                            &mut udev.backdrop_xray_size,
+                            out_size,
+                            &below_xray,
+                        );
+                        let pass_radius = backdrop_blur
+                            / crate::backdrop::BACKDROP_DOWNSCALE as f32
+                            / 2.0;
+                        if pass_radius > 0.0
+                            && let Some(snap) = udev.backdrop_xray_texture.clone()
+                        {
+                            let tex_size = udev.backdrop_xray_size;
+                            if let Some(mid) = crate::backdrop::blur_texture_pass(
+                                &mut renderer,
+                                snap,
+                                &mut udev.backdrop_xray_blur_mid_texture,
+                                &mut udev.backdrop_xray_blur_size,
+                                tex_size,
+                                pass_radius,
+                            ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
+                                &mut renderer,
+                                mid,
+                                &mut udev.backdrop_xray_blur_texture,
+                                &mut udev.backdrop_xray_blur_size,
+                                tex_size,
+                                pass_radius,
+                            ) {
+                                let _ = blurred;
+                                udev.backdrop_xray_blurred_key = frame_xray_key.clone();
+                            }
+                        }
+                    }
+                    udev.backdrop_xray_key = frame_xray_key.clone();
                 }
             }
         }
@@ -5007,7 +5112,84 @@ impl State {
                         ((rect.height as f64 * deco_scale).round() as i32).max(1),
                     ));
                     let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
-                    if let Some(backdrop_tex) = backdrop_texture.clone() {
+                    // e22s03: per-app preset selection.
+                    let app_id = self
+                        .wm
+                        .window(*id)
+                        .map(|w| w.app_id.clone())
+                        .unwrap_or_default();
+                    let glass_settings = {
+                        let dec = self.decoration.borrow();
+                        crate::lua_state::resolve_glass(&dec, Some(&app_id))
+                    };
+                    let corners = crate::rounding::ring_plan_with_bottom(
+                        corner_radius,
+                        bottom_radius,
+                        win_border,
+                        titlebar_height,
+                        false,
+                        false,
+                    )
+                    .outer;
+                    // e22s04: xray windows sample the layers-only
+                    // snapshot; everyone else the shared one.
+                    let (window_tex, window_radius) = if glass_settings.xray {
+                        if udev.backdrop_xray_blurred_key == frame_xray_key
+                            && let Some(tex) = udev.backdrop_xray_blur_texture.clone()
+                        {
+                            (Some(tex), 0.0)
+                        } else {
+                            (udev.backdrop_xray_texture.clone(), backdrop_blur)
+                        }
+                    } else {
+                        (backdrop_texture.clone(), composite_blur_radius)
+                    };
+                    if let Some(backdrop_tex) = window_tex {
+                        // e22s04 self-sample: the window's own blurred
+                        // content goes UNDER the backdrop element
+                        // (pushed first = drawn below it), and the
+                        // backdrop alpha drops to the complement so
+                        // premultiplied blending yields
+                        // backdrop*(1-self) + own*self.
+                        let mut backdrop_alpha = 1.0f32;
+                        if glass_settings.self_sample > 0.0
+                            && let Some(own_tex) = udev
+                                .cached_window_textures
+                                .borrow()
+                                .get(id)
+                                .map(|cached| cached.texture.clone())
+                        {
+                            let own_buffer = TextureBuffer::from_texture(
+                                renderer.gl_renderer(),
+                                own_tex,
+                                1,
+                                Transform::Normal,
+                                None,
+                            );
+                            let own_inner = TextureRenderElement::from_texture_buffer(
+                                (win_loc.x as f64, win_loc.y as f64),
+                                &own_buffer,
+                                Some(1.0),
+                                None,
+                                Some(Size::<i32, Logical>::from((
+                                    rect.width as i32,
+                                    rect.height as i32,
+                                ))),
+                                Kind::Unspecified,
+                            );
+                            let own_elem = crate::backdrop::BlurElement::new(
+                                &mut renderer,
+                                own_inner,
+                                Rectangle::new(win_loc, win_size),
+                                corners,
+                                backdrop_blur,
+                                &glass_settings,
+                            );
+                            elements.push(EswmRenderElements::Backdrop(own_elem));
+                            backdrop_alpha = backdrop_alpha_for_self_sample(
+                                glass_settings.self_sample as f32,
+                            );
+                        }
                         let src_rect = Rectangle::<f64, Logical>::new(
                             Point::from((
                                 win_loc.x as f64 / ds,
@@ -5028,7 +5210,7 @@ impl State {
                         let tex_elem = TextureRenderElement::from_texture_buffer(
                             (win_loc.x as f64, win_loc.y as f64),
                             &buffer,
-                            Some(1.0),
+                            Some(backdrop_alpha),
                             Some(src_rect),
                             Some(Size::<i32, Logical>::from((
                                 rect.width as i32,
@@ -5036,31 +5218,12 @@ impl State {
                             ))),
                             Kind::Unspecified,
                         );
-                        let corners = crate::rounding::ring_plan_with_bottom(
-                            corner_radius,
-                            bottom_radius,
-                            win_border,
-                            titlebar_height,
-                            false,
-                            false,
-                        )
-                        .outer;
-                        // e22s03: per-app preset selection.
-                        let app_id = self
-                            .wm
-                            .window(*id)
-                            .map(|w| w.app_id.clone())
-                            .unwrap_or_default();
-                        let glass_settings = {
-                            let dec = self.decoration.borrow();
-                            crate::lua_state::resolve_glass(&dec, Some(&app_id))
-                        };
                         let blur_elem = crate::backdrop::BlurElement::new(
                             &mut renderer,
                             tex_elem,
                             Rectangle::new(win_loc, win_size),
                             corners,
-                            composite_blur_radius,
+                            window_radius,
                             &glass_settings,
                         );
                         elements.push(EswmRenderElements::Backdrop(blur_elem));

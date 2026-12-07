@@ -1213,6 +1213,9 @@ pub struct DecorationConfig {
     pub glass_chromatic: f32,
     pub glass_refraction: f32,
     pub glass_refraction_spread: f32,
+    /// e22s04: own-content mixing share and wallpaper-only backdrop.
+    pub glass_self_sample: f32,
+    pub glass_xray: bool,
     /// e22s03: theme variants and named presets over the globals.
     pub glass_theme: GlassTheme,
     pub glass_default_preset: String,
@@ -1251,6 +1254,8 @@ pub struct GlassValues {
     pub chromatic: Option<f32>,
     pub refraction: Option<f32>,
     pub refraction_spread: Option<f32>,
+    pub self_sample: Option<f32>,
+    pub xray: Option<bool>,
 }
 
 /// A named glass look (e22s03): shared values plus per-theme
@@ -1324,6 +1329,8 @@ impl DecorationConfig {
             glass_chromatic: 0.0,
             glass_refraction: 0.0,
             glass_refraction_spread: 1.0,
+            glass_self_sample: 0.0,
+            glass_xray: false,
             glass_theme: GlassTheme::Dark,
             glass_default_preset: String::new(),
             glass_dark: GlassValues::default(),

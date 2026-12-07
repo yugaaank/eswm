@@ -125,6 +125,8 @@ pub struct GlassSettings {
     pub chromatic: f64,
     pub refraction: f64,
     pub refraction_spread: f64,
+    pub self_sample: f64,
+    pub xray: bool,
 }
 
 impl Default for GlassSettings {
@@ -144,6 +146,8 @@ impl Default for GlassSettings {
             chromatic: 0.0,
             refraction: 0.0,
             refraction_spread: 1.0,
+            self_sample: 0.0,
+            xray: false,
         }
     }
 }
@@ -180,6 +184,8 @@ pub fn resolve_glass_preset(
         chromatic: config.glass_chromatic as f64,
         refraction: config.glass_refraction as f64,
         refraction_spread: config.glass_refraction_spread as f64,
+        self_sample: config.glass_self_sample as f64,
+        xray: config.glass_xray,
     };
     let theme = config.glass_theme;
     for preset in glass_preset_chain(config, preset_name) {
@@ -276,6 +282,12 @@ fn apply_glass_values(out: &mut GlassSettings, values: &crate::wm::GlassValues) 
     }
     if let Some(v) = values.refraction_spread {
         out.refraction_spread = v as f64;
+    }
+    if let Some(v) = values.self_sample {
+        out.self_sample = v as f64;
+    }
+    if let Some(v) = values.xray {
+        out.xray = v;
     }
 }
 
@@ -666,6 +678,8 @@ struct ConfigValues {
     glass_refraction_spread: Option<f64>,
     glass_theme: Option<crate::wm::GlassTheme>,
     glass_default_preset: Option<String>,
+    glass_self_sample: Option<f64>,
+    glass_xray: Option<bool>,
     glass_dark: Option<crate::wm::GlassValues>,
     glass_light: Option<crate::wm::GlassValues>,
     glass_presets: Option<HashMap<String, crate::wm::GlassPreset>>,
@@ -755,7 +769,7 @@ fn config_bool(table: &Table, key: &str) -> Result<Option<bool>, mlua::Error> {
 const GLASS_VALUE_KEYS: &[&str] = &[
     "tint", "brightness", "contrast", "saturation", "vibrancy", "adaptive_dim",
     "adaptive_boost", "noise", "fresnel", "specular", "specular_angle", "chromatic",
-    "refraction", "refraction_spread",
+    "refraction", "refraction_spread", "self_sample", "xray",
 ];
 
 /// Optional glass values from one table (e22s03): theme variants and
@@ -799,6 +813,8 @@ fn parse_glass_values(
         chromatic: bounded("chromatic", 0.0, 1.0)?,
         refraction: bounded("refraction", 0.0, 1.0)?,
         refraction_spread: bounded("refraction_spread", 0.0, 1.0)?,
+        self_sample: bounded("self_sample", 0.0, 1.0)?,
+        xray: config_bool(table, "xray")?,
     })
 }
 
@@ -1341,7 +1357,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 "tint", "brightness", "contrast", "saturation", "vibrancy",
                 "adaptive_dim", "adaptive_boost", "noise", "fresnel", "specular",
                 "specular_angle", "chromatic", "refraction", "refraction_spread",
-                "theme", "default_preset", "dark", "light",
+                "theme", "default_preset", "dark", "light", "self_sample", "xray",
             ],
             "glass.",
         )?;
@@ -1371,6 +1387,8 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         values.glass_chromatic = bounded("chromatic", 0.0, 1.0)?;
         values.glass_refraction = bounded("refraction", 0.0, 1.0)?;
         values.glass_refraction_spread = bounded("refraction_spread", 0.0, 1.0)?;
+        values.glass_self_sample = bounded("self_sample", 0.0, 1.0)?;
+        values.glass_xray = config_bool(&glass, "xray")?;
         values.glass_specular_angle = config_number(&glass, "specular_angle")?;
         if let Some(angle) = values.glass_specular_angle
             && !angle.is_finite()
@@ -1632,6 +1650,8 @@ fn apply_config_values(
     if let Some(v) = values.glass_chromatic { dec.glass_chromatic = v as f32; }
     if let Some(v) = values.glass_refraction { dec.glass_refraction = v as f32; }
     if let Some(v) = values.glass_refraction_spread { dec.glass_refraction_spread = v as f32; }
+    if let Some(v) = values.glass_self_sample { dec.glass_self_sample = v as f32; }
+    if let Some(v) = values.glass_xray { dec.glass_xray = v; }
     if let Some(v) = values.glass_theme { dec.glass_theme = v; }
     if let Some(v) = values.glass_default_preset { dec.glass_default_preset = v; }
     if let Some(v) = values.glass_dark { dec.glass_dark = v; }
@@ -2169,6 +2189,15 @@ pub fn register_api(
         glass_num_setter(&dsp_table, "set_glass_chromatic", |d, v| d.glass_chromatic = v, 0.0, 1.0)?;
         glass_num_setter(&dsp_table, "set_glass_refraction", |d, v| d.glass_refraction = v, 0.0, 1.0)?;
         glass_num_setter(&dsp_table, "set_glass_refraction_spread", |d, v| d.glass_refraction_spread = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_self_sample", |d, v| d.glass_self_sample = v, 0.0, 1.0)?;
+    }
+    {
+        let decoration = decoration.clone();
+        let setter = lua.create_function(move |_, value: bool| -> Result<(), mlua::Error> {
+            decoration.borrow_mut().glass_xray = value;
+            Ok(())
+        })?;
+        dsp_table.set("set_glass_xray", setter)?;
     }
     // e21s02: keyboard setters. Layout must be non-empty; repeats are
     // range-checked like every other numeric knob in this file.

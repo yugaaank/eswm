@@ -9,7 +9,7 @@ tasks:
   verify: 'cargo test --bin eswm self_sample_alpha_complements && cargo test --bin eswm config_glass_self_xray_validates'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, self-sample, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm self_sample_alpha_complements && cargo test --bin eswm config_glass_self_xray_validates && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, self-sample, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: 'cargo test --bin eswm self_sample_alpha_complements && cargo test && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, udev, tdd-green]
@@ -36,7 +36,7 @@ tasks:
   verify: 'grep -q self_sample README.md && cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py && glslangValidator -S frag src/shaders/backdrop_blur.frag'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, docs]
