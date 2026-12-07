@@ -63,7 +63,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e20-titlebar-inherit-window, preflight]
