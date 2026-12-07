@@ -1092,3 +1092,33 @@ bug-2026-12-07-glass-white-wash:
   verify: |
     glslangValidator -S frag src/shaders/backdrop_blur.frag;
     cargo test green. Live visual UAT pending operator.
+
+bug-2026-12-07-glass-xray-look:
+  id: bug-2026-12-07-glass-xray-look
+  title: Transparent terminals follow xray (shared snapshot excludes frosted windows, so glass shows wallpaper only)
+  severity: medium
+  status: fixed
+  reported_by: operator
+  date: "2026-12-07"
+  fixed_in: local-branch e19-protocol-parity
+  file: specs/bugs/BUG-2026-12-07-GLASS-XRAY-LOOK.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-07-GLASS-XRAY-LOOK.md
+  description: |
+    Operator: transparent terminal windows behave as xray — other
+    windows behind them vanish, only wallpaper shows through the
+    glass. Root cause: the shared snapshot excludes frosted
+    windows from its sources (self-ghost avoidance); with all-apps
+    glass eligibility + dimmed inactive opacity, every window is
+    excluded, leaving wallpaper/layers only in the texture.
+  fix_plan: |
+    Per-window private backdrop for windows overlapping another
+    window: below-stack (excluding self) rendered into that
+    window's own downscaled cache, keyed by below-stack commits,
+    blurred with the same two shared passes; pruned on close.
+    Non-overlapping windows keep the shared snapshot.
+  verify: |
+    cargo test --bin eswm overlapping_below_windows;
+    full suite 472 green, clippy baseline. Live UAT pending
+    operator (terminal over window shows it blurred through).

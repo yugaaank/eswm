@@ -259,10 +259,28 @@ pub struct UdevData {
     backdrop_xray_blur_size: Size<i32, Physical>,
     backdrop_xray_key: crate::backdrop::BackdropKey,
     backdrop_xray_blurred_key: crate::backdrop::BackdropKey,
+    /// BUG-2026-12-07: private backdrops for windows overlapping
+    /// another window (below-stack excluding self), keyed per window.
+    per_window_backdrops: HashMap<wm::WindowId, PerWindowBackdrop>,
+
     /// Every libinput device seen since startup, kept so a config
     /// reload can re-apply input settings (e21s01) instead of waiting
     /// for a replug. Pruned on DeviceRemoved.
     input_devices: Vec<StoredInputDevice>,
+}
+
+/// One window's private backdrop cache (BUG-2026-12-07-GLASS-XRAY-LOOK):
+/// the below-stack snapshot excluding the window itself, plus its
+/// two-pass blur, keyed by the below-stack `BackdropKey`.
+#[derive(Default)]
+struct PerWindowBackdrop {
+    key: crate::backdrop::BackdropKey,
+    blurred_key: crate::backdrop::BackdropKey,
+    texture: Option<GlesTexture>,
+    blur_texture: Option<GlesTexture>,
+    blur_mid_texture: Option<GlesTexture>,
+    size: Size<i32, Physical>,
+    blur_size: Size<i32, Physical>,
 }
 
 /// A connected libinput device plus the facts the generic event path
@@ -613,6 +631,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_xray_blur_size: Size::from((0, 0)),
         backdrop_xray_key: crate::backdrop::BackdropKey::default(),
         backdrop_xray_blurred_key: crate::backdrop::BackdropKey::default(),
+        per_window_backdrops: HashMap::new(),
         input_devices: Vec::new(),
     };
 
@@ -1519,6 +1538,32 @@ pub(crate) fn backdrop_alpha_for_self_sample(self_sample: f32) -> f32 {
     } else {
         1.0
     }
+}
+
+/// BUG-2026-12-07-GLASS-XRAY-LOOK: ids of windows *below* `target`
+/// in stack order (top-first slice) whose titlebar-expanded rects
+/// overlap the target's. Only those windows can show through its
+/// glass, so only those belong in its private backdrop.
+pub(crate) fn overlapping_below_windows(
+    stack: &[(wm::WindowId, wm::Rect)],
+    target: wm::WindowId,
+    titlebar_height: u32,
+) -> Vec<wm::WindowId> {
+    let Some(pos) = stack.iter().position(|(id, _)| *id == target) else {
+        return Vec::new();
+    };
+    let expanded = |rect: wm::Rect| {
+        let tb = titlebar_height as i32;
+        (rect.x, rect.y - tb, rect.x + rect.width as i32, rect.y + rect.height as i32)
+    };
+    let (tx0, ty0, tx1, ty1) = expanded(stack[pos].1);
+    stack[pos + 1..]
+        .iter()
+        .filter_map(|(id, rect)| {
+            let (x0, y0, x1, y1) = expanded(*rect);
+            (x0 < tx1 && tx0 < x1 && y0 < ty1 && ty0 < y1).then_some(*id)
+        })
+        .collect()
 }
 
 /// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
@@ -3741,6 +3786,106 @@ impl State {
         }
     }
 
+    /// BUG-2026-12-07-GLASS-XRAY-LOOK: refresh (or reuse) one
+    /// window's private backdrop — the below-stack snapshot
+    /// excluding the window itself, blurred with the same two
+    /// shared passes. Returns the texture to sample plus the
+    /// per-window tap radius (0.0 when the pre-blurred pair hit).
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_per_window_backdrop(
+        backdrops: &mut HashMap<wm::WindowId, PerWindowBackdrop>,
+        wm: &wm::WindowManager,
+        renderer: &mut UdevRenderer<'_>,
+        id: wm::WindowId,
+        below_ids: &[wm::WindowId],
+        placed: &[crate::PlacedWindow],
+        below_layers: &[BelowLayerSurface],
+        deco_scale: f64,
+        out_size: Size<i32, Physical>,
+        backdrop_blur: f32,
+    ) -> Option<(GlesTexture, f32)> {
+        let mut key = crate::backdrop::BackdropKey::default();
+        for t in placed.iter().filter(|t| below_ids.contains(&t.3)) {
+            let commit = wm
+                .window(t.3)
+                .map(|w| w.surface_commit_seq)
+                .unwrap_or(0);
+            key.windows
+                .push((t.3, commit, t.1, t.2, t.5.width as i32, t.5.height as i32));
+        }
+        for (surf, loc, size) in below_layers {
+            key.layers
+                .push((surf.id().protocol_id(), loc.x, loc.y, size.w, size.h));
+        }
+        let entry = backdrops.entry(id).or_default();
+        if entry.texture.is_none() || entry.key != key {
+            let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> = Vec::new();
+            for t in placed.iter().filter(|t| below_ids.contains(&t.3)) {
+                below.push((
+                    t.0.clone(),
+                    Point::from((
+                        (t.1 as f64 * deco_scale).round() as i32,
+                        (t.2 as f64 * deco_scale).round() as i32,
+                    )),
+                    Scale {
+                        x: t.6.0 * t.7.scale as f64 * deco_scale,
+                        y: t.6.1 * t.7.scale as f64 * deco_scale,
+                    },
+                ));
+            }
+            for (surf, loc, _size) in below_layers {
+                below.push((
+                    surf.clone(),
+                    Point::from((
+                        (loc.x as f64 * deco_scale).round() as i32,
+                        (loc.y as f64 * deco_scale).round() as i32,
+                    )),
+                    Scale { x: deco_scale, y: deco_scale },
+                ));
+            }
+            snapshot_shared_backdrop(
+                renderer,
+                &mut entry.texture,
+                &mut entry.size,
+                out_size,
+                &below,
+            );
+            entry.key = key.clone();
+            entry.blurred_key = crate::backdrop::BackdropKey::default();
+            let pass_radius =
+                backdrop_blur / crate::backdrop::BACKDROP_DOWNSCALE as f32 / 2.0;
+            if pass_radius > 0.0
+                && let Some(snap) = entry.texture.clone()
+            {
+                let tex_size = entry.size;
+                if let Some(mid) = crate::backdrop::blur_texture_pass(
+                    renderer,
+                    snap,
+                    &mut entry.blur_mid_texture,
+                    &mut entry.blur_size,
+                    tex_size,
+                    pass_radius,
+                ) && let Some(_blurred) = crate::backdrop::blur_texture_pass(
+                    renderer,
+                    mid,
+                    &mut entry.blur_texture,
+                    &mut entry.blur_size,
+                    tex_size,
+                    pass_radius,
+                ) {
+                    entry.blurred_key = key.clone();
+                }
+            }
+        }
+        if entry.blurred_key == key
+            && let Some(tex) = entry.blur_texture.clone()
+        {
+            Some((tex, 0.0))
+        } else {
+            entry.texture.clone().map(|tex| (tex, backdrop_blur))
+        }
+    }
+
     /// Apply configured scales to outputs created before the Lua config was
     /// loaded (e08s03t5). Hotplugged outputs get their scale at setup instead.
     /// BUG-2026-12-06: a scale change also recomputes the WM's LOGICAL
@@ -4545,6 +4690,11 @@ impl State {
             // and the focused window never contributes either way.
             let mut snapshot_excluded: std::collections::HashSet<wm::WindowId> =
                 std::collections::HashSet::new();
+            // BUG-2026-12-07: drop private backdrops of closed windows.
+            let placed_ids: std::collections::HashSet<wm::WindowId> =
+                placed.iter().map(|t| t.3).collect();
+            udev.per_window_backdrops
+                .retain(|wid, _| placed_ids.contains(wid));
             for t in &placed {
                 blur_eligible.insert(t.3);
                 let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
@@ -5143,7 +5293,7 @@ impl State {
                     .outer;
                     // e22s04: xray windows sample the layers-only
                     // snapshot; everyone else the shared one.
-                    let (window_tex, window_radius) = if glass_settings.xray {
+                    let (mut window_tex, mut window_radius) = if glass_settings.xray {
                         if udev.backdrop_xray_blurred_key == frame_xray_key
                             && let Some(tex) = udev.backdrop_xray_blur_texture.clone()
                         {
@@ -5154,6 +5304,35 @@ impl State {
                     } else {
                         (backdrop_texture.clone(), composite_blur_radius)
                     };
+                    // BUG-2026-12-07-GLASS-XRAY-LOOK: a window
+                    // overlapping another gets a private backdrop
+                    // (below-stack excluding itself) instead of the
+                    // shared snapshot, whose source exclusion would
+                    // otherwise make it look xray (wallpaper-only).
+                    if !glass_settings.xray {
+                        let stack: Vec<(wm::WindowId, wm::Rect)> =
+                            placed.iter().map(|t| (t.3, t.7.visual_rect)).collect();
+                        let below_ids =
+                            overlapping_below_windows(&stack, *id, titlebar_height);
+                        if !below_ids.is_empty()
+                            && let Some(out_size) = mode_size
+                            && let Some((tex, radius)) = Self::refresh_per_window_backdrop(
+                                &mut udev.per_window_backdrops,
+                                &self.wm,
+                                &mut renderer,
+                                *id,
+                                &below_ids,
+                                &placed,
+                                &below_layer_surfaces,
+                                deco_scale,
+                                out_size,
+                                backdrop_blur,
+                            )
+                        {
+                            window_tex = Some(tex);
+                            window_radius = radius;
+                        }
+                    }
                     if let Some(backdrop_tex) = window_tex {
                         // e22s04 self-sample: the window's own blurred
                         // content goes UNDER the backdrop element
