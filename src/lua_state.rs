@@ -1846,6 +1846,45 @@ mod tests {
     }
 
     #[test]
+    fn config_titlebar_inherit_window_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        assert!(
+            decoration.borrow().titlebar_inherit_window,
+            "titlebars inherit by default (e20s01)"
+        );
+
+        lua.load(r#"es.config { titlebar_inherit_window = false }"#)
+            .exec()
+            .expect("inherit toggle must apply");
+        assert!(!decoration.borrow().titlebar_inherit_window);
+
+        // Wrong type fails by key name and changes nothing.
+        let err = lua
+            .load(r#"es.config { titlebar_inherit_window = "yes" }"#)
+            .exec()
+            .expect_err("a string is not a toggle");
+        assert!(
+            err.to_string().contains("titlebar_inherit_window"),
+            "error must name the key: {err}"
+        );
+        assert!(!decoration.borrow().titlebar_inherit_window);
+
+        // Imperative setter covers the same knob both ways.
+        lua.load(r#"es.dsp.set_titlebar_inherit_window(true)"#)
+            .exec()
+            .expect("dsp inherit setter");
+        assert!(decoration.borrow().titlebar_inherit_window);
+        lua.load(r#"es.dsp.set_titlebar_inherit_window(false)"#)
+            .exec()
+            .expect("dsp inherit setter");
+        assert!(!decoration.borrow().titlebar_inherit_window);
+        assert!(
+            lua.load(r#"es.dsp.set_titlebar_inherit_window("yes")"#).exec().is_err(),
+            "dsp setter takes a boolean"
+        );
+    }
+
+    #[test]
     fn config_layer_shadow_skip_validates_and_applies() {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
         assert_eq!(
