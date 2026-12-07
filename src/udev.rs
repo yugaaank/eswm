@@ -2870,23 +2870,17 @@ impl State {
                             udev.last_mods = *mods;
                         }
                         // BUG-2026-12-08 diagnostics: every press with
-                        // its mods and both focus views (smithay's
-                        // current wl_keyboard focus vs the WM's).
-                        if pressed {
-                            let focus_id = state
-                                .seat
-                                .get_keyboard()
-                                .and_then(|kbd| kbd.current_focus())
-                                .and_then(|surf| crate::window_id_of(&surf));
-                            tracing::info!(
-                                "kbd press keycode={key_code_u32} logo={} ctrl={} alt={} shift={} focus={focus_id:?} wm_focused={:?}",
-                                mods.logo,
-                                mods.ctrl,
-                                mods.alt,
-                                mods.shift,
-                                state.wm.focused_id()
-                            );
-                        }
+                        // its keysym, outcome, mods and both focus
+                        // views (smithay's current wl_keyboard focus
+                        // vs the WM's). One session of this names the
+                        // culprit: intercept = bind collision,
+                        // forward+focus = client-side, no line at all
+                        // = key never reaches the compositor.
+                        let focus_id = state
+                            .seat
+                            .get_keyboard()
+                            .and_then(|kbd| kbd.current_focus())
+                            .and_then(|surf| crate::window_id_of(&surf));
                         let mut intercepted = state
                             .udev
                             .as_mut()
@@ -2895,6 +2889,25 @@ impl State {
                         let result = key_filter_result(&mut intercepted, key_code_u32, pressed, || {
                             process_shortcut(state, mods, keysym)
                         });
+                        if pressed {
+                            let raw_sym = keysym
+                                .raw_latin_sym_or_raw_current_sym()
+                                .map(|sym| sym.raw())
+                                .unwrap_or(0);
+                            let outcome = if matches!(result, FilterResult::Forward) {
+                                "forward"
+                            } else {
+                                "intercept"
+                            };
+                            tracing::info!(
+                                "kbd press keycode={key_code_u32} keysym={raw_sym:#06x} {outcome} logo={} ctrl={} alt={} shift={} focus={focus_id:?} wm_focused={:?}",
+                                mods.logo,
+                                mods.ctrl,
+                                mods.alt,
+                                mods.shift,
+                                state.wm.focused_id()
+                            );
+                        }
                         // BUG-2026-12-08 diagnostics: keybinds alive but
                         // typing dead — surface the two silent failure
                         // modes (no focus target, stuck modifiers).
