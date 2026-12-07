@@ -222,6 +222,30 @@ es.config {
 `es.dsp.set_kb_layout("de")`, `es.dsp.set_repeat_rate(40)` and friends
 cover the same knobs imperatively.
 
+### Liquid glass
+
+Translucent windows (inactive-dimmed or listed in `blur_app_ids`) wear a
+frosted backdrop. `backdrop_blur` sets its radius in px; the `glass`
+table adds the optical terms (all default to today's plain frost):
+
+```lua
+es.config {
+  glass = {
+    tint = { 136, 153, 170, 0 },  -- RRGGBBAA, alpha = strength
+    brightness = 1.0, contrast = 1.0, saturation = 1.0, vibrancy = 0.0,
+    adaptive_dim = 0.0, adaptive_boost = 0.0,
+    noise = 0.0,                  -- frosted grain
+    fresnel = 0.0,                -- rim glow
+    specular = 0.0, specular_angle = 0,  -- degrees clockwise from top
+    chromatic = 0.0,              -- edge spectral split
+    refraction = 0.0, refraction_spread = 1.0,
+  },
+}
+```
+
+`es.dsp.set_glass_tint(200, 80, 80, 120)` and `es.dsp.set_glass_fresnel(0.7)`
+cover the same knobs imperatively.
+
 ### Run arbitrary commands on keypress
 
 Bind a key to any shell command via `es.bind_cmd("modifiers+key", "command")`:
