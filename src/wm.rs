@@ -1216,6 +1216,9 @@ pub struct DecorationConfig {
     /// e22s04: own-content mixing share and wallpaper-only backdrop.
     pub glass_self_sample: f32,
     pub glass_xray: bool,
+    /// E22 follow-up: bevel lit-line strength + light angle (deg).
+    pub glass_bevel: f32,
+    pub glass_bevel_angle: f32,
     /// e22s03: theme variants and named presets over the globals.
     pub glass_theme: GlassTheme,
     pub glass_default_preset: String,
@@ -1256,6 +1259,8 @@ pub struct GlassValues {
     pub refraction_spread: Option<f32>,
     pub self_sample: Option<f32>,
     pub xray: Option<bool>,
+    pub bevel: Option<f32>,
+    pub bevel_angle: Option<f32>,
 }
 
 /// A named glass look (e22s03): shared values plus per-theme
@@ -1331,6 +1336,8 @@ impl DecorationConfig {
             glass_refraction_spread: 1.0,
             glass_self_sample: 0.0,
             glass_xray: false,
+            glass_bevel: 0.0,
+            glass_bevel_angle: 315.0,
             glass_theme: GlassTheme::Dark,
             glass_default_preset: String::new(),
             glass_dark: GlassValues::default(),

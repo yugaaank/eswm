@@ -43,6 +43,8 @@ uniform vec2 specular_dir;
 uniform float chromatic_aberration;
 uniform float refraction_strength;
 uniform float refraction_spread;
+uniform float bevel_strength;
+uniform vec2 bevel_dir;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -104,10 +106,12 @@ void main() {
     // handled by the coverage mask above). BUG-2026-12-07: the band
     // is 12% of the smaller side and lit terms use rim = edge^2, so
     // fresnel/specular hug the border as a thin line instead of
-    // washing a broad white gradient into the window.
+    // washing a broad white gradient into the window. E22 follow-up:
+    // band narrowed to 5% — real liquid glass bends light at a thin
+    // bezel, not across a sixth of the window.
     float edge_dist = min(min(coords.x, coords.y),
                           min(geo_size.x - coords.x, geo_size.y - coords.y));
-    float band = max(min(geo_size.x, geo_size.y) * 0.12, 1.0);
+    float band = max(min(geo_size.x, geo_size.y) * 0.05, 2.0);
     float edge = 1.0 - smoothstep(0.0, band, edge_dist);
     float rim = edge * edge;
     vec2 to_center = normalize(geo_size * 0.5 - coords + vec2(0.0001));
@@ -156,6 +160,15 @@ void main() {
     vec2 centered = coords / max(geo_size, vec2(1.0)) - 0.5;
     float spec_t = clamp(dot(centered, specular_dir) * 2.0 + 0.5, 0.0, 1.0);
     color.rgb += vec3(specular_strength * pow(spec_t, 6.0) * rim);
+
+    // Bevel (e22 follow-up): a thin lit line exactly on the border,
+    // bright on the light side, shadowed on the far side — the
+    // machined-glass edge that sells liquid glass more than any wash.
+    vec2 outward = normalize(coords - geo_size * 0.5 + vec2(0.0001));
+    float bevel_edge = 1.0 - smoothstep(0.0, 3.0, edge_dist);
+    float bevel_dot = dot(outward, bevel_dir);
+    color.rgb += vec3(bevel_strength * bevel_edge * (0.25 + 0.75 * max(bevel_dot, 0.0)));
+    color.rgb *= 1.0 - bevel_strength * 0.3 * bevel_edge * max(-bevel_dot, 0.0);
 
     // Frosted grain: screen-space hash, stable while the window sits.
     float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);

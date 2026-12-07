@@ -130,6 +130,9 @@ pub struct GlassSettings {
     pub refraction_spread: f64,
     pub self_sample: f64,
     pub xray: bool,
+    pub bevel: f64,
+    /// Degrees clockwise from the top.
+    pub bevel_angle: f64,
 }
 
 impl Default for GlassSettings {
@@ -151,6 +154,8 @@ impl Default for GlassSettings {
             refraction_spread: 1.0,
             self_sample: 0.0,
             xray: false,
+            bevel: 0.0,
+            bevel_angle: 315.0,
         }
     }
 }
@@ -189,6 +194,8 @@ pub fn resolve_glass_preset(
         refraction_spread: config.glass_refraction_spread as f64,
         self_sample: config.glass_self_sample as f64,
         xray: config.glass_xray,
+        bevel: config.glass_bevel as f64,
+        bevel_angle: config.glass_bevel_angle as f64,
     };
     let theme = config.glass_theme;
     for preset in glass_preset_chain(config, preset_name) {
@@ -291,6 +298,12 @@ fn apply_glass_values(out: &mut GlassSettings, values: &crate::wm::GlassValues) 
     }
     if let Some(v) = values.xray {
         out.xray = v;
+    }
+    if let Some(v) = values.bevel {
+        out.bevel = v as f64;
+    }
+    if let Some(v) = values.bevel_angle {
+        out.bevel_angle = v as f64;
     }
 }
 
@@ -717,6 +730,8 @@ struct ConfigValues {
     glass_default_preset: Option<String>,
     glass_self_sample: Option<f64>,
     glass_xray: Option<bool>,
+    glass_bevel: Option<f64>,
+    glass_bevel_angle: Option<f64>,
     glass_dark: Option<crate::wm::GlassValues>,
     glass_light: Option<crate::wm::GlassValues>,
     glass_presets: Option<HashMap<String, crate::wm::GlassPreset>>,
@@ -806,7 +821,7 @@ fn config_bool(table: &Table, key: &str) -> Result<Option<bool>, mlua::Error> {
 const GLASS_VALUE_KEYS: &[&str] = &[
     "tint", "brightness", "contrast", "saturation", "vibrancy", "adaptive_dim",
     "adaptive_boost", "noise", "fresnel", "specular", "specular_angle", "chromatic",
-    "refraction", "refraction_spread", "self_sample", "xray",
+    "refraction", "refraction_spread", "self_sample", "xray", "bevel", "bevel_angle",
 ];
 
 /// Optional glass values from one table (e22s03): theme variants and
@@ -852,6 +867,18 @@ fn parse_glass_values(
         refraction_spread: bounded("refraction_spread", 0.0, 1.0)?,
         self_sample: bounded("self_sample", 0.0, 1.0)?,
         xray: config_bool(table, "xray")?,
+        bevel: bounded("bevel", 0.0, 1.0)?,
+        bevel_angle: {
+            let a = config_number(table, "bevel_angle")?;
+            if let Some(angle) = a
+                && !angle.is_finite()
+            {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key '{scope}bevel_angle': {angle} must be finite"
+                )));
+            }
+            a.map(|v| v as f32)
+        },
     })
 }
 
@@ -1401,7 +1428,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 "tint", "brightness", "contrast", "saturation", "vibrancy",
                 "adaptive_dim", "adaptive_boost", "noise", "fresnel", "specular",
                 "specular_angle", "chromatic", "refraction", "refraction_spread",
-                "theme", "default_preset", "dark", "light", "self_sample", "xray",
+                "theme", "default_preset", "dark", "light", "self_sample", "xray", "bevel", "bevel_angle",
             ],
             "glass.",
         )?;
@@ -1433,6 +1460,15 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         values.glass_refraction_spread = bounded("refraction_spread", 0.0, 1.0)?;
         values.glass_self_sample = bounded("self_sample", 0.0, 1.0)?;
         values.glass_xray = config_bool(&glass, "xray")?;
+        values.glass_bevel = bounded("bevel", 0.0, 1.0)?;
+        values.glass_bevel_angle = config_number(&glass, "bevel_angle")?;
+        if let Some(angle) = values.glass_bevel_angle
+            && !angle.is_finite()
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'glass.bevel_angle': {angle} must be finite"
+            )));
+        }
         values.glass_specular_angle = config_number(&glass, "specular_angle")?;
         if let Some(angle) = values.glass_specular_angle
             && !angle.is_finite()
@@ -1719,6 +1755,8 @@ fn apply_config_values(
         if let Some(v) = values.glass_refraction_spread { dec.glass_refraction_spread = v as f32; }
         if let Some(v) = values.glass_self_sample { dec.glass_self_sample = v as f32; }
         if let Some(v) = values.glass_xray { dec.glass_xray = v; }
+    if let Some(v) = values.glass_bevel { dec.glass_bevel = v as f32; }
+    if let Some(v) = values.glass_bevel_angle { dec.glass_bevel_angle = v as f32; }
         if let Some(v) = values.glass_theme { dec.glass_theme = v; }
         if let Some(v) = values.glass_default_preset { dec.glass_default_preset = v; }
         if let Some(v) = values.glass_dark { dec.glass_dark = v; }
@@ -2273,6 +2311,8 @@ pub fn register_api(
         glass_num_setter(&dsp_table, "set_glass_refraction", |d, v| d.glass_refraction = v, 0.0, 1.0)?;
         glass_num_setter(&dsp_table, "set_glass_refraction_spread", |d, v| d.glass_refraction_spread = v, 0.0, 1.0)?;
         glass_num_setter(&dsp_table, "set_glass_self_sample", |d, v| d.glass_self_sample = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_bevel", |d, v| d.glass_bevel = v, 0.0, 1.0)?;
+        glass_num_setter(&dsp_table, "set_glass_bevel_angle", |d, v| d.glass_bevel_angle = v, -360.0, 720.0)?;
     }
     {
         let decoration = decoration.clone();
@@ -3433,6 +3473,8 @@ mod tests {
                     brightness = 0.8,
                     fresnel = 0.7,
                     specular_angle = 90,
+                    bevel = 0.55,
+                    bevel_angle = 315,
                 },
             }"#,
         )
@@ -3444,6 +3486,8 @@ mod tests {
             assert!((d.glass_brightness - 0.8).abs() < 1e-6);
             assert!((d.glass_fresnel - 0.7).abs() < 1e-6);
             assert!((d.glass_specular_angle - 90.0).abs() < 1e-6);
+            assert!((d.glass_bevel - 0.55).abs() < 1e-6);
+            assert!((d.glass_bevel_angle - 315.0).abs() < 1e-6);
         }
 
         for (source, key) in [

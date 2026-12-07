@@ -70,9 +70,9 @@ es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px
 -- es.config { glass = { tint = { 136, 153, 170, 0 }, brightness = 1.0, contrast = 1.0,
 --   saturation = 1.0, vibrancy = 0.0, adaptive_dim = 0.0, adaptive_boost = 0.0,
 --   noise = 0.0, fresnel = 0.0, specular = 0.0, specular_angle = 0,
---   chromatic = 0.0, refraction = 0.0, refraction_spread = 1.0,
+--   chromatic = 0.0, refraction = 0.0, refraction_spread = 1.0, bevel = 0.0, bevel_angle = 315,
 --   self_sample = 0.0, xray = false } }
--- es.config { glass_presets = { clear = { refraction = 0.18, chromatic = 0.05,
+-- es.config { glass_presets = { clear = { refraction = 0.5, chromatic = 0.1, bevel = 0.55, bevel_angle = 315,
 --   fresnel = 0.3, specular = 0.4, tint = { 136, 153, 170, 17 } } },
 --   glass_apps = { ["kitty"] = "clear" },
 --   glass_layers = { ["waybar"] = "clear" } }

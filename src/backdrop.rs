@@ -118,6 +118,9 @@ pub struct GlassUniforms {
     pub chromatic: f32,
     pub refraction: f32,
     pub refraction_spread: f32,
+    pub bevel: f32,
+    /// Bevel light direction, same convention as specular_dir.
+    pub bevel_dir: [f32; 2],
 }
 
 /// Map a resolved glass look onto shader uniforms. `geometry` is the
@@ -163,6 +166,11 @@ pub fn glass_uniforms(
         chromatic: settings.chromatic as f32,
         refraction: settings.refraction as f32,
         refraction_spread: settings.refraction_spread as f32,
+        bevel: settings.bevel as f32,
+        bevel_dir: {
+            let a = settings.bevel_angle.to_radians() as f32;
+            [a.sin(), -a.cos()]
+        },
     }
 }
 
@@ -196,6 +204,8 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("chromatic_aberration", u.chromatic),
         Uniform::new("refraction_strength", u.refraction),
         Uniform::new("refraction_spread", u.refraction_spread),
+        Uniform::new("bevel_strength", u.bevel),
+        Uniform::new("bevel_dir", u.bevel_dir),
     ]
 }
 
@@ -292,6 +302,8 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("chromatic_aberration", UniformType::_1f),
                 UniformName::new("refraction_strength", UniformType::_1f),
                 UniformName::new("refraction_spread", UniformType::_1f),
+                UniformName::new("bevel_strength", UniformType::_1f),
+                UniformName::new("bevel_dir", UniformType::_2f),
             ],
         )
         .map_err(|err| tracing::warn!(?err, "backdrop-blur shader compile failed"))
