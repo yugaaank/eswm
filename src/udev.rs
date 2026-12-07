@@ -71,7 +71,7 @@ use smithay::{
         input::{Device as LibinputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
-        wayland_server::{backend::GlobalId, protocol::wl_surface::{self, WlSurface}, Display, DisplayHandle, Resource},
+        wayland_server::{backend::{GlobalId, ObjectId}, protocol::wl_surface::{self, WlSurface}, Display, DisplayHandle, Resource},
     },
     utils::{
         DeviceFd, Logical, Physical, Point, Rectangle, Scale, Size, Time, Transform,
@@ -259,6 +259,12 @@ pub struct UdevData {
     backdrop_xray_blur_size: Size<i32, Physical>,
     backdrop_xray_key: crate::backdrop::BackdropKey,
     backdrop_xray_blurred_key: crate::backdrop::BackdropKey,
+    /// BUG-2026-12-08: last snapshot refresh times (throttle).
+    backdrop_last_refresh: Option<Instant>,
+    backdrop_xray_last_refresh: Option<Instant>,
+    /// (surface, buffer) pairs whose dmabuf import already failed
+    /// once (BUG-2026-12-08 retry storm guard).
+    dmabuf_bad_buffers: Vec<(ObjectId, ObjectId)>,
     /// BUG-2026-12-07: private backdrops for windows overlapping
     /// another window (below-stack excluding self), keyed per window.
     per_window_backdrops: HashMap<wm::WindowId, PerWindowBackdrop>,
@@ -281,6 +287,7 @@ struct PerWindowBackdrop {
     blur_mid_texture: Option<GlesTexture>,
     size: Size<i32, Physical>,
     blur_size: Size<i32, Physical>,
+    last_refresh: Option<Instant>,
 }
 
 /// A connected libinput device plus the facts the generic event path
@@ -296,6 +303,7 @@ struct CachedWindowTexture {
     texture: GlesTexture,
     commit_seq: u64,
     size: Size<i32, smithay::utils::Buffer>,
+    captured_at: Instant,
 }
 
 pub struct SnapshotElement {
@@ -631,6 +639,9 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_xray_blur_size: Size::from((0, 0)),
         backdrop_xray_key: crate::backdrop::BackdropKey::default(),
         backdrop_xray_blurred_key: crate::backdrop::BackdropKey::default(),
+        backdrop_last_refresh: None,
+        backdrop_xray_last_refresh: None,
+        dmabuf_bad_buffers: Vec::new(),
         per_window_backdrops: HashMap::new(),
         input_devices: Vec::new(),
     };
@@ -1565,6 +1576,69 @@ pub(crate) fn clamp_point_to_region(
         location.x.clamp(region.loc.x, region.loc.x + region.size.w),
         location.y.clamp(region.loc.y, region.loc.y + region.size.h),
     ))
+}
+
+/// BUG-2026-12-08: minimum interval between close-snapshot captures
+/// and backdrop-snapshot refreshes. Both paths render offscreen and
+/// fence-wait; at gameplay commit rates that is a stall per frame.
+pub(crate) const CAPTURE_INTERVAL: Duration = Duration::from_millis(100);
+
+pub(crate) fn window_capture_due(
+    last: Option<Instant>,
+    now: Instant,
+    size_changed: bool,
+    commit_changed: bool,
+) -> bool {
+    if size_changed {
+        return true;
+    }
+    match last {
+        None => true,
+        Some(last) => commit_changed && now.duration_since(last) >= CAPTURE_INTERVAL,
+    }
+}
+
+pub(crate) fn backdrop_refresh_due(last: Option<Instant>, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some(last) => now.duration_since(last) >= CAPTURE_INTERVAL,
+    }
+}
+
+/// BUG-2026-12-08: probe a surface buffer's dmabuf import once.
+/// Bad buffers are remembered per (surface, buffer) so the render
+/// loop skips the surface instead of retrying a doomed import (and
+/// its error log) every frame. SHM buffers never probe-fail here.
+fn surface_buffer_import_bad(
+    renderer: &mut UdevRenderer<'_>,
+    bad_buffers: &mut Vec<(ObjectId, ObjectId)>,
+    surface: &WlSurface,
+) -> bool {
+    let Some(Some(buffer)) = smithay::backend::renderer::utils::with_renderer_surface_state(
+        surface,
+        |state| state.buffer().cloned(),
+    ) else {
+        return false;
+    };
+    let key = (surface.id(), buffer.id());
+    if bad_buffers.contains(&key) {
+        return true;
+    }
+    let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(&buffer) else {
+        return false;
+    };
+    match renderer.import_dmabuf(dmabuf, None) {
+        Ok(_) => false,
+        Err(_) => {
+            tracing::warn!(
+                "dmabuf import failed for surface {:?} buffer {:?}; skipping surface until buffer changes",
+                surface.id(),
+                buffer.id()
+            );
+            bad_buffers.push(key);
+            true
+        }
+    }
 }
 
 /// e22s04: the backdrop element's alpha when self-sampling — the
@@ -4096,7 +4170,9 @@ impl State {
                 .push((surf.id().protocol_id(), loc.x, loc.y, size.w, size.h));
         }
         let entry = backdrops.entry(id).or_default();
-        if entry.texture.is_none() || entry.key != key {
+        if entry.texture.is_none()
+            || (entry.key != key && backdrop_refresh_due(entry.last_refresh, Instant::now()))
+        {
             let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> = Vec::new();
             for t in placed.iter().filter(|t| below_ids.contains(&t.3)) {
                 below.push((
@@ -4121,6 +4197,7 @@ impl State {
                     Scale { x: deco_scale, y: deco_scale },
                 ));
             }
+            entry.last_refresh = Some(Instant::now());
             snapshot_shared_backdrop(
                 renderer,
                 &mut entry.texture,
@@ -4602,6 +4679,11 @@ impl State {
         // e05s04t3: collect surfaces that will be drawn this frame, so frame
         // callbacks go only to drawn surfaces (not hidden workspaces).
         let drawn_surfaces: Vec<&WlSurface> = placed.iter().map(|(s, _, _, _, _, _, _, _)| s).collect();
+        // BUG-2026-12-08: forget import failures for gone surfaces.
+        if let Some(udev) = self.udev.as_mut() {
+            let live: Vec<ObjectId> = drawn_surfaces.iter().map(|s| s.id()).collect();
+            udev.dmabuf_bad_buffers.retain(|(surf, _)| live.contains(surf));
+        }
         tracing::debug!("render frame: {} window(s) placed", placed.len());
         tracing::debug!("render debug MARKER: debug block compiled in, placed.len()={}", placed.len());
         if let Some(udev) = self.udev.as_ref() {
@@ -5025,8 +5107,9 @@ impl State {
                     key.layers
                         .push((surf.id().protocol_id(), loc.x, loc.y, size.w, size.h));
                 }
-                let needs = udev.backdrop_texture.is_none()
-                    || crate::backdrop::backdrop_needs_refresh(&udev.backdrop_key, &key);
+                let needs = (udev.backdrop_texture.is_none()
+                    || crate::backdrop::backdrop_needs_refresh(&udev.backdrop_key, &key))
+                    && backdrop_refresh_due(udev.backdrop_last_refresh, Instant::now());
                 if needs {
                     let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
@@ -5094,6 +5177,7 @@ impl State {
                         }
                     }
                     udev.backdrop_key = key.clone();
+                    udev.backdrop_last_refresh = Some(Instant::now());
                 }
                 // Pre-blurred texture when its key matches; the
                 // per-window tap radius drops to zero in that case.
@@ -5119,6 +5203,7 @@ impl State {
                             &udev.backdrop_xray_key,
                             &frame_xray_key,
                         ))
+                    && backdrop_refresh_due(udev.backdrop_xray_last_refresh, Instant::now())
                 {
                     let mut below_xray: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
@@ -5170,6 +5255,7 @@ impl State {
                         }
                     }
                     udev.backdrop_xray_key = frame_xray_key.clone();
+                    udev.backdrop_xray_last_refresh = Some(Instant::now());
                 }
             }
         }
@@ -5423,25 +5509,48 @@ impl State {
                     elements.push(EswmRenderElements::Snapshot(elem));
                     continue;
                 }
+                // BUG-2026-12-08: skip surfaces whose current dmabuf
+                // buffer already failed import once (no per-frame
+                // retry storm / log spam).
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
-                    render_elements_from_surface_tree(
+                    if surface_buffer_import_bad(
                         &mut renderer,
+                        &mut udev.dmabuf_bad_buffers,
                         ws,
-                        (
-                            (*x as f64 * deco_scale).round() as i32,
-                            (*y as f64 * deco_scale).round() as i32,
-                        ),
-                        stretch,
-                        surface_alpha,
-                        Kind::Unspecified,
-                    );
+                    ) {
+                        Vec::new()
+                    } else {
+                        render_elements_from_surface_tree(
+                            &mut renderer,
+                            ws,
+                            (
+                                (*x as f64 * deco_scale).round() as i32,
+                                (*y as f64 * deco_scale).round() as i32,
+                            ),
+                            stretch,
+                            surface_alpha,
+                            Kind::Unspecified,
+                        )
+                    };
                 if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
                     let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
-                    let needs_capture = udev
-                        .cached_window_textures
-                        .borrow()
-                        .get(id)
-                        .is_none_or(|c| c.commit_seq != commit_seq || c.size != target_size);
+                    let (last_capture, commit_changed, size_changed) = {
+                        let cache = udev.cached_window_textures.borrow();
+                        match cache.get(id) {
+                            None => (None, true, true),
+                            Some(c) => (
+                                Some(c.captured_at),
+                                c.commit_seq != commit_seq,
+                                c.size != target_size,
+                            ),
+                        }
+                    };
+                    let needs_capture = window_capture_due(
+                        last_capture,
+                        Instant::now(),
+                        size_changed,
+                        commit_changed,
+                    );
                     if needs_capture
                         && let Some(tex) = capture_window_texture(
                             &mut renderer,
@@ -5457,6 +5566,7 @@ impl State {
                                 texture: tex,
                                 commit_seq,
                                 size: target_size,
+                                captured_at: Instant::now(),
                             },
                         );
                     }
@@ -5761,25 +5871,48 @@ impl State {
                     elements.push(EswmRenderElements::Snapshot(elem));
                     continue;
                 }
+                // BUG-2026-12-08: skip surfaces whose current dmabuf
+                // buffer already failed import once (no per-frame
+                // retry storm / log spam).
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
-                    render_elements_from_surface_tree(
+                    if surface_buffer_import_bad(
                         &mut renderer,
+                        &mut udev.dmabuf_bad_buffers,
                         ws,
-                        (
-                            (*x as f64 * deco_scale).round() as i32,
-                            (*y as f64 * deco_scale).round() as i32,
-                        ),
-                        stretch,
-                        surface_alpha,
-                        Kind::Unspecified,
-                    );
+                    ) {
+                        Vec::new()
+                    } else {
+                        render_elements_from_surface_tree(
+                            &mut renderer,
+                            ws,
+                            (
+                                (*x as f64 * deco_scale).round() as i32,
+                                (*y as f64 * deco_scale).round() as i32,
+                            ),
+                            stretch,
+                            surface_alpha,
+                            Kind::Unspecified,
+                        )
+                    };
                 if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
                     let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
-                    let needs_capture = udev
-                        .cached_window_textures
-                        .borrow()
-                        .get(id)
-                        .is_none_or(|c| c.commit_seq != commit_seq || c.size != target_size);
+                    let (last_capture, commit_changed, size_changed) = {
+                        let cache = udev.cached_window_textures.borrow();
+                        match cache.get(id) {
+                            None => (None, true, true),
+                            Some(c) => (
+                                Some(c.captured_at),
+                                c.commit_seq != commit_seq,
+                                c.size != target_size,
+                            ),
+                        }
+                    };
+                    let needs_capture = window_capture_due(
+                        last_capture,
+                        Instant::now(),
+                        size_changed,
+                        commit_changed,
+                    );
                     if needs_capture
                         && let Some(tex) = capture_window_texture(
                             &mut renderer,
@@ -5795,6 +5928,7 @@ impl State {
                                 texture: tex,
                                 commit_seq,
                                 size: target_size,
+                                captured_at: Instant::now(),
                             },
                         );
                     }

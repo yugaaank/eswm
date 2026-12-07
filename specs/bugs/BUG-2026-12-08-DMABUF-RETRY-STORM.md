@@ -42,3 +42,17 @@
 - Operator: relaunch the same game; log must show at most one
   import-failure warn per bad buffer and no flip-stuck storms
   during gameplay.
+
+## Resolution (2026-12-08)
+
+- `surface_buffer_import_bad` probes each new dmabuf buffer once
+  via `import_dmabuf`; failures cached per (surface, buffer) in
+  `UdevData::dmabuf_bad_buffers` and the surface tree skipped
+  until the buffer changes (one warn per bad buffer).
+- `window_capture_due` / `backdrop_refresh_due` throttle
+  close-snapshot capture and shared/per-window/xray backdrop
+  refreshes to one per 100ms (size changes still immediate).
+- Tests: `window_capture_throttle_decision`,
+  `backdrop_refresh_throttle_decision`; full suite 482 green,
+  clippy at 4-warning baseline. Live UAT pending operator
+  (same game relaunch; expect ≤1 import warn per bad buffer).

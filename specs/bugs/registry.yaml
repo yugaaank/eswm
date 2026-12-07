@@ -1209,3 +1209,37 @@ bug-2026-12-08-keyboard-no-focus-on-map:
     cargo test 476 green, clippy baseline. Operator: type in a
     freshly spawned terminal without clicking; send kbd press
     log lines if still dead.
+
+bug-2026-12-08-dmabuf-retry-storm:
+  id: bug-2026-12-08-dmabuf-retry-storm
+  title: Unimportable dmabuf buffers retried every frame (26,650 EGLImage failures); capture fences stall gameplay
+  severity: high
+  status: fixed
+  reported_by: operator
+  date: "2026-12-08"
+  fixed_in: local-branch main
+  file: specs/bugs/BUG-2026-12-08-DMABUF-RETRY-STORM.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-08-DMABUF-RETRY-STORM.md
+  description: |
+    Session logs: one dmabuf surface failed EGLImage import
+    26,650 times (~7 min, window 8) — invisible surface plus
+    per-frame retry/log spam; separate gaming segment showed
+    loop-blocked 229ms and flip-stuck 242/446ms with zero import
+    failures. capture_window_texture ran on every commit and
+    backdrop snapshots re-rendered on every key change, each
+    fence-waiting offscreen.
+  fix_plan: |
+    Probe each new dmabuf buffer once with import_dmabuf;
+    remember failures per (surface, buffer) and skip that
+    surface tree until the buffer changes (one warn per bad
+    buffer). Throttle close-snapshot capture and shared/
+    per-window/xray backdrop refresh to 100ms intervals (size
+    changes immediate).
+  verify: |
+    Unit tests window_capture_throttle_decision and
+    backdrop_refresh_throttle_decision; full suite 482 green,
+    clippy at 4-warning baseline. Operator UAT pending:
+    relaunch same game, expect at most one import warn per bad
+    buffer and no flip-stuck storms.
