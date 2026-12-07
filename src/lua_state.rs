@@ -3383,6 +3383,53 @@ mod tests {
         assert!(decoration.borrow().glass_presets.contains_key("clear"));
     }
 
+    #[test]
+    fn config_glass_self_xray_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                glass = { self_sample = 0.7, xray = true },
+                glass_presets = { ghost = { self_sample = 0.4, xray = true } },
+            }"#,
+        )
+        .exec()
+        .expect("self_sample/xray config must apply");
+        {
+            let d = decoration.borrow();
+            assert!((d.glass_self_sample - 0.7).abs() < 1e-6);
+            assert!(d.glass_xray);
+            assert_eq!(d.glass_presets["ghost"].shared.self_sample, Some(0.4));
+            assert_eq!(d.glass_presets["ghost"].shared.xray, Some(true));
+            let resolved = resolve_glass(&d, None);
+            assert!((resolved.self_sample - 0.7).abs() < 1e-6);
+            assert!(resolved.xray);
+        }
+
+        for (source, key) in [
+            (r#"es.config { glass = { self_sample = 1.5 } }"#, "self_sample"),
+            (r#"es.config { glass = { xray = "yes" } }"#, "xray"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+        }
+        assert!(decoration.borrow().glass_xray, "rejections changed nothing");
+
+        lua.load(
+            r#"
+            es.dsp.set_glass_self_sample(0.5)
+            es.dsp.set_glass_xray(false)
+            "#,
+        )
+        .exec()
+        .expect("dsp self/xray setters");
+        let d = decoration.borrow();
+        assert!((d.glass_self_sample - 0.5).abs() < 1e-6);
+        assert!(!d.glass_xray);
+    }
+
     // e21s03 — per-device overrides win per key; globals fill the rest.
     #[test]
     fn device_override_merges_over_globals() {

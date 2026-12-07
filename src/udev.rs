@@ -6102,6 +6102,18 @@ mod tests {
         assert_eq!(flipped_motion_delta((3.0, -4.0), true, true), (-3.0, 4.0));
     }
 
+    // e22s04 — the backdrop element fades by exactly the self-sample
+    // share, so premultiplied compositing yields the intended mix.
+    #[test]
+    fn self_sample_alpha_complements_backdrop() {
+        assert_eq!(backdrop_alpha_for_self_sample(0.0), 1.0);
+        assert!((backdrop_alpha_for_self_sample(0.7) - 0.3).abs() < 1e-6);
+        assert_eq!(backdrop_alpha_for_self_sample(1.0), 0.0);
+        assert_eq!(backdrop_alpha_for_self_sample(1.5), 0.0, "clamps at full self");
+        assert_eq!(backdrop_alpha_for_self_sample(-0.5), 1.0, "clamps at no self");
+        assert_eq!(backdrop_alpha_for_self_sample(f32::NAN), 1.0, "NaN means no self-sample");
+    }
+
     #[test]
     fn titlebar_color_is_forced_opaque_before_presence_fade() {
         // e20s01 operator correction: the default titlebar is flat and
