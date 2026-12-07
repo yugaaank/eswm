@@ -225,7 +225,9 @@ cover the same knobs imperatively.
 ### Liquid glass
 
 Translucent windows (inactive-dimmed or listed in `blur_app_ids`) wear a
-frosted backdrop. `backdrop_blur` sets its radius in px; the `glass`
+frosted backdrop. `backdrop_blur` sets its radius in px (blurred in two
+shared passes over the downscaled snapshot, so the cost is paid once per
+change, not per window); the `glass`
 table adds the optical terms (all default to today's plain frost):
 
 ```lua
