@@ -585,7 +585,14 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     state.handle = Some(handle.clone());
 
     state.seat.add_pointer();
-    state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+    // e21s02: sane repeat defaults (600ms delay, 25/sec) instead of the
+    // old 200/200 — at 200 repeats a second, holding a key turns text
+    // into modern art. Configured values apply right after config load.
+    let kb_defaults = crate::lua_state::resolve_keyboard(&state.input_config.lock().unwrap());
+    state
+        .seat
+        .add_keyboard(Default::default(), kb_defaults.repeat_delay, kb_defaults.repeat_rate)
+        .unwrap();
 
     /*
      * udev backend
@@ -986,20 +993,9 @@ if lua_config_path.exists()
     // e08s03t5/e09s02t4: outputs may have been set up before the config was read.
     state.apply_configured_scales();
     state.apply_configured_output_positions();
-    // e08s03t8: apply a config-provided XKB keymap; an invalid string leaves
-    // smithay's default keymap in place and is logged for the operator.
-    let configured_keymap = state.input_config.lock().unwrap().keymap.clone();
-    if let Some(keymap) = configured_keymap
-        && let Some(keyboard) = state.seat.get_keyboard()
-    {
-        if let Err(err) = keyboard.set_keymap_from_string(&mut state, keymap) {
-            tracing::warn!("failed to apply configured XKB keymap: {err}");
-        } else {
-            info!("applied configured XKB keymap");
-            // e13s05: announce the starting layout on the event stream.
-            crate::queue_keyboard_layout_changed(&mut state);
-        }
-    }
+    // e21s02: one apply path for keymap (raw or compiled parts),
+    // repeat and numlock — also used on every config reload.
+    state.apply_keyboard_config();
 
 
     while !state.udev.as_ref().unwrap().quit.load(Ordering::SeqCst) {
@@ -3548,6 +3544,59 @@ impl State {
             let ids = self.wm.outputs().map(|output| output.id).collect::<Vec<_>>();
             self.wm.arrange_outputs(ids);
             crate::apply_layout(self);
+        }
+    }
+
+    /// Apply the configured keyboard setup (e21s02): XKB parts compiled
+    /// to a keymap (a raw `keymap` string still wins, e08s03t8
+    /// precedence), live repeat rate/delay, and numlock-by-default.
+    /// Called after the startup config load and on every reload.
+    /// When the operator configured neither a raw keymap nor any XKB
+    /// part, the seat's compile-time defaults (incl. XKB_DEFAULT_*
+    /// env vars) stay untouched — defaults should not pick fights
+    /// with the environment.
+    pub(crate) fn apply_keyboard_config(&mut self) {
+        let Some(keyboard) = self.seat.get_keyboard() else { return };
+        let config = self.input_config.lock().unwrap().clone();
+        let settings = crate::lua_state::resolve_keyboard(&config);
+        keyboard.change_repeat_info(settings.repeat_rate, settings.repeat_delay);
+
+        let parts_configured = config.kb_layout.is_some()
+            || config.kb_variant.is_some()
+            || config.kb_model.is_some()
+            || config.kb_options.is_some()
+            || config.kb_rules.is_some();
+        let keymap_text = if let Some(raw) = config.keymap.clone() {
+            Some(Some(raw))
+        } else if parts_configured {
+            Some(crate::lua_state::compile_xkb_parts(&settings))
+        } else {
+            None
+        };
+        match keymap_text {
+            Some(Some(text)) => match keyboard.set_keymap_from_string(self, text) {
+                Ok(()) => {
+                    info!("applied XKB keymap");
+                    crate::queue_keyboard_layout_changed(self);
+                }
+                Err(err) => tracing::warn!("failed to apply XKB keymap: {err}"),
+            },
+            Some(None) => {
+                tracing::warn!(
+                    "XKB parts (layout={}, variant={}) did not compile; keeping current keymap",
+                    settings.layout,
+                    settings.variant
+                );
+            }
+            None => {}
+        }
+
+        if settings.numlock_by_default {
+            let mut mods = keyboard.modifier_state();
+            if !mods.num_lock {
+                mods.num_lock = true;
+                let _ = keyboard.set_modifier_state(mods);
+            }
         }
     }
 

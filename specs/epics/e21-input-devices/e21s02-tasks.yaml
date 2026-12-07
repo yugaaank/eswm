@@ -45,7 +45,7 @@ tasks:
   verify: 'cargo test --bin eswm keyboard_config_defaults && cargo test && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, udev, tdd-green]
@@ -54,7 +54,7 @@ tasks:
   verify: grep -q set_repeat_rate README.md
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: low
     categories: [e21-input-devices, docs]

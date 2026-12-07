@@ -820,17 +820,9 @@ impl State {
             lua_state::drain_window_rules(&mut self.wm, &self.window_rules);
             self.apply_configured_scales();
             self.apply_configured_output_positions();
-            let keymap = self.input_config.lock().unwrap().keymap.clone();
-            if let Some(keymap) = keymap
-                && let Some(keyboard) = self.seat.get_keyboard()
-            {
-                match keyboard.set_keymap_from_string(self, keymap) {
-                    Ok(()) => queue_keyboard_layout_changed(self),
-                    Err(err) => {
-                        tracing::warn!("failed to apply reloaded XKB keymap: {err}")
-                    }
-                }
-            }
+            // e21s02: keymap (raw or compiled parts), repeat and
+            // numlock share one apply path with the startup load.
+            self.apply_keyboard_config();
             // e21s01: pointer/touchpad toggles apply to connected
             // devices immediately — no replug, no restart.
             self.apply_input_settings();
