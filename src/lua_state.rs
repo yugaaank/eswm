@@ -1543,6 +1543,173 @@ mod tests {
         assert!((resolved.speed - 1.2).abs() < f64::EPSILON);
     }
 
+    // e21s01 — mice finally get knobs; defaults must not touch devices
+    // that nobody configured (sensitivity unset = libinput default).
+    #[test]
+    fn pointer_config_defaults_and_overrides() {
+        let d = resolve_pointer(&InputConfig::default());
+        assert_eq!(d.sensitivity, None, "unset sensitivity leaves the device default alone");
+        assert_eq!(d.accel_profile, AccelProfileSetting::Adaptive);
+        assert!(!d.left_handed && !d.natural_scroll && !d.middle_emulation);
+
+        let config = InputConfig {
+            pointer_sensitivity: Some(-0.4),
+            pointer_left_handed: Some(true),
+            pointer_natural_scroll: Some(true),
+            pointer_middle_emulation: Some(true),
+            ..Default::default()
+        };
+        let r = resolve_pointer(&config);
+        assert_eq!(r.sensitivity, Some(-0.4));
+        assert!(r.left_handed && r.natural_scroll && r.middle_emulation);
+
+        let forced = InputConfig {
+            pointer_accel_profile: Some(AccelProfileSetting::Adaptive),
+            pointer_force_no_accel: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_pointer(&forced).accel_profile,
+            AccelProfileSetting::Flat,
+            "force_no_accel wins over the named profile"
+        );
+    }
+
+    #[test]
+    fn touchpad_extended_config_defaults_and_overrides() {
+        // Defaults preserve the previously hardcoded udev values.
+        let d = resolve_touchpad(&InputConfig::default());
+        assert!(d.disable_while_typing);
+        assert!(d.tap_drag);
+        assert!(d.drag_lock);
+        assert!(!d.clickfinger);
+        assert_eq!(d.tap_button_map, None);
+        assert!(!d.middle_emulation);
+        assert_eq!(d.scroll_method, ScrollMethodSetting::TwoFinger);
+        assert_eq!(d.scroll_button, None);
+        assert!(!d.scroll_button_lock);
+
+        let config = InputConfig {
+            touchpad_disable_while_typing: Some(false),
+            touchpad_tap_drag: Some(false),
+            touchpad_drag_lock: Some(false),
+            touchpad_clickfinger: Some(true),
+            touchpad_tap_button_map: Some(TapButtonMapSetting::LeftMiddleRight),
+            touchpad_middle_emulation: Some(true),
+            touchpad_scroll_method: Some(ScrollMethodSetting::Edge),
+            touchpad_scroll_button: Some(273),
+            touchpad_scroll_button_lock: Some(true),
+            ..Default::default()
+        };
+        let r = resolve_touchpad(&config);
+        assert!(!r.disable_while_typing && !r.tap_drag && !r.drag_lock);
+        assert!(r.clickfinger && r.middle_emulation && r.scroll_button_lock);
+        assert_eq!(r.tap_button_map, Some(TapButtonMapSetting::LeftMiddleRight));
+        assert_eq!(r.scroll_method, ScrollMethodSetting::Edge);
+        assert_eq!(r.scroll_button, Some(273));
+
+        // Scroll button 0 is Hyprland's "device default" sentinel.
+        let zero = InputConfig {
+            touchpad_scroll_button: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(resolve_touchpad(&zero).scroll_button, None);
+    }
+
+    #[test]
+    fn config_pointer_touchpad_validates_and_applies() {
+        let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                pointer = {
+                    sensitivity = -0.4,
+                    accel_profile = "flat",
+                    force_no_accel = false,
+                    left_handed = true,
+                    natural_scroll = true,
+                    middle_emulation = true,
+                },
+                touchpad = {
+                    disable_while_typing = false,
+                    clickfinger = true,
+                    tap_button_map = "lmr",
+                    scroll_method = "edge",
+                    scroll_button = 273,
+                },
+            }"#,
+        )
+        .exec()
+        .expect("pointer/touchpad config must apply");
+        {
+            let cfg = input_config.lock().unwrap();
+            assert_eq!(cfg.pointer_sensitivity, Some(-0.4));
+            assert_eq!(cfg.pointer_accel_profile, Some(AccelProfileSetting::Flat));
+            assert_eq!(cfg.pointer_force_no_accel, Some(false));
+            assert_eq!(cfg.pointer_left_handed, Some(true));
+            assert_eq!(cfg.pointer_natural_scroll, Some(true));
+            assert_eq!(cfg.pointer_middle_emulation, Some(true));
+            assert_eq!(cfg.touchpad_disable_while_typing, Some(false));
+            assert_eq!(cfg.touchpad_clickfinger, Some(true));
+            assert_eq!(
+                cfg.touchpad_tap_button_map,
+                Some(TapButtonMapSetting::LeftMiddleRight)
+            );
+            assert_eq!(cfg.touchpad_scroll_method, Some(ScrollMethodSetting::Edge));
+            assert_eq!(cfg.touchpad_scroll_button, Some(273));
+        }
+
+        // Bad values fail by key name and change nothing.
+        for (source, key) in [
+            (r#"es.config { pointer = { sensitivity = 2.0 } }"#, "sensitivity"),
+            (r#"es.config { pointer = { accel_profile = "bogus" } }"#, "accel_profile"),
+            (r#"es.config { pointer = { bogus = true } }"#, "bogus"),
+            (r#"es.config { touchpad = { scroll_method = "bogus" } }"#, "scroll_method"),
+            (r#"es.config { touchpad = { tap_button_map = "bogus" } }"#, "tap_button_map"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
+        }
+        assert_eq!(input_config.lock().unwrap().pointer_sensitivity, Some(-0.4));
+
+        // Imperative setters cover the same knobs.
+        lua.load(
+            r#"
+            es.dsp.set_pointer_sensitivity(0.3)
+            es.dsp.set_pointer_accel_profile("adaptive")
+            es.dsp.set_pointer_left_handed(false)
+            es.dsp.set_touchpad_clickfinger(false)
+            es.dsp.set_touchpad_scroll_method("on_button_down")
+            "#,
+        )
+        .exec()
+        .expect("dsp pointer/touchpad setters");
+        {
+            let cfg = input_config.lock().unwrap();
+            assert_eq!(cfg.pointer_sensitivity, Some(0.3));
+            assert_eq!(cfg.pointer_accel_profile, Some(AccelProfileSetting::Adaptive));
+            assert_eq!(cfg.pointer_left_handed, Some(false));
+            assert_eq!(cfg.touchpad_clickfinger, Some(false));
+            assert_eq!(
+                cfg.touchpad_scroll_method,
+                Some(ScrollMethodSetting::OnButtonDown)
+            );
+        }
+        assert!(
+            lua.load(r#"es.dsp.set_pointer_sensitivity(9)"#).exec().is_err(),
+            "dsp sensitivity enforces the same range"
+        );
+        assert!(
+            lua.load(r#"es.dsp.set_touchpad_scroll_method("bogus")"#).exec().is_err(),
+            "dsp scroll method validates the enum"
+        );
+    }
+
     #[test]
     fn touchpad_config_keymap_validation_rejects_empty_accepts_text() {
         assert!(!validate_keymap(""));
