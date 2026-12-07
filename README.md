@@ -189,7 +189,8 @@ es.dsp.set_shadow_offset(0, 8)                     -- drop direction; positive y
 es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha is the peak edge opacity
 es.dsp.set_window_opacity_active(1.0)              -- focused window alpha; below 1 makes even active windows translucent
 es.dsp.set_window_opacity_inactive(1.0)            -- unfocused window alpha; below 1 dims inactive windows
-es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders/titlebar; 0 = flat
+es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders; 0 = flat (titlebars are flat regardless)
+es.dsp.set_titlebar_inherit_window(true)           -- titlebar inherits the window's top-row colours, blurred flat into dark chrome slightly lighter than black (default on)
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar with close/maximize/minimize buttons when > 0
 es.dsp.set_layout_mode("tiling")                   -- "tiling" or "floating"; default mode for new windows
 ```
@@ -199,7 +200,13 @@ borders, no corner radius, no titlebar, tiling layout mode, and a wide/faint
 window shadow (32px blur, 8px down, black at ~59% peak). Unfocused windows
 can also go translucent (`window_opacity_inactive`, default 1.0 = opaque;
 focused windows always stay opaque), and `decoration_sheen` adds a glassy
-top highlight to borders/titlebars. Titlebar/border colours may carry alpha
+top highlight to borders. Titlebars instead inherit the window's own
+top-row colours (`titlebar_inherit_window`, default on): a blurred clone,
+compressed to flat dark chrome a little lighter than plain black, darker
+and desaturated when unfocused. The configured titlebar colours are the
+fallback (first frame, see-through app tops, or inherit off), and the
+sheen no longer applies to titlebars at all — no more white-to-black
+gradient strip. Titlebar/border colours may carry alpha
 for translucency.
 
 Layer-shell surfaces (bars, panels) get the same shadow behind them, using

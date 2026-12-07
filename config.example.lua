@@ -50,8 +50,9 @@ es.dsp.set_outer_gap(10)
 es.dsp.set_inner_gap(10)
 es.dsp.set_border_color_focused(0, 200, 0, 255)   -- green
 es.dsp.set_border_color_unfocused(80, 80, 80, 255) -- gray
-es.dsp.set_titlebar_color_focused(40, 40, 60, 255)   -- dark slate when focused
-es.dsp.set_titlebar_color_unfocused(30, 30, 30, 255) -- dark gray when unfocused
+es.dsp.set_titlebar_color_focused(40, 40, 60, 255)   -- dark slate when focused (fallback when inheriting)
+es.dsp.set_titlebar_color_unfocused(30, 30, 30, 255) -- dark gray when unfocused (fallback when inheriting)
+es.dsp.set_titlebar_inherit_window(true)             -- titlebar = blurred clone of the window's top rows, flat dark chrome; false = flat colours above
 es.dsp.set_corner_radius(0)                        -- stored; renderer clipping TBD
 es.dsp.set_maximize_mode("edge")                   -- "edge" = no gaps/border + flat bottom corners when maximized; "default" = normal rules
 -- Window drop shadow: wide and faint, just enough to lift the window off the
@@ -62,7 +63,7 @@ es.dsp.set_shadow_offset(0, 8)                     -- x, y drop (positive y = do
 es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha = peak edge opacity
 es.dsp.set_window_opacity_active(1.0)              -- focused window alpha; <1 makes active windows translucent too
 es.dsp.set_window_opacity_inactive(1.0)            -- unfocused window alpha; <1 dims inactive windows
-es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders/titlebar; 0 = flat
+es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders; 0 = flat (titlebars are flat regardless)
 es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px for dimmed inactive windows; 0 = off
 -- es.dsp.set_blur_app_ids({ "Alacritty" })        -- apps that always frost, even focused
 -- Layer surfaces (bars/panels) share this shadow, except skip-listed

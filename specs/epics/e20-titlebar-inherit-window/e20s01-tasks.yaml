@@ -45,7 +45,7 @@ tasks:
   verify: grep -q titlebar_inherit_window README.md
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: low
     categories: [e20-titlebar-inherit-window, docs]
