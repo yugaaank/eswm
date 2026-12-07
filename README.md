@@ -241,6 +241,8 @@ es.config {
     specular = 0.0, specular_angle = 0,  -- degrees clockwise from top
     chromatic = 0.0,              -- edge spectral split
     refraction = 0.0, refraction_spread = 1.0,
+    self_sample = 0.0,            -- mix the window's own blurred content in
+    xray = false,                 -- wallpaper/layers only behind the glass
   },
 }
 ```
