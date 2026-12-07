@@ -1498,68 +1498,6 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         values.glass_layers = Some(parsed);
     }
 
-    // e22s03: preset references must resolve and chains must be
-    // acyclic — checked here (sorted names for deterministic
-    // errors) so the runtime resolver can stay a simple walk.
-    {
-        let presets = values.glass_presets.clone().unwrap_or_default();
-        let known = |name: &str| presets.contains_key(name);
-        if let Some(default_preset) = &values.glass_default_preset
-            && !default_preset.is_empty()
-            && !known(default_preset)
-        {
-            return Err(mlua::Error::RuntimeError(format!(
-                "config key 'glass.default_preset': unknown glass preset '{default_preset}'"
-            )));
-        }
-        if let Some(apps) = &values.glass_apps {
-            let mut names: Vec<&String> = apps.keys().collect();
-            names.sort();
-            for app in names {
-                let preset = &apps[app];
-                if !preset.is_empty() && !known(preset) {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "config key 'glass_apps.{app}': unknown glass preset '{preset}'"
-                    )));
-                }
-            }
-        }
-        if let Some(layers) = &values.glass_layers {
-            let mut names: Vec<&String> = layers.keys().collect();
-            names.sort();
-            for namespace in names {
-                if let Some(preset) = &layers[namespace]
-                    && !preset.is_empty()
-                    && !known(preset)
-                {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "config key 'glass_layers.{namespace}': unknown glass preset '{preset}'"
-                    )));
-                }
-            }
-        }
-        let mut preset_names: Vec<&String> = presets.keys().collect();
-        preset_names.sort();
-        for name in preset_names {
-            let mut seen: Vec<&str> = vec![name.as_str()];
-            let mut current = presets[name].inherits.as_deref();
-            while let Some(parent) = current {
-                if seen.contains(&parent) {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "config key 'glass_presets.{name}.inherits': inheritance cycle involving '{parent}'"
-                    )));
-                }
-                let Some(parent_preset) = presets.get(parent) else {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "config key 'glass_presets.{name}.inherits': unknown glass preset '{parent}'"
-                    )));
-                };
-                seen.push(parent);
-                current = parent_preset.inherits.as_deref();
-            }
-        }
-    }
-
     // Reuse the existing strict setters as validators: a bad entry must fail
     // here, before any value is written to live state.
     let mut probe_decoration = DecorationConfig::standard();
@@ -1609,6 +1547,71 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     Ok(values)
 }
 
+
+/// Cross-call glass preset reference validation (BUG-2026-12-08):
+/// runs at apply time against the merged preset map, so presets
+/// defined by earlier es.config calls are visible. Sorted-name
+/// iteration keeps errors deterministic.
+fn validate_glass_references(
+    presets: &HashMap<String, crate::wm::GlassPreset>,
+    default_preset: Option<&str>,
+    apps: &HashMap<String, String>,
+    layers: &HashMap<String, Option<String>>,
+) -> Result<(), mlua::Error> {
+    let known = |name: &str| presets.contains_key(name);
+    if let Some(default_preset) = default_preset
+        && !default_preset.is_empty()
+        && !known(default_preset)
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'glass.default_preset': unknown glass preset '{default_preset}'"
+        )));
+    }
+    let mut app_names: Vec<&String> = apps.keys().collect();
+    app_names.sort();
+    for app in app_names {
+        let preset = &apps[app];
+        if !preset.is_empty() && !known(preset) {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'glass_apps.{app}': unknown glass preset '{preset}'"
+            )));
+        }
+    }
+    let mut namespaces: Vec<&String> = layers.keys().collect();
+    namespaces.sort();
+    for namespace in namespaces {
+        if let Some(preset) = &layers[namespace]
+            && !preset.is_empty()
+            && !known(preset)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'glass_layers.{namespace}': unknown glass preset '{preset}'"
+            )));
+        }
+    }
+    let mut preset_names: Vec<&String> = presets.keys().collect();
+    preset_names.sort();
+    for name in preset_names {
+        let mut seen: Vec<&str> = vec![name.as_str()];
+        let mut current = presets[name].inherits.as_deref();
+        while let Some(parent) = current {
+            if seen.contains(&parent) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key 'glass_presets.{name}.inherits': inheritance cycle involving '{parent}'"
+                )));
+            }
+            let Some(parent_preset) = presets.get(parent) else {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key 'glass_presets.{name}.inherits': unknown glass preset '{parent}'"
+                )));
+            };
+            seen.push(parent);
+            current = parent_preset.inherits.as_deref();
+        }
+    }
+    Ok(())
+}
+
 /// Apply a validated block. Validation has already rejected bad values, so
 /// this is a straight write into the single-threaded shared config.
 fn apply_config_values(
@@ -1636,29 +1639,49 @@ fn apply_config_values(
         if let Some(v) = values.window_opacity_inactive { dec.window_opacity_inactive = v as f32; }
         if let Some(v) = values.window_opacity_active { dec.window_opacity_active = v as f32; }
         if let Some(v) = values.decoration_sheen { dec.decoration_sheen = v as f32; }
-    if let Some(v) = values.glass_tint { dec.glass_tint = v; }
-    if let Some(v) = values.glass_brightness { dec.glass_brightness = v as f32; }
-    if let Some(v) = values.glass_contrast { dec.glass_contrast = v as f32; }
-    if let Some(v) = values.glass_saturation { dec.glass_saturation = v as f32; }
-    if let Some(v) = values.glass_vibrancy { dec.glass_vibrancy = v as f32; }
-    if let Some(v) = values.glass_adaptive_dim { dec.glass_adaptive_dim = v as f32; }
-    if let Some(v) = values.glass_adaptive_boost { dec.glass_adaptive_boost = v as f32; }
-    if let Some(v) = values.glass_noise { dec.glass_noise = v as f32; }
-    if let Some(v) = values.glass_fresnel { dec.glass_fresnel = v as f32; }
-    if let Some(v) = values.glass_specular { dec.glass_specular = v as f32; }
-    if let Some(v) = values.glass_specular_angle { dec.glass_specular_angle = v as f32; }
-    if let Some(v) = values.glass_chromatic { dec.glass_chromatic = v as f32; }
-    if let Some(v) = values.glass_refraction { dec.glass_refraction = v as f32; }
-    if let Some(v) = values.glass_refraction_spread { dec.glass_refraction_spread = v as f32; }
-    if let Some(v) = values.glass_self_sample { dec.glass_self_sample = v as f32; }
-    if let Some(v) = values.glass_xray { dec.glass_xray = v; }
-    if let Some(v) = values.glass_theme { dec.glass_theme = v; }
-    if let Some(v) = values.glass_default_preset { dec.glass_default_preset = v; }
-    if let Some(v) = values.glass_dark { dec.glass_dark = v; }
-    if let Some(v) = values.glass_light { dec.glass_light = v; }
-    if let Some(v) = values.glass_presets { dec.glass_presets = v; }
-    if let Some(v) = values.glass_apps { dec.glass_apps = v; }
-    if let Some(v) = values.glass_layers { dec.glass_layers = v; }
+    // BUG-2026-12-08: validate preset references against the merged
+    // map (earlier es.config calls' presets stay live in dec) BEFORE
+    // writing this call's glass fields — cross-call references like
+    // glass_layers -> preset defined two calls up must resolve.
+    {
+        let mut merged_presets = dec.glass_presets.clone();
+        if let Some(new_presets) = &values.glass_presets {
+            merged_presets.extend(new_presets.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let eff_default = values.glass_default_preset.as_deref().or_else(|| {
+            if dec.glass_default_preset.is_empty() {
+                None
+            } else {
+                Some(dec.glass_default_preset.as_str())
+            }
+        });
+        let eff_apps = values.glass_apps.as_ref().unwrap_or(&dec.glass_apps);
+        let eff_layers = values.glass_layers.as_ref().unwrap_or(&dec.glass_layers);
+        validate_glass_references(&merged_presets, eff_default, eff_apps, eff_layers)?;
+    }
+        if let Some(v) = values.glass_tint { dec.glass_tint = v; }
+        if let Some(v) = values.glass_brightness { dec.glass_brightness = v as f32; }
+        if let Some(v) = values.glass_contrast { dec.glass_contrast = v as f32; }
+        if let Some(v) = values.glass_saturation { dec.glass_saturation = v as f32; }
+        if let Some(v) = values.glass_vibrancy { dec.glass_vibrancy = v as f32; }
+        if let Some(v) = values.glass_adaptive_dim { dec.glass_adaptive_dim = v as f32; }
+        if let Some(v) = values.glass_adaptive_boost { dec.glass_adaptive_boost = v as f32; }
+        if let Some(v) = values.glass_noise { dec.glass_noise = v as f32; }
+        if let Some(v) = values.glass_fresnel { dec.glass_fresnel = v as f32; }
+        if let Some(v) = values.glass_specular { dec.glass_specular = v as f32; }
+        if let Some(v) = values.glass_specular_angle { dec.glass_specular_angle = v as f32; }
+        if let Some(v) = values.glass_chromatic { dec.glass_chromatic = v as f32; }
+        if let Some(v) = values.glass_refraction { dec.glass_refraction = v as f32; }
+        if let Some(v) = values.glass_refraction_spread { dec.glass_refraction_spread = v as f32; }
+        if let Some(v) = values.glass_self_sample { dec.glass_self_sample = v as f32; }
+        if let Some(v) = values.glass_xray { dec.glass_xray = v; }
+        if let Some(v) = values.glass_theme { dec.glass_theme = v; }
+        if let Some(v) = values.glass_default_preset { dec.glass_default_preset = v; }
+        if let Some(v) = values.glass_dark { dec.glass_dark = v; }
+        if let Some(v) = values.glass_light { dec.glass_light = v; }
+        if let Some(v) = values.glass_presets { dec.glass_presets = v; }
+        if let Some(v) = values.glass_apps { dec.glass_apps = v; }
+        if let Some(v) = values.glass_layers { dec.glass_layers = v; }
         if let Some(v) = values.titlebar_inherit_window { dec.titlebar_inherit_window = v; }
         if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
         if let Some(v) = values.blur_app_ids { dec.blur_app_ids = v; }
