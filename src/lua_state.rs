@@ -2041,6 +2041,137 @@ mod tests {
         );
     }
 
+    // e21s02 — keyboard parts resolve to Hyprland-shaped defaults.
+    #[test]
+    fn keyboard_config_defaults_and_overrides() {
+        let d = resolve_keyboard(&InputConfig::default());
+        assert_eq!(d.layout, "us");
+        assert_eq!(d.variant, "");
+        assert_eq!(d.model, "");
+        assert_eq!(d.options, "");
+        assert_eq!(d.rules, "");
+        assert_eq!(d.repeat_rate, 25);
+        assert_eq!(d.repeat_delay, 600);
+        assert!(!d.numlock_by_default);
+
+        let config = InputConfig {
+            kb_layout: Some("de".to_string()),
+            kb_variant: Some("nodeadkeys".to_string()),
+            kb_model: Some("pc105".to_string()),
+            kb_options: Some("ctrl:nocaps".to_string()),
+            kb_rules: Some("evdev".to_string()),
+            keyboard_repeat_rate: Some(40),
+            keyboard_repeat_delay: Some(300),
+            keyboard_numlock_by_default: Some(true),
+            ..Default::default()
+        };
+        let r = resolve_keyboard(&config);
+        assert_eq!(r.layout, "de");
+        assert_eq!(r.variant, "nodeadkeys");
+        assert_eq!(r.model, "pc105");
+        assert_eq!(r.options, "ctrl:nocaps");
+        assert_eq!(r.rules, "evdev");
+        assert_eq!(r.repeat_rate, 40);
+        assert_eq!(r.repeat_delay, 300);
+        assert!(r.numlock_by_default);
+    }
+
+    #[test]
+    fn xkb_parts_compile_to_keymap_text() {
+        let us = resolve_keyboard(&InputConfig::default());
+        let text = compile_xkb_parts(&us).expect("us layout must compile");
+        assert!(text.contains("xkb_keymap"), "compiled text, got: {text:.40}");
+
+        let de = KeyboardSettings {
+            layout: "de".to_string(),
+            variant: "nodeadkeys".to_string(),
+            ..us.clone()
+        };
+        assert!(compile_xkb_parts(&de).is_some(), "de/nodeadkeys must compile");
+
+        let bogus = KeyboardSettings {
+            layout: "xx-bogus-999".to_string(),
+            ..us
+        };
+        assert_eq!(compile_xkb_parts(&bogus), None, "bogus layout must not compile");
+    }
+
+    #[test]
+    fn config_keyboard_validates_and_applies() {
+        let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                keyboard = {
+                    layout = "de",
+                    variant = "nodeadkeys",
+                    model = "pc105",
+                    options = "ctrl:nocaps",
+                    rules = "evdev",
+                    repeat_rate = 40,
+                    repeat_delay = 300,
+                    numlock_by_default = true,
+                },
+            }"#,
+        )
+        .exec()
+        .expect("keyboard config must apply");
+        {
+            let cfg = input_config.lock().unwrap();
+            assert_eq!(cfg.kb_layout.as_deref(), Some("de"));
+            assert_eq!(cfg.kb_variant.as_deref(), Some("nodeadkeys"));
+            assert_eq!(cfg.kb_model.as_deref(), Some("pc105"));
+            assert_eq!(cfg.kb_options.as_deref(), Some("ctrl:nocaps"));
+            assert_eq!(cfg.kb_rules.as_deref(), Some("evdev"));
+            assert_eq!(cfg.keyboard_repeat_rate, Some(40));
+            assert_eq!(cfg.keyboard_repeat_delay, Some(300));
+            assert_eq!(cfg.keyboard_numlock_by_default, Some(true));
+        }
+
+        for (source, key) in [
+            (r#"es.config { keyboard = { repeat_rate = 201 } }"#, "repeat_rate"),
+            (r#"es.config { keyboard = { repeat_delay = 2001 } }"#, "repeat_delay"),
+            (r#"es.config { keyboard = { repeat_rate = -1 } }"#, "repeat_rate"),
+            (r#"es.config { keyboard = { numlock_by_default = "yes" } }"#, "numlock_by_default"),
+            (r#"es.config { keyboard = { bogus = true } }"#, "bogus"),
+            (r#"es.config { keyboard = { layout = "" } }"#, "layout"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+        }
+        assert_eq!(input_config.lock().unwrap().keyboard_repeat_rate, Some(40));
+
+        lua.load(
+            r#"
+            es.dsp.set_kb_layout("us")
+            es.dsp.set_kb_options("caps:none")
+            es.dsp.set_repeat_rate(30)
+            es.dsp.set_repeat_delay(500)
+            es.dsp.set_numlock_by_default(false)
+            "#,
+        )
+        .exec()
+        .expect("dsp keyboard setters");
+        {
+            let cfg = input_config.lock().unwrap();
+            assert_eq!(cfg.kb_layout.as_deref(), Some("us"));
+            assert_eq!(cfg.kb_options.as_deref(), Some("caps:none"));
+            assert_eq!(cfg.keyboard_repeat_rate, Some(30));
+            assert_eq!(cfg.keyboard_repeat_delay, Some(500));
+            assert_eq!(cfg.keyboard_numlock_by_default, Some(false));
+        }
+        assert!(
+            lua.load(r#"es.dsp.set_repeat_rate(999)"#).exec().is_err(),
+            "dsp repeat rate enforces the same range"
+        );
+        assert!(
+            lua.load(r#"es.dsp.set_kb_layout("")"#).exec().is_err(),
+            "empty kb layout rejected"
+        );
+    }
+
     #[test]
     fn touchpad_config_keymap_validation_rejects_empty_accepts_text() {
         assert!(!validate_keymap(""));
