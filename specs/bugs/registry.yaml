@@ -1122,3 +1122,32 @@ bug-2026-12-07-glass-xray-look:
     cargo test --bin eswm overlapping_below_windows;
     full suite 472 green, clippy baseline. Live UAT pending
     operator (terminal over window shows it blurred through).
+
+bug-2026-12-08-glass-preset-cross-call:
+  id: bug-2026-12-08-glass-preset-cross-call
+  title: Glass preset references rejected across es.config calls (config load aborts at glass_layers)
+  severity: high
+  status: fixed
+  reported_by: operator
+  date: "2026-12-08"
+  fixed_in: local-branch e19-protocol-parity
+  file: specs/bugs/BUG-2026-12-08-GLASS-PRESET-CROSS-CALL.md
+  files:
+    - src/lua_state.rs
+    - specs/bugs/BUG-2026-12-08-GLASS-PRESET-CROSS-CALL.md
+  description: |
+    Startup log: config load failed with "unknown glass preset
+    'liquid'" at glass_layers.rune-bar. Reference validation ran
+    per-call against only that call's presets; presets from
+    earlier es.config calls (live in DecorationConfig) were
+    invisible, so the normal define-then-reference config shape
+    always failed.
+  fix_plan: |
+    Move reference validation to apply time against the merged
+    preset map (existing overlaid with this call's), validated
+    before any writes: default_preset, glass_apps, glass_layers,
+    inherits targets and cycles, deterministic sorted errors.
+  verify: |
+    cargo test --bin eswm config_glass_presets_cross_call_references;
+    existing presets test green. Operator restart to confirm clean
+    config load in log.

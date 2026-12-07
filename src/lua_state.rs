@@ -3412,6 +3412,37 @@ mod tests {
         assert!(decoration.borrow().glass_presets.contains_key("clear"));
     }
 
+    // BUG-2026-12-08: presets defined in an earlier es.config call
+    // must be referenceable from later calls (rune-bar glass_layers
+    // in the operator's config hit exactly this at every startup).
+    #[test]
+    fn config_glass_presets_cross_call_references() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        lua.load(r#"es.config { glass_presets = { clear = { refraction = 0.3 } } }"#)
+            .exec()
+            .expect("preset definition call");
+        lua.load(
+            r#"es.config {
+                glass_layers = { ["rune-bar"] = "clear" },
+                glass_apps = { ["kitty"] = "clear" },
+            }"#,
+        )
+        .exec()
+        .expect("cross-call preset references must apply");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.glass_layers["rune-bar"], Some("clear".to_string()));
+            assert_eq!(d.glass_apps["kitty"], "clear");
+        }
+        // Unknown names still reject in later calls.
+        let err = lua
+            .load(r#"es.config { glass_apps = { ["kitty"] = "nope" } }"#)
+            .exec()
+            .expect_err("unknown preset in later call must reject");
+        assert!(err.to_string().contains("nope"), "error must name preset: {err}");
+        assert_eq!(decoration.borrow().glass_apps["kitty"], "clear");
+    }
+
     #[test]
     fn config_glass_self_xray_validates_and_applies() {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
