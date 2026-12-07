@@ -6454,6 +6454,41 @@ mod tests {
         assert_eq!(flipped_motion_delta((3.0, -4.0), true, true), (-3.0, 4.0));
     }
 
+    // e22 layer glass clips to the exclusive-zone band (rune-bar's
+    // surface is full-height; only its 36px strip may frost).
+    #[test]
+    fn layer_glass_rect_clips_to_exclusive_band() {
+        use smithay::wayland::shell::wlr_layer::Anchor;
+        let geom = wm::Rect { x: 0, y: 0, width: 1920, height: 1200 };
+        // Top-anchored bar, zone 36: only the strip frosts.
+        assert_eq!(
+            layer_glass_rect(geom, Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 36),
+            wm::Rect { x: 0, y: 0, width: 1920, height: 36 }
+        );
+        // Bottom band anchors at the bottom edge.
+        assert_eq!(
+            layer_glass_rect(geom, Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, 48),
+            wm::Rect { x: 0, y: 1152, width: 1920, height: 48 }
+        );
+        // Left dock.
+        assert_eq!(
+            layer_glass_rect(geom, Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM, 300),
+            wm::Rect { x: 0, y: 0, width: 300, height: 1200 }
+        );
+        // Zone larger than the surface clamps to the surface.
+        assert_eq!(
+            layer_glass_rect(geom, Anchor::TOP, 5000),
+            geom
+        );
+        // No zone / corner anchor: exclusive zone is meaningless, full rect.
+        assert_eq!(layer_glass_rect(geom, Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0), geom);
+        assert_eq!(
+            layer_glass_rect(geom, Anchor::TOP | Anchor::LEFT, 36),
+            geom,
+            "corner-anchored surfaces ignore the zone"
+        );
+    }
+
     // BUG-2026-12-07-GLASS-XRAY-LOOK: per-window backdrops include
     // only windows *below* in stack order that actually overlap.
     #[test]
