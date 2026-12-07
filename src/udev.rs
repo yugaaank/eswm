@@ -6564,6 +6564,44 @@ mod tests {
         assert_eq!(flipped_motion_delta((3.0, -4.0), true, true), (-3.0, 4.0));
     }
 
+    // e23s01: locked-pointer warp target priority hint > center > current.
+    #[test]
+    fn lock_warp_point_prefers_hint_then_center() {
+        let current = Point::<f64, Logical>::from((1.0, 2.0));
+        let center = Point::<f64, Logical>::from((50.0, 60.0));
+        let hint = Point::<f64, Logical>::from((10.0, 20.0));
+        assert_eq!(lock_warp_point(Some(hint), Some(center), current), hint);
+        assert_eq!(lock_warp_point(None, Some(center), current), center);
+        assert_eq!(lock_warp_point(None, None, current), current);
+    }
+
+    #[test]
+    fn clamp_point_to_region_clamps_each_axis() {
+        let region = Rectangle::<f64, Logical>::new(
+            Point::from((100.0, 100.0)),
+            Size::from((200.0, 150.0)),
+        );
+        assert_eq!(
+            clamp_point_to_region(Point::from((150.0, 120.0)), region),
+            Point::from((150.0, 120.0)),
+            "inside stays"
+        );
+        assert_eq!(
+            clamp_point_to_region(Point::from((-5.0, 999.0)), region),
+            Point::from((100.0, 250.0)),
+            "outside clamps per axis"
+        );
+        let degenerate = Rectangle::<f64, Logical>::new(
+            Point::from((100.0, 100.0)),
+            Size::from((0.0, 0.0)),
+        );
+        assert_eq!(
+            clamp_point_to_region(Point::from((500.0, 500.0)), degenerate),
+            Point::from((100.0, 100.0)),
+            "zero-size region pins to its origin"
+        );
+    }
+
     // e22 layer glass clips to the exclusive-zone band (rune-bar's
     // surface is full-height; only its 36px strip may frost).
     #[test]
