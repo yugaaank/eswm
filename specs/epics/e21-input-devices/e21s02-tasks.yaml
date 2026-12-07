@@ -1,0 +1,69 @@
+spec: specs/epics/e21-input-devices/e21s02-keyboard.md
+story_id: e21s02
+title: 'Keyboard configuration (XKB parts, repeat, numlock)'
+bcps: 4
+status: in_progress
+tasks:
+- id: e21s02t1
+  description: 'RED: pure tests — resolve_keyboard defaults (us, empty parts, repeat 25/600, numlock off) and overrides; compile_xkb_parts compiles us to keymap text and rejects a bogus layout'
+  verify: 'cargo test --bin eswm keyboard_config_defaults && cargo test --bin eswm xkb_parts_compile'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, keyboard, tdd-red]
+- id: e21s02t2
+  description: 'GREEN: KeyboardSettings resolver + compile_xkb_parts via xkbcommon new_from_names'
+  verify: 'cargo test --bin eswm keyboard_config_defaults && cargo test --bin eswm xkb_parts_compile'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, keyboard, tdd-green]
+- id: e21s02t3
+  description: 'RED: lua tests — keyboard table validates (repeat ranges, numlock bool) and applies; dsp setters round-trip; out-of-range rejects by key name'
+  verify: cargo test --bin eswm config_keyboard_validates
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, lua-config, tdd-red]
+- id: e21s02t4
+  description: 'GREEN: keyboard table parsing + validation, apply lines, es.dsp kb/repeat/numlock setters'
+  verify: 'cargo test --bin eswm config_keyboard_validates && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, lua-config, tdd-green]
+- id: e21s02t5
+  description: 'GREEN: shared apply_keyboard_config (raw keymap precedence, compiled parts, change_repeat_info, numlock via set_modifier_state) at startup load and reload; seat created with Hyprland repeat defaults instead of 200/200'
+  verify: 'cargo test --bin eswm keyboard_config_defaults && cargo test && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, udev, tdd-green]
+- id: e21s02t6
+  description: 'Docs: keyboard table and setters in README.md and config.example.lua'
+  verify: grep -q set_repeat_rate README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e21-input-devices, docs]
+- id: e21s02t7
+  description: 'OPERATOR UAT: live DRM — layout/options after reload, repeat rate/delay changes, numlock default, raw keymap precedence, bogus layout keeps old keymap; follow story section 18'
+  verify: 'verify-script: specs/epics/e21-input-devices/e21s02-keyboard.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, uat]

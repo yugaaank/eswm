@@ -1,0 +1,37 @@
+id: e21
+slug: input-devices
+title: "Input Device Configuration (Pointer, Touchpad, Keyboard, Per-Device)"
+status: in_progress
+wsjf_rank: 20
+bcps_total: 12
+core_value: |
+  Hyprland-grade input configuration for eswm, in the es.lua idiom:
+  pointer sensitivity/accel/left-handed/scroll knobs for every pointer
+  device (mice included, not just touchpads), XKB parts + repeat +
+  numlock for keyboards, and per-device overrides by libinput name
+  with scroll_factor/flip axis scaling. All applied live on config
+  reload, not only at device-add. Comparison record:
+  specs/tech-architecture/INPUT-CONFIG-HYPR-COMPARISON.md.
+  Rides branch e19-protocol-parity pending operator merge decision.
+stories:
+  - id: e21s01
+    title: "Pointer and touchpad libinput configuration (global)"
+    bcps: 5
+    delta: MODIFIED
+    status: in_progress
+    spec: e21s01-pointer-touchpad.md
+    tasks: e21s01-tasks.yaml
+  - id: e21s02
+    title: "Keyboard configuration (XKB parts, repeat, numlock)"
+    bcps: 4
+    delta: MODIFIED
+    status: in_progress
+    spec: e21s02-keyboard.md
+    tasks: e21s02-tasks.yaml
+  - id: e21s03
+    title: "Per-device overrides and axis scaling (scroll_factor, flip)"
+    bcps: 3
+    delta: ADDED
+    status: in_progress
+    spec: e21s03-per-device-axis.md
+    tasks: e21s03-tasks.yaml

@@ -1,0 +1,69 @@
+spec: specs/epics/e21-input-devices/e21s01-pointer-touchpad.md
+story_id: e21s01
+title: 'Pointer and touchpad libinput configuration (global)'
+bcps: 5
+status: in_progress
+tasks:
+- id: e21s01t1
+  description: 'RED: pure tests — resolve_pointer defaults (sensitivity unset, adaptive, all toggles off) and overrides; resolve_touchpad extended defaults preserve today''s hardcoded DWT/tap-drag/drag-lock/two-finger values'
+  verify: 'cargo test --bin eswm pointer_config_defaults && cargo test --bin eswm touchpad_extended_config_defaults'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, pointer, tdd-red]
+- id: e21s01t2
+  description: 'GREEN: PointerSettings/TouchpadSettings resolvers + InputConfig fields mirroring the new tables'
+  verify: 'cargo test --bin eswm pointer_config_defaults && cargo test --bin eswm touchpad_extended_config_defaults'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, pointer, tdd-green]
+- id: e21s01t3
+  description: 'RED: lua tests — pointer/touchpad tables validate (sensitivity range, enum strings) and apply; bad keys/values reject by name changing nothing; dsp setters round-trip'
+  verify: cargo test --bin eswm config_pointer_touchpad_validates
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, lua-config, tdd-red]
+- id: e21s01t4
+  description: 'GREEN: pointer/touchpad table parsing with allowlists + range/enum validation, apply lines, es.dsp pointer/touchpad setters'
+  verify: 'cargo test --bin eswm config_pointer_touchpad_validates && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, lua-config, tdd-green]
+- id: e21s01t5
+  description: 'GREEN: udev apply helpers for all pointer devices + touchpad branch, stored device list pruned on DeviceRemoved, State::apply_input_settings on config reload'
+  verify: 'cargo test --bin eswm pointer_config_defaults && cargo test && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, udev, tdd-green]
+- id: e21s01t6
+  description: 'Docs: pointer/touchpad tables and setters in README.md and config.example.lua'
+  verify: grep -q set_pointer_sensitivity README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e21-input-devices, docs]
+- id: e21s01t7
+  description: 'OPERATOR UAT: live DRM — mouse sensitivity/flat/left-handed/natural-scroll, touchpad toggles live on reload, middle emulation, invalid profile rejects loudly; follow story section 18'
+  verify: 'verify-script: specs/epics/e21-input-devices/e21s01-pointer-touchpad.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, uat]

@@ -1,0 +1,69 @@
+spec: specs/epics/e21-input-devices/e21s03-per-device-axis.md
+story_id: e21s03
+title: 'Per-device overrides and axis scaling (scroll_factor, flip)'
+bcps: 3
+status: in_progress
+tasks:
+- id: e21s03t1
+  description: 'RED: pure tests — device overrides merge over globals per key (named device wins, absent keys fall back); scaled_axis_amount multiplies and clamps bad factors to 1; flipped_motion_delta negates only flagged axes'
+  verify: 'cargo test --bin eswm device_override_merges && cargo test --bin eswm scaled_axis_amount && cargo test --bin eswm flipped_motion_delta'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, per-device, tdd-red]
+- id: e21s03t2
+  description: 'GREEN: DeviceOverride struct + merge resolvers resolve_pointer_for/resolve_touchpad_for + pure axis helpers'
+  verify: 'cargo test --bin eswm device_override_merges && cargo test --bin eswm scaled_axis_amount && cargo test --bin eswm flipped_motion_delta'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, per-device, tdd-green]
+- id: e21s03t3
+  description: 'RED: lua tests — devices table parses named blocks, unknown option key inside a block rejects by key, wrong types reject; scroll_factor/flip_x/flip_y apply via pointer/touchpad tables'
+  verify: cargo test --bin eswm config_devices_validates
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, lua-config, tdd-red]
+- id: e21s03t4
+  description: 'GREEN: devices dynamic-key parsing with per-entry allowlist + validation; scroll_factor/flip keys in pointer/touchpad tables'
+  verify: 'cargo test --bin eswm config_devices_validates && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, lua-config, tdd-green]
+- id: e21s03t5
+  description: 'GREEN: udev apply paths resolve per device name; axis handler scales amounts by resolved scroll_factor; motion handler flips touchpad deltas; hotplug re-applies overrides'
+  verify: 'cargo test --bin eswm device_override_merges && cargo test && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, udev, tdd-green]
+- id: e21s03t6
+  description: 'Docs + full preflight: devices/scroll_factor/flip in README.md and config.example.lua; clippy, all tests, build, spec-lint'
+  verify: 'grep -q scroll_factor README.md && cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, docs]
+- id: e21s03t7
+  description: 'OPERATOR UAT: live DRM — two devices keep separate settings, per-device natural scroll, scroll_factor 2x feel, touchpad flip_y, unknown device key rejects, replug restores override; follow story section 18'
+  verify: 'verify-script: specs/epics/e21-input-devices/e21s03-per-device-axis.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, uat]
