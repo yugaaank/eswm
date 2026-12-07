@@ -1,0 +1,69 @@
+spec: specs/epics/e22-liquid-glass/e22s01-glass-shader.md
+story_id: e22s01
+title: 'Glass shader core (grading, tint, fresnel, specular, chromatic, refraction)'
+bcps: 3
+status: in_progress
+tasks:
+- id: e22s01t1
+  description: 'RED: pure tests — resolve_glass defaults reproduce today''s backdrop (identity grading, all edge terms 0); glass_uniforms carries grading/tint/edge terms and converts specular angle to a direction'
+  verify: 'cargo test --bin eswm glass_config_defaults && cargo test --bin eswm glass_uniforms_carry'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, shader, tdd-red]
+- id: e22s01t2
+  description: 'GREEN: GlassSettings + resolve_glass in lua_state, glass_* DecorationConfig fields, backdrop.rs glass_uniforms derivation consumed by BlurElement'
+  verify: 'cargo test --bin eswm glass_config_defaults && cargo test --bin eswm glass_uniforms_carry'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, shader, tdd-green]
+- id: e22s01t3
+  description: 'RED: lua tests — glass table validates (strengths 0..=1, multipliers 0..=4, tint array) and applies; bad keys/values reject by name; dsp setters round-trip with range enforcement'
+  verify: cargo test --bin eswm config_glass_validates
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, lua-config, tdd-red]
+- id: e22s01t4
+  description: 'GREEN: glass table parsing + validation, apply lines, es.dsp glass setters (tint + numeric registrar)'
+  verify: 'cargo test --bin eswm config_glass_validates && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, lua-config, tdd-green]
+- id: e22s01t5
+  description: 'GREEN: backdrop_blur.frag gains grading/tint/grain/fresnel/specular/chromatic/refraction terms (identity at defaults); udev composite passes resolved GlassSettings per window; shader validates with glslangValidator'
+  verify: 'cargo test --bin eswm glass_uniforms_carry && glslangValidator -S frag src/shaders/backdrop_blur.frag && cargo test && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, shader, tdd-green]
+- id: e22s01t6
+  description: 'Docs: glass table knobs in README.md and config.example.lua'
+  verify: grep -q set_glass_tint README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e22-liquid-glass, docs]
+- id: e22s01t7
+  description: 'OPERATOR UAT: live DRM — defaults regression-identical, tint/refraction+chromatic/fresnel+specular/grading visible per story §18, no frame-time regression in render stats'
+  verify: 'verify-script: specs/epics/e22-liquid-glass/e22s01-glass-shader.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, uat]

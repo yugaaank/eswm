@@ -1,0 +1,69 @@
+spec: specs/epics/e22-liquid-glass/e22s03-glass-presets.md
+story_id: e22s03
+title: 'Glass presets, themes, and per-surface selection'
+bcps: 2
+status: in_progress
+tasks:
+- id: e22s03t1
+  description: 'RED: pure tests — preset chain resolution (inherits → preset → theme variant → globals → defaults), per-app preset pick, unknown/cyclic presets fall back without panicking in the resolver'
+  verify: cargo test --bin eswm glass_preset_resolution
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, presets, tdd-red]
+- id: e22s03t2
+  description: 'GREEN: GlassPreset partial tables + resolve_glass_with(chain, theme, app) merging in lua_state'
+  verify: 'cargo test --bin eswm glass_preset_resolution && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, presets, tdd-green]
+- id: e22s03t3
+  description: 'RED: lua tests — glass_presets/glass_apps/glass_layers parse; inheritance cycle and unknown preset references reject by preset name; layer false excludes'
+  verify: cargo test --bin eswm config_glass_presets_validates
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, lua-config, tdd-red]
+- id: e22s03t4
+  description: 'GREEN: dynamic-key parsing for presets/apps/layers with reference+cycle validation at parse time; theme/default_preset keys in glass table'
+  verify: 'cargo test --bin eswm config_glass_presets_validates && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, lua-config, tdd-green]
+- id: e22s03t5
+  description: 'GREEN: udev resolves per-window preset by app_id; layer loop pushes BlurElement under glass_layers namespaces (string preset), skips false/absent; light theme reload swaps grading'
+  verify: 'cargo test --bin eswm glass_preset_resolution && cargo test && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, udev, tdd-green]
+- id: e22s03t6
+  description: 'Docs: presets/themes/layers example in README.md and config.example.lua'
+  verify: grep -q glass_presets README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e22-liquid-glass, docs]
+- id: e22s03t7
+  description: 'OPERATOR UAT: live DRM — per-app preset difference, theme reload, layer glass opt-in, cycle/unknown preset rejects; follow story section 18'
+  verify: 'verify-script: specs/epics/e22-liquid-glass/e22s03-glass-presets.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, uat]

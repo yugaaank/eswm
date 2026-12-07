@@ -1,0 +1,51 @@
+spec: specs/epics/e22-liquid-glass/e22s04-self-xray.md
+story_id: e22s04
+title: 'Self-sample and xray glass'
+bcps: 2
+status: in_progress
+tasks:
+- id: e22s04t1
+  description: 'RED: pure test — backdrop_alpha_for_self_sample complements (0→1, 0.7→0.3, clamps out-of-range); lua test — self_sample/xray keys in glass parse, apply, and reject out-of-range by key'
+  verify: 'cargo test --bin eswm self_sample_alpha_complements && cargo test --bin eswm config_glass_self_xray_validates'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, self-sample, tdd-red]
+- id: e22s04t2
+  description: 'GREEN: self_sample/xray in GlassSettings + parsing/setters; alpha complement helper in udev'
+  verify: 'cargo test --bin eswm self_sample_alpha_complements && cargo test --bin eswm config_glass_self_xray_validates && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, self-sample, tdd-green]
+- id: e22s04t3
+  description: 'GREEN: xray second snapshot cache (layers-only below-list, own key) + per-window texture pick; self-sample own-texture blur element under backdrop with complemented alpha'
+  verify: 'cargo test --bin eswm self_sample_alpha_complements && cargo test && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, udev, tdd-green]
+- id: e22s04t4
+  description: 'Docs + full preflight: self_sample/xray in README.md and config.example.lua; clippy, all tests, build, spec-lint, GLSL validation'
+  verify: 'grep -q self_sample README.md && cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py && glslangValidator -S frag src/shaders/backdrop_blur.frag'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, docs]
+- id: e22s04t5
+  description: 'OPERATOR UAT: live DRM — self-sample glow at 0.7 vs 0, xray wallpaper-only glass, smooth scrolling in self-sampling window, out-of-range reject; follow story section 18'
+  verify: 'verify-script: specs/epics/e22-liquid-glass/e22s04-self-xray.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e22-liquid-glass, uat]

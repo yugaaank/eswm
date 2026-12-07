@@ -1,0 +1,44 @@
+id: e22
+slug: liquid-glass
+title: "Liquid Glass (hyprglass-style) for eswm"
+status: in_progress
+wsjf_rank: 21
+bcps_total: 9
+core_value: |
+  hyprglass-style liquid glass on eswm's existing damage-gated
+  backdrop snapshot: grading/tint/noise/fresnel/specular/chromatic/
+  refraction shader terms, two-pass shared blur, presets/themes/
+  per-surface config, self-sample and xray — all efficiency-first
+  (blur paid once per snapshot refresh at downscaled res, one quad
+  per glassed window per frame, zero cost when disabled or idle).
+  Feasibility: specs/tech-architecture/GLASS-HYPRGLASS-FEASIBILITY.md.
+  Technique reference only (hyprnux/hyprglass, BSD-3); no ported code.
+stories:
+  - id: e22s01
+    title: "Glass shader core (grading, tint, fresnel, specular, chromatic, refraction)"
+    bcps: 3
+    delta: MODIFIED
+    status: in_progress
+    spec: e22s01-glass-shader.md
+    tasks: e22s01-tasks.yaml
+  - id: e22s02
+    title: "Two-pass shared blur at snapshot refresh"
+    bcps: 2
+    delta: MODIFIED
+    status: in_progress
+    spec: e22s02-blur-passes.md
+    tasks: e22s02-tasks.yaml
+  - id: e22s03
+    title: "Glass presets, themes, and per-surface selection"
+    bcps: 2
+    delta: ADDED
+    status: in_progress
+    spec: e22s03-glass-presets.md
+    tasks: e22s03-tasks.yaml
+  - id: e22s04
+    title: "Self-sample and xray glass"
+    bcps: 2
+    delta: ADDED
+    status: in_progress
+    spec: e22s04-self-xray.md
+    tasks: e22s04-tasks.yaml

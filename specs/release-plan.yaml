@@ -238,3 +238,17 @@ epics:
       numlock for keyboards, and per-device overrides by libinput
       name with scroll_factor/flip axis scaling — all live on config
       reload. Comparison: specs/tech-architecture/INPUT-CONFIG-HYPR-COMPARISON.md.
+
+  - id: e22
+    slug: liquid-glass
+    title: "Liquid Glass (hyprglass-style) for eswm"
+    wsjf_rank: 21
+    status: in_progress
+    stories: []
+    description: |
+      hyprglass-style liquid glass on eswm's damage-gated backdrop
+      snapshot: grading/tint/noise/fresnel/specular/chromatic/
+      refraction shader terms, two-pass shared blur, presets/themes/
+      per-surface config, self-sample and xray — efficiency-first
+      (blur paid once per snapshot refresh; zero cost when off/idle).
+      Feasibility: specs/tech-architecture/GLASS-HYPRGLASS-FEASIBILITY.md.
