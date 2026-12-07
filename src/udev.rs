@@ -2610,6 +2610,9 @@ pub fn keyboard_focus_set(state: &mut State, id: Option<wm::WindowId>) {
     let surface = id
         .and_then(|id| crate::toplevel_for_window(state, id))
         .map(|toplevel| toplevel.wl_surface().clone());
+    if id.is_some() && surface.is_none() {
+        tracing::warn!("keyboard focus id={id:?} resolved to no surface");
+    }
     let keyboard = state.seat.get_keyboard().unwrap();
     keyboard.set_focus(state, surface, SCOUNTER.next_serial());
     if let Some(udev) = state.udev.as_mut() {
@@ -2836,6 +2839,28 @@ impl State {
                         let result = key_filter_result(&mut intercepted, key_code_u32, pressed, || {
                             process_shortcut(state, mods, keysym)
                         });
+                        // BUG-2026-12-08 diagnostics: keybinds alive but
+                        // typing dead — surface the two silent failure
+                        // modes (no focus target, stuck modifiers).
+                        if pressed && matches!(result, FilterResult::Forward) {
+                            let no_focus = state
+                                .seat
+                                .get_keyboard()
+                                .is_none_or(|kbd| kbd.current_focus().is_none());
+                            if no_focus {
+                                tracing::warn!(
+                                    "kbd forwarded with no focused surface keycode={key_code_u32}"
+                                );
+                            } else if mods.logo || mods.ctrl || mods.alt {
+                                tracing::info!(
+                                    "kbd forwarded with mods logo={} ctrl={} alt={} shift={} keycode={key_code_u32}",
+                                    mods.logo,
+                                    mods.ctrl,
+                                    mods.alt,
+                                    mods.shift
+                                );
+                            }
+                        }
                         if let Some(udev) = state.udev.as_mut() {
                             udev.intercepted_keys = intercepted;
                         }
