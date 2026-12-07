@@ -245,6 +245,12 @@ pub struct UdevData {
     backdrop_texture: Option<GlesTexture>,
     backdrop_key: crate::backdrop::BackdropKey,
     backdrop_size: Size<i32, Physical>,
+    /// e22s02: pre-blurred snapshot (two shared passes at refresh)
+    /// plus its scratch texture and the key it was blurred under.
+    backdrop_blur_texture: Option<GlesTexture>,
+    backdrop_blur_mid_texture: Option<GlesTexture>,
+    backdrop_blur_size: Size<i32, Physical>,
+    backdrop_blurred_key: crate::backdrop::BackdropKey,
     /// Every libinput device seen since startup, kept so a config
     /// reload can re-apply input settings (e21s01) instead of waiting
     /// for a replug. Pruned on DeviceRemoved.
@@ -588,6 +594,10 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_texture: None,
         backdrop_key: crate::backdrop::BackdropKey::default(),
         backdrop_size: Size::from((0, 0)),
+        backdrop_blur_texture: None,
+        backdrop_blur_mid_texture: None,
+        backdrop_blur_size: Size::from((0, 0)),
+        backdrop_blurred_key: crate::backdrop::BackdropKey::default(),
         input_devices: Vec::new(),
     };
 
@@ -4419,6 +4429,8 @@ impl State {
         let mut blur_eligible: std::collections::HashSet<wm::WindowId> =
             std::collections::HashSet::new();
         let mut backdrop_texture: Option<GlesTexture> = None;
+        // e22s02: 0.0 when the pre-blurred snapshot is sampled.
+        let mut composite_blur_radius = backdrop_blur;
         if backdrop_blur > 0.0 {
             for t in &placed {
                 let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
@@ -4491,9 +4503,48 @@ impl State {
                         out_size,
                         &below,
                     );
-                    udev.backdrop_key = key;
+                    // e22s02: two shared blur passes over the fresh
+                    // snapshot, paid once here instead of per window
+                    // per frame. Failure just leaves the raw snapshot
+                    // + per-window taps as the fallback.
+                    let pass_radius = backdrop_blur
+                        / crate::backdrop::BACKDROP_DOWNSCALE as f32
+                        / 2.0;
+                    if pass_radius > 0.0
+                        && let Some(snap) = udev.backdrop_texture.clone()
+                    {
+                        let tex_size = udev.backdrop_size;
+                        if let Some(mid) = crate::backdrop::blur_texture_pass(
+                            &mut renderer,
+                            snap,
+                            &mut udev.backdrop_blur_mid_texture,
+                            &mut udev.backdrop_blur_size,
+                            tex_size,
+                            pass_radius,
+                        ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
+                            &mut renderer,
+                            mid,
+                            &mut udev.backdrop_blur_texture,
+                            &mut udev.backdrop_blur_size,
+                            tex_size,
+                            pass_radius,
+                        ) {
+                            let _ = blurred;
+                            udev.backdrop_blurred_key = key.clone();
+                        }
+                    }
+                    udev.backdrop_key = key.clone();
                 }
-                backdrop_texture = udev.backdrop_texture.clone();
+                // Pre-blurred texture when its key matches; the
+                // per-window tap radius drops to zero in that case.
+                if udev.backdrop_blurred_key == key
+                    && let Some(blurred) = udev.backdrop_blur_texture.clone()
+                {
+                    backdrop_texture = Some(blurred);
+                    composite_blur_radius = 0.0;
+                } else {
+                    backdrop_texture = udev.backdrop_texture.clone();
+                }
             }
         }
         // Hover state is derived, not stored: the pointer location already
@@ -4934,7 +4985,7 @@ impl State {
                             tex_elem,
                             Rectangle::new(win_loc, win_size),
                             corners,
-                            backdrop_blur,
+                            composite_blur_radius,
                             &glass_settings,
                         );
                         elements.push(EswmRenderElements::Backdrop(blur_elem));

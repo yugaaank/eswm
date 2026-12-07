@@ -7,17 +7,18 @@
 //! rounded rect. e22s01 adds the liquid-glass optical terms
 //! (grading, tint, rim light, refraction) to the same shader.
 
+use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::{
     Element, Id, Kind, RenderElement, UnderlyingStorage,
-    texture::TextureRenderElement,
+    texture::{TextureBuffer, TextureRenderElement},
 };
 use smithay::backend::renderer::gles::{
-    GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType,
+    GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType,
 };
-use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
-use smithay::backend::renderer::Renderer;
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions, draw_render_elements};
+use smithay::backend::renderer::{Bind, Color32F, Frame as _, Offscreen, Renderer};
 use smithay::utils::{
-    Buffer as BufferCoords, Physical, Point, Rectangle, Scale, Size, Transform,
+    Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform,
 };
 
 use crate::lua_state::GlassSettings;
@@ -138,10 +139,11 @@ pub fn glass_uniforms(
             corners.br as f32,
             corners.bl as f32,
         ],
-        blur_step: [
-            blur_radius_px * 0.5 / geometry.size.w.max(1) as f32,
-            blur_radius_px * 0.5 / geometry.size.h.max(1) as f32,
-        ],
+        blur_step: blur_pass_step(
+            geometry.size.w.max(0) as u32,
+            geometry.size.h.max(0) as u32,
+            blur_radius_px,
+        ),
         tint_color: [
             settings.tint[0] as f32 / 255.0,
             settings.tint[1] as f32 / 255.0,
@@ -162,6 +164,99 @@ pub fn glass_uniforms(
         refraction: settings.refraction as f32,
         refraction_spread: settings.refraction_spread as f32,
     }
+}
+
+/// One blur pass's tap spacing in UV units (e22s02): half the
+/// downscaled radius per axis. Two passes at this step approximate
+/// a soft gaussian far better than one wide kernel.
+pub fn blur_pass_step(tex_w: u32, tex_h: u32, radius_downscaled_px: f32) -> [f32; 2] {
+    [
+        if tex_w > 0 { radius_downscaled_px * 0.5 / tex_w as f32 } else { 0.0 },
+        if tex_h > 0 { radius_downscaled_px * 0.5 / tex_h as f32 } else { 0.0 },
+    ]
+}
+
+fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
+    vec![
+        Uniform::new("geo_origin", u.geo_origin),
+        Uniform::new("geo_size", u.geo_size),
+        Uniform::new("corner_radius", u.corner_radius),
+        Uniform::new("blur_step", u.blur_step),
+        Uniform::new("tint_color", u.tint_color),
+        Uniform::new("brightness", u.brightness),
+        Uniform::new("contrast", u.contrast),
+        Uniform::new("saturation", u.saturation),
+        Uniform::new("vibrancy", u.vibrancy),
+        Uniform::new("adaptive_dim", u.adaptive_dim),
+        Uniform::new("adaptive_boost", u.adaptive_boost),
+        Uniform::new("noise_strength", u.noise),
+        Uniform::new("fresnel_strength", u.fresnel),
+        Uniform::new("specular_strength", u.specular),
+        Uniform::new("specular_dir", u.specular_dir),
+        Uniform::new("chromatic_aberration", u.chromatic),
+        Uniform::new("refraction_strength", u.refraction),
+        Uniform::new("refraction_spread", u.refraction_spread),
+    ]
+}
+
+/// One gaussian blur pass over a whole texture (e22s02): draws `src`
+/// through the backdrop program (identity grading, square corners)
+/// into the cached `dst` texture. Runs once per snapshot refresh —
+/// the per-window cost afterwards is a single sample. Returns None
+/// (callers fall back to per-window taps) if anything GL-side fails.
+pub fn blur_texture_pass<R: AsGlRenderer>(
+    renderer: &mut R,
+    src: GlesTexture,
+    dst: &mut Option<GlesTexture>,
+    dst_size: &mut Size<i32, Physical>,
+    tex_size: Size<i32, Physical>,
+    radius_downscaled_px: f32,
+) -> Option<GlesTexture> {
+    let program = program(renderer)?;
+    let gl = renderer.gl_renderer();
+    if dst.is_none() || *dst_size != tex_size {
+        *dst = Offscreen::<GlesTexture>::create_buffer(
+            gl,
+            Fourcc::Abgr8888,
+            Size::<i32, smithay::utils::Buffer>::from((tex_size.w, tex_size.h)),
+        )
+        .ok();
+        *dst_size = tex_size;
+    }
+    let mut tex = dst.clone()?;
+    let geometry = Rectangle::new(Point::from((0, 0)), tex_size);
+    let u = glass_uniforms(
+        &GlassSettings::default(),
+        geometry,
+        Corners::default(),
+        radius_downscaled_px,
+    );
+    let buffer = TextureBuffer::from_texture(gl, src, 1, Transform::Normal, None);
+    let elem = TextureRenderElement::from_texture_buffer(
+        (0.0, 0.0),
+        &buffer,
+        Some(1.0),
+        None,
+        Some(Size::<i32, Logical>::from((tex_size.w, tex_size.h))),
+        Kind::Unspecified,
+    );
+    let damage = [Rectangle::from_size(tex_size)];
+    {
+        let mut target = gl.bind(&mut tex).ok()?;
+        let mut frame = gl.render(&mut target, tex_size, Transform::Normal).ok()?;
+        let _ = frame.clear(Color32F::TRANSPARENT, &damage);
+        frame.override_default_tex_program(program, glass_uniform_list(&u));
+        let drawn = draw_render_elements::<GlesRenderer, f64, TextureRenderElement<GlesTexture>>(
+            &mut frame,
+            1.0,
+            &[elem],
+            &damage,
+        );
+        frame.clear_tex_program_override();
+        drawn.ok()?;
+        let _sync = frame.finish().ok()?;
+    }
+    Some(tex)
 }
 
 fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
@@ -237,26 +332,7 @@ impl BlurElement {
         // Tap spacing in UV space: half the radius, per axis, so the
         // 3x3 kernel spans the requested radius across the element.
         let u = glass_uniforms(glass, geometry, corners, blur_radius_px);
-        let uniforms = vec![
-            Uniform::new("geo_origin", u.geo_origin),
-            Uniform::new("geo_size", u.geo_size),
-            Uniform::new("corner_radius", u.corner_radius),
-            Uniform::new("blur_step", u.blur_step),
-            Uniform::new("tint_color", u.tint_color),
-            Uniform::new("brightness", u.brightness),
-            Uniform::new("contrast", u.contrast),
-            Uniform::new("saturation", u.saturation),
-            Uniform::new("vibrancy", u.vibrancy),
-            Uniform::new("adaptive_dim", u.adaptive_dim),
-            Uniform::new("adaptive_boost", u.adaptive_boost),
-            Uniform::new("noise_strength", u.noise),
-            Uniform::new("fresnel_strength", u.fresnel),
-            Uniform::new("specular_strength", u.specular),
-            Uniform::new("specular_dir", u.specular_dir),
-            Uniform::new("chromatic_aberration", u.chromatic),
-            Uniform::new("refraction_strength", u.refraction),
-            Uniform::new("refraction_spread", u.refraction_spread),
-        ];
+        let uniforms = glass_uniform_list(&u);
         Self {
             inner,
             program,

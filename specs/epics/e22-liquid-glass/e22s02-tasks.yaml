@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm blur_pass_step_scales
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, blur, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm blur_pass_step_scales && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, blur, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: 'cargo test --bin eswm blur_pass_step_scales && cargo test && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, blur, tdd-green]
