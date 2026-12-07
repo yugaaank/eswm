@@ -2898,6 +2898,132 @@ mod tests {
         );
     }
 
+    // e22s03 — resolution order: defaults < preset chain (shared) <
+    // global theme variant < preset theme variant, over the globals.
+    #[test]
+    fn glass_preset_resolution_chain() {
+        let mut dec = DecorationConfig::standard();
+        dec.glass_brightness = 0.95;
+        dec.glass_dark = GlassValues {
+            saturation: Some(0.8),
+            ..Default::default()
+        };
+        dec.glass_presets.insert(
+            "clear".to_string(),
+            GlassPreset {
+                shared: GlassValues {
+                    refraction: Some(0.6),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        dec.glass_presets.insert(
+            "contrasted".to_string(),
+            GlassPreset {
+                inherits: Some("clear".to_string()),
+                shared: GlassValues {
+                    contrast: Some(0.9),
+                    ..Default::default()
+                },
+                dark: GlassValues {
+                    brightness: Some(0.7),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        dec.glass_apps
+            .insert("kitty".to_string(), "contrasted".to_string());
+        dec.glass_default_preset = "clear".to_string();
+
+        let kitty = resolve_glass(&dec, Some("kitty"));
+        assert!((kitty.refraction - 0.6).abs() < 1e-6, "inherited from clear");
+        assert!((kitty.contrast - 0.9).abs() < 1e-6, "own shared value");
+        assert!((kitty.brightness - 0.7).abs() < 1e-6, "preset dark theme wins last");
+        assert!((kitty.saturation - 0.8).abs() < 1e-6, "global dark fills the rest");
+
+        let other = resolve_glass(&dec, Some("alacritty"));
+        assert!((other.refraction - 0.6).abs() < 1e-6, "default preset = clear");
+        assert!((other.brightness - 0.95).abs() < 1e-6, "no preset dark override");
+        assert_eq!(other.contrast, 1.0);
+
+        // Light theme picks the light variants instead.
+        dec.glass_theme = GlassTheme::Light;
+        dec.glass_light = GlassValues {
+            brightness: Some(1.12),
+            ..Default::default()
+        };
+        let light = resolve_glass(&dec, Some("kitty"));
+        assert!((light.brightness - 1.12).abs() < 1e-6);
+        assert_eq!(light.saturation, 1.0, "dark table does not leak into light");
+    }
+
+    #[test]
+    fn config_glass_presets_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                glass = {
+                    theme = "light",
+                    default_preset = "clear",
+                    dark = { brightness = 0.82 },
+                    light = { brightness = 1.12 },
+                },
+                glass_presets = {
+                    clear = { refraction = 0.6, chromatic = 0.5 },
+                    contrasted = { inherits = "clear", contrast = 0.9 },
+                },
+                glass_apps = { ["kitty"] = "contrasted" },
+                glass_layers = { ["waybar"] = "clear", ["debug-panel"] = false },
+            }"#,
+        )
+        .exec()
+        .expect("glass presets must apply");
+        {
+            let d = decoration.borrow();
+            assert_eq!(d.glass_theme, GlassTheme::Light);
+            assert_eq!(d.glass_default_preset, "clear");
+            assert_eq!(d.glass_dark.brightness, Some(0.82));
+            assert_eq!(d.glass_light.brightness, Some(1.12));
+            assert_eq!(d.glass_presets["clear"].shared.refraction, Some(0.6));
+            assert_eq!(
+                d.glass_presets["contrasted"].inherits.as_deref(),
+                Some("clear")
+            );
+            assert_eq!(d.glass_apps["kitty"], "contrasted");
+            assert_eq!(d.glass_layers["waybar"], Some("clear".to_string()));
+            assert_eq!(d.glass_layers["debug-panel"], None);
+        }
+
+        for (source, key) in [
+            (
+                r#"es.config { glass_presets = { loop_a = { inherits = "loop_b" }, loop_b = { inherits = "loop_a" } } }"#,
+                "loop_a",
+            ),
+            (
+                r#"es.config { glass_presets = { a = { inherits = "nope" } } }"#,
+                "nope",
+            ),
+            (
+                r#"es.config { glass_apps = { ["kitty"] = "nope" } }"#,
+                "nope",
+            ),
+            (
+                r#"es.config { glass_presets = { a = { bogus = 1 } } }"#,
+                "bogus",
+            ),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+        }
+        // Rejections changed nothing.
+        assert!(decoration.borrow().glass_presets.contains_key("clear"));
+    }
+
     // e21s03 — per-device overrides win per key; globals fill the rest.
     #[test]
     fn device_override_merges_over_globals() {
