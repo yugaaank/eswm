@@ -479,6 +479,18 @@ mod tests {
         assert_eq!(u.blur_step, [24.0 * 0.5 / 100.0, 24.0 * 0.5 / 30.0]);
     }
 
+    // e22s02 — per-pass tap step on the downscaled snapshot texture.
+    #[test]
+    fn blur_pass_step_scales_with_radius() {
+        // Half the downscaled radius per axis, in UV units.
+        assert_eq!(blur_pass_step(480, 270, 6.0), [3.0 / 480.0, 3.0 / 270.0]);
+        assert_eq!(blur_pass_step(480, 270, 0.0), [0.0, 0.0]);
+        assert_eq!(blur_pass_step(0, 0, 6.0), [0.0, 0.0], "no divide-by-zero NaNs");
+        let bigger = blur_pass_step(960, 540, 6.0);
+        let step = blur_pass_step(480, 270, 6.0);
+        assert!(bigger[0] < step[0] && bigger[1] < step[1]);
+    }
+
     #[test]
     fn backdrop_source_window_excludes_focused() {
         // BUG-2026-12-06-FROST-FOCUSED-GHOST: the focused window stacks
