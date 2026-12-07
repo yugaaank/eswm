@@ -189,6 +189,23 @@ Matching imperative setters exist for every key
 `es.dsp.set_touchpad_scroll_method("edge")`, …). Invalid values fail the
 reload by key name and keep the previous settings.
 
+Keyboards configure from XKB parts (a raw `keymap` string via
+`es.dsp.set_keymap` still wins when both are set):
+
+```lua
+es.config {
+  keyboard = {
+    layout = "us", variant = "", model = "", options = "", rules = "",
+    repeat_rate = 25,      -- 0..=200 repeats/sec, applies live on reload
+    repeat_delay = 600,    -- 0..=2000 ms
+    numlock_by_default = false,
+  },
+}
+```
+
+`es.dsp.set_kb_layout("de")`, `es.dsp.set_repeat_rate(40)` and friends
+cover the same knobs imperatively.
+
 ### Run arbitrary commands on keypress
 
 Bind a key to any shell command via `es.bind_cmd("modifiers+key", "command")`:
