@@ -155,6 +155,40 @@ es.config { alt_tab_scope = "global" }     -- every workspace; switches workspac
 
 A minimized window selected by Alt+Tab is restored.
 
+### Input devices
+
+Pointer and touchpad behaviour is configured per device class and applies
+live on config reload — connected devices update immediately, newly
+plugged devices pick the settings up at device-add:
+
+```lua
+es.config {
+  pointer = {
+    sensitivity = 0.0,          -- accel speed -1.0..=1.0; unset = device default
+    accel_profile = "adaptive", -- "adaptive" | "flat"
+    force_no_accel = false,     -- forces "flat"
+    left_handed = false,
+    natural_scroll = false,     -- mice and other non-touchpad pointers
+    middle_emulation = false,   -- LMB+RMB together = middle click
+  },
+  touchpad = {
+    tap = true, natural_scroll = false, speed = 0.7,
+    disable_while_typing = true, tap_drag = true, drag_lock = true,
+    clickfinger = false,        -- 1/2/3 fingers = LMB/RMB/MMB
+    tap_button_map = "lrm",     -- "lrm" | "lmr"
+    middle_emulation = false,
+    scroll_method = "two_finger", -- "edge" | "on_button_down" | "none"
+    scroll_button = 0,          -- 0 = device default
+    scroll_button_lock = false,
+  },
+}
+```
+
+Matching imperative setters exist for every key
+(`es.dsp.set_pointer_sensitivity(0.3)`, `es.dsp.set_touchpad_tap(false)`,
+`es.dsp.set_touchpad_scroll_method("edge")`, …). Invalid values fail the
+reload by key name and keep the previous settings.
+
 ### Run arbitrary commands on keypress
 
 Bind a key to any shell command via `es.bind_cmd("modifiers+key", "command")`:

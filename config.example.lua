@@ -72,6 +72,15 @@ es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px
 -- {} skips nothing.
 -- es.config { layer_shadow_skip_namespaces = { "quickshell", "ambxst" } }
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar when > 0
+-- Input devices (apply live on reload; defaults shown):
+-- es.config {
+--   pointer  = { sensitivity = 0.0, accel_profile = "adaptive", force_no_accel = false,
+--                left_handed = false, natural_scroll = false, middle_emulation = false },
+--   touchpad = { tap = true, natural_scroll = false, speed = 0.7,
+--                disable_while_typing = true, tap_drag = true, drag_lock = true,
+--                clickfinger = false, tap_button_map = "lrm", middle_emulation = false,
+--                scroll_method = "two_finger", scroll_button = 0, scroll_button_lock = false },
+-- }
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows
 
