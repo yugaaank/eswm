@@ -65,3 +65,38 @@ Deferred: `frost` masking, lens fresnel reflection polish.
 - Opaque windows never pay (existing eligibility gate).
 - Reference-only for hyprglass code (BSD-3 permits reuse with
   notices, but eswm implements the techniques independently).
+
+## Efficiency design (operator requirement, 2026-12-07)
+
+"Completely efficient, very less resource overhead" is achievable
+because the expensive part — blur — can be paid **once per snapshot
+refresh on the shared downscaled texture**, never per window or per
+frame:
+
+1. **Disabled = literally zero.** No eligible (translucent/listed)
+   windows → no snapshot, no elements, no shader cost. All new
+   glass terms default to producing today's look, then to off.
+2. **Idle/static desktop = zero.** `BackdropKey` unchanged → snapshot
+   reused as-is; nothing re-blurs while the desktop sits still.
+   Elements only repaint through the existing damage tracker.
+3. **Refresh is bounded and small.** Extra blur passes run on the
+   already-downscaled snapshot (1080p ÷ 4 = 480×270 ≈ 0.13 Mpx)
+   once per key change, not per window. 2–3 passes there are
+   sub-millisecond GPU work, versus the 59ms full-res per-window
+   snapshots the e18s02 spike rejected.
+4. **Per-window per-frame cost is one quad.** With blur baked into
+   the shared texture, each frosted window's shader is one sample
+   plus grading/refraction math. Edge-only effects (chromatic
+   aberration, refraction) branch on SDF edge distance: interior
+   pixels take the one-sample path, only the rim band pays for
+   extra fetches. Noise is one precomputed-texture fetch, no
+   per-pixel hash.
+5. **Expensive hyprglass features deferred by design.**
+   `self_sample` re-blurs a window's own content on every change
+   (hyprglass itself flags busy windows costing more); `frost`
+   needs a second snapshot diffed as a mask. Both stay out until
+   the cheap core is proven measured-fast.
+6. **Measured gate, not vibes.** eswm already logs frame costs
+   (`render_stats_tick`); the e22 UAT includes a blur-on vs
+   blur-off frame-time comparison, and the downscale factor stays
+   tunable (4× default) if a weak GPU needs 8×.
