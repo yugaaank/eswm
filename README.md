@@ -172,6 +172,8 @@ es.config {
     middle_emulation = false,   -- LMB+RMB together = middle click
   },
   touchpad = {
+    accel_profile = "adaptive", -- unset = inherits pointer.accel_profile
+    force_no_accel = false,     -- unset = inherits pointer.force_no_accel
     tap = true, natural_scroll = false, speed = 0.7,
     disable_while_typing = true, tap_drag = true, drag_lock = true,
     clickfinger = false,        -- 1/2/3 fingers = LMB/RMB/MMB
@@ -188,6 +190,11 @@ Matching imperative setters exist for every key
 (`es.dsp.set_pointer_sensitivity(0.3)`, `es.dsp.set_touchpad_tap(false)`,
 `es.dsp.set_touchpad_scroll_method("edge")`, …). Invalid values fail the
 reload by key name and keep the previous settings.
+
+Touchpad acceleration resolves separately from `pointer.*`: unset
+touchpad accel keys inherit the pointer ones, so a flat mouse
+(`accel_profile = "flat"`) need not flatten the pad — give the pad its
+own `accel_profile = "adaptive"` and `speed` to split them.
 
 Any pointer/touchpad key can be overridden per device by libinput name;
 unset keys fall back to the globals above (`pointer.scroll_factor` and

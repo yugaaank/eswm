@@ -72,7 +72,7 @@ tasks:
   verify: 'cargo test --bin eswm touchpad_accel_splits_from_pointer && cargo test --bin eswm config_touchpad_accel_validates_and_applies'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, pointer, tdd-red]
@@ -81,16 +81,16 @@ tasks:
   verify: 'cargo test --bin eswm touchpad_accel_splits_from_pointer && cargo test --bin eswm config_touchpad_accel_validates_and_applies && cargo test && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, pointer, tdd-green]
 - id: e21s01t10
   description: 'Docs: touchpad accel keys in README.md and config.example.lua; operator config set to flat mouse + adaptive touchpad at speed 0.3 (§18 row 7 UAT rides t7)'
-  verify: grep -q touchpad_accel_profile README.md
+  verify: grep -q 'inherits pointer' README.md
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: low
     categories: [e21-input-devices, docs]

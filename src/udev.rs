@@ -1436,24 +1436,44 @@ fn apply_input_device(
     let touchpad = crate::lua_state::resolve_touchpad_for(config, &device_name);
     let is_touchpad = device.config_tap_finger_count() > 0;
 
-    // Pointer-wide settings: mice, touchpads and trackballs alike.
-    // Sensitivity is only pushed when configured — until then the
-    // device keeps its libinput default speed (today's mouse behavior).
-    if let Some(speed) = pointer.sensitivity {
-        let _ = device.config_accel_set_speed(speed);
-    }
-    if config.pointer_accel_profile.is_some()
-        || config.pointer_force_no_accel.unwrap_or(false)
-        || config
-            .devices
-            .get(&device_name)
-            .is_some_and(|ov| ov.accel_profile.is_some() || ov.force_no_accel.unwrap_or(false))
-    {
-        let profile = match pointer.accel_profile {
-            AccelProfileSetting::Flat => AccelProfile::Flat,
-            AccelProfileSetting::Adaptive => AccelProfile::Adaptive,
-        };
-        let _ = device.config_accel_set_profile(profile);
+    // Accel speed/profile resolve per device class (e21s01 follow-up):
+    // touchpads take the touchpad resolvers, everything else the pointer
+    // ones — a flat mouse must not flatten the pad (the pad is not a
+    // mouse in a trench coat, no matter what `pointer.*` says). Pointer
+    // sensitivity is only pushed when configured — until then a mouse
+    // keeps its libinput default speed (today's mouse behavior).
+    let device_accel_configured = config
+        .devices
+        .get(&device_name)
+        .is_some_and(|ov| ov.accel_profile.is_some() || ov.force_no_accel.unwrap_or(false));
+    if is_touchpad {
+        let _ = device.config_accel_set_speed(touchpad.speed);
+        let profile_configured = config.touchpad_accel_profile.is_some()
+            || config.touchpad_force_no_accel.is_some()
+            || config.pointer_accel_profile.is_some()
+            || config.pointer_force_no_accel.unwrap_or(false)
+            || device_accel_configured;
+        if profile_configured {
+            let profile = match touchpad.accel_profile {
+                AccelProfileSetting::Flat => AccelProfile::Flat,
+                AccelProfileSetting::Adaptive => AccelProfile::Adaptive,
+            };
+            let _ = device.config_accel_set_profile(profile);
+        }
+    } else {
+        if let Some(speed) = pointer.sensitivity {
+            let _ = device.config_accel_set_speed(speed);
+        }
+        if config.pointer_accel_profile.is_some()
+            || config.pointer_force_no_accel.unwrap_or(false)
+            || device_accel_configured
+        {
+            let profile = match pointer.accel_profile {
+                AccelProfileSetting::Flat => AccelProfile::Flat,
+                AccelProfileSetting::Adaptive => AccelProfile::Adaptive,
+            };
+            let _ = device.config_accel_set_profile(profile);
+        }
     }
     if device.config_left_handed_is_available() {
         let _ = device.config_left_handed_set(pointer.left_handed);
@@ -1493,11 +1513,8 @@ fn apply_input_device(
         if device.config_scroll_has_natural_scroll() {
             let _ = device.config_scroll_set_natural_scroll_enabled(touchpad.natural_scroll);
         }
-        // Legacy touchpad speed (default 0.7, today's behavior) only
-        // fills in when no explicit pointer sensitivity was given.
-        if pointer.sensitivity.is_none() {
-            let _ = device.config_accel_set_speed(touchpad.speed);
-        }
+        // Touchpad accel speed/profile were applied above with the
+        // pointer-class settings (class split, e21s01 follow-up).
     } else {
         if device.config_middle_emulation_is_available() {
             let _ = device.config_middle_emulation_set_enabled(pointer.middle_emulation);
@@ -2830,6 +2847,24 @@ impl State {
                     |state, mods, keysym| {
                         if let Some(udev) = state.udev.as_mut() {
                             udev.last_mods = *mods;
+                        }
+                        // BUG-2026-12-08 diagnostics: every press with
+                        // its mods and both focus views (smithay's
+                        // current wl_keyboard focus vs the WM's).
+                        if pressed {
+                            let focus_id = state
+                                .seat
+                                .get_keyboard()
+                                .and_then(|kbd| kbd.current_focus())
+                                .and_then(|surf| crate::window_id_of(&surf));
+                            tracing::info!(
+                                "kbd press keycode={key_code_u32} logo={} ctrl={} alt={} shift={} focus={focus_id:?} wm_focused={:?}",
+                                mods.logo,
+                                mods.ctrl,
+                                mods.alt,
+                                mods.shift,
+                                state.wm.focused_id()
+                            );
                         }
                         let mut intercepted = state
                             .udev

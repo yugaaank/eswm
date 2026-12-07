@@ -86,7 +86,8 @@ es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-draw
 -- es.config {
 --   pointer  = { sensitivity = 0.0, accel_profile = "adaptive", force_no_accel = false,
 --                left_handed = false, natural_scroll = false, middle_emulation = false },
---   touchpad = { tap = true, natural_scroll = false, speed = 0.7,
+--   touchpad = { accel_profile = "adaptive", force_no_accel = false,
+--                tap = true, natural_scroll = false, speed = 0.7,
 --                disable_while_typing = true, tap_drag = true, drag_lock = true,
 --                clickfinger = false, tap_button_map = "lrm", middle_emulation = false,
 --                scroll_method = "two_finger", scroll_button = 0, scroll_button_lock = false },

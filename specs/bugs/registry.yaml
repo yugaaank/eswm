@@ -1180,3 +1180,32 @@ bug-2026-12-08-layer-keyboard-steal:
     cargo test (arbitration tests green), clippy baseline.
     Operator UAT: type in terminal across rune-bar clock ticks;
     vicinae opens/closes return focus correctly.
+
+bug-2026-12-08-keyboard-no-focus-on-map:
+  id: bug-2026-12-08-keyboard-no-focus-on-map
+  title: New windows never receive wl_keyboard focus on map (typing dead until click/arbitration accident)
+  severity: high
+  status: fixed
+  reported_by: operator
+  date: "2026-12-08"
+  fixed_in: local-branch e19-protocol-parity
+  file: specs/bugs/BUG-2026-12-08-KEYBOARD-NO-FOCUS-ON-MAP.md
+  files:
+    - src/main.rs
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-08-KEYBOARD-NO-FOCUS-ON-MAP.md
+  description: |
+    Operator: typing into windows dead, keybinds alive. New
+    toplevels were WM-focused by add_window but wl_keyboard focus
+    was never set on map — only clicks and accidental layer-commit
+    arbitration pointed it at the window. Spawned terminals sat
+    unfocused. (Session log: windows 2-5 with zero focus lines.)
+  fix_plan: |
+    keyboard_focus_set on first-commit registration when the new
+    window is WM-focused; per-press diagnostics (keycode, mods,
+    smithay focus vs WM focus) to pin any remaining dead-after-
+    click reports from logs.
+  verify: |
+    cargo test 476 green, clippy baseline. Operator: type in a
+    freshly spawned terminal without clicking; send kbd press
+    log lines if still dead.

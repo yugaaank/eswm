@@ -25,6 +25,9 @@ pub struct InputConfig {
     pub touchpad_tap: Option<bool>,
     pub touchpad_natural_scroll: Option<bool>,
     pub touchpad_speed: Option<f64>,
+    // e21s01 follow-up: touchpad-class accel split from `pointer.*`.
+    pub touchpad_accel_profile: Option<AccelProfileSetting>,
+    pub touchpad_force_no_accel: Option<bool>,
     // e21s01: pointer (mouse) settings for every pointer device.
     pub pointer_sensitivity: Option<f64>,
     pub pointer_accel_profile: Option<AccelProfileSetting>,
@@ -307,6 +310,9 @@ pub struct TouchpadSettings {
     pub tap: bool,
     pub natural_scroll: bool,
     pub speed: f64,
+    /// e21s01 follow-up: touchpad accel profile, resolved on touchpad
+    /// keys first and inheriting `pointer.*` only when unset.
+    pub accel_profile: AccelProfileSetting,
     pub disable_while_typing: bool,
     pub tap_drag: bool,
     pub drag_lock: bool,
@@ -459,17 +465,46 @@ pub fn resolve_touchpad(config: &InputConfig) -> TouchpadSettings {
 /// long-standing hardcoded defaults.
 pub fn resolve_touchpad_for(config: &InputConfig, device_name: &str) -> TouchpadSettings {
     let ov = config.devices.get(device_name);
+    // The pad is not a mouse in a trench coat: touchpad accel resolves on
+    // touchpad keys first, inheriting `pointer.*` only when unset (so a
+    // flat mouse no longer flattens the pad by accident).
+    let touchpad_force_no_accel = ov
+        .and_then(|o| o.force_no_accel)
+        .or(config.touchpad_force_no_accel)
+        .or(config.pointer_force_no_accel)
+        .unwrap_or(false);
+    let touchpad_accel_profile = if touchpad_force_no_accel {
+        AccelProfileSetting::Flat
+    } else {
+        ov.and_then(|o| o.accel_profile)
+            .or(config.touchpad_accel_profile)
+            .or(config.pointer_accel_profile)
+            .unwrap_or(AccelProfileSetting::Adaptive)
+    };
     TouchpadSettings {
         tap: ov.and_then(|o| o.tap).or(config.touchpad_tap).unwrap_or(true),
         natural_scroll: ov
             .and_then(|o| o.natural_scroll)
             .or(config.touchpad_natural_scroll)
             .unwrap_or(false),
+        // Speed precedence: per-device sensitivity, then per-device /
+        // global touchpad speed, then pointer sensitivity (the e21 fill-in
+        // for unconfigured pads), then the legacy 0.7 default.
         speed: ov
-            .and_then(|o| o.speed)
-            .or(config.touchpad_speed)
-            .filter(|s| s.is_finite() && *s >= 0.0)
+            .and_then(|o| o.sensitivity)
+            .filter(|s| s.is_finite() && (-1.0..=1.0).contains(s))
+            .or_else(|| {
+                ov.and_then(|o| o.speed)
+                    .or(config.touchpad_speed)
+                    .filter(|s| s.is_finite() && *s >= 0.0)
+            })
+            .or_else(|| {
+                config
+                    .pointer_sensitivity
+                    .filter(|s| s.is_finite() && (-1.0..=1.0).contains(s))
+            })
             .unwrap_or(0.7),
+        accel_profile: touchpad_accel_profile,
         disable_while_typing: ov
             .and_then(|o| o.disable_while_typing)
             .or(config.touchpad_disable_while_typing)
@@ -643,6 +678,8 @@ struct ConfigValues {
     touchpad_scroll_method: Option<ScrollMethodSetting>,
     touchpad_scroll_button: Option<i32>,
     touchpad_scroll_button_lock: Option<bool>,
+    touchpad_accel_profile: Option<AccelProfileSetting>,
+    touchpad_force_no_accel: Option<bool>,
     pointer_sensitivity: Option<f64>,
     pointer_accel_profile: Option<AccelProfileSetting>,
     pointer_force_no_accel: Option<bool>,
@@ -1189,7 +1226,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 "tap", "natural_scroll", "speed", "disable_while_typing", "tap_drag",
                 "drag_lock", "clickfinger", "tap_button_map", "middle_emulation",
                 "scroll_method", "scroll_button", "scroll_button_lock",
-                "scroll_factor", "flip_x", "flip_y",
+                "scroll_factor", "flip_x", "flip_y", "accel_profile", "force_no_accel",
             ],
             "touchpad.",
         )?;
@@ -1200,6 +1237,13 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
             && (!speed.is_finite() || speed < 0.0) {
                 return Err(config_err("touchpad.speed", "number >= 0", &mlua::Value::Number(speed)));
             }
+        values.touchpad_accel_profile = config_enum_field(
+            &touchpad,
+            "accel_profile",
+            "\"adaptive\" or \"flat\"",
+            accel_profile_setting,
+        )?;
+        values.touchpad_force_no_accel = config_bool(&touchpad, "force_no_accel")?;
         values.touchpad_disable_while_typing =
             config_bool(&touchpad, "disable_while_typing")?;
         values.touchpad_tap_drag = config_bool(&touchpad, "tap_drag")?;
@@ -1704,6 +1748,8 @@ fn apply_config_values(
     if let Some(v) = values.touchpad_tap { cfg.touchpad_tap = Some(v); }
     if let Some(v) = values.touchpad_natural_scroll { cfg.touchpad_natural_scroll = Some(v); }
     if let Some(v) = values.touchpad_speed { cfg.touchpad_speed = Some(v); }
+    if let Some(v) = values.touchpad_accel_profile { cfg.touchpad_accel_profile = Some(v); }
+    if let Some(v) = values.touchpad_force_no_accel { cfg.touchpad_force_no_accel = Some(v); }
     if let Some(v) = values.touchpad_disable_while_typing { cfg.touchpad_disable_while_typing = Some(v); }
     if let Some(v) = values.touchpad_tap_drag { cfg.touchpad_tap_drag = Some(v); }
     if let Some(v) = values.touchpad_drag_lock { cfg.touchpad_drag_lock = Some(v); }
@@ -2052,6 +2098,7 @@ pub fn register_api(
             dsp_table.set(name, setter)
         };
         bool_setter(&dsp_table, "set_pointer_force_no_accel", |c, v| c.pointer_force_no_accel = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_force_no_accel", |c, v| c.touchpad_force_no_accel = Some(v))?;
         bool_setter(&dsp_table, "set_pointer_left_handed", |c, v| c.pointer_left_handed = Some(v))?;
         bool_setter(&dsp_table, "set_pointer_natural_scroll", |c, v| c.pointer_natural_scroll = Some(v))?;
         bool_setter(&dsp_table, "set_pointer_middle_emulation", |c, v| c.pointer_middle_emulation = Some(v))?;
@@ -2090,6 +2137,19 @@ pub fn register_api(
             Ok(())
         })?;
         dsp_table.set("set_pointer_accel_profile", setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: String| -> Result<(), mlua::Error> {
+            let profile = accel_profile_setting(&value).ok_or_else(|| {
+                mlua::Error::RuntimeError(format!(
+                    "touchpad accel_profile must be \"adaptive\" or \"flat\", got {value:?}"
+                ))
+            })?;
+            cfg.lock().unwrap().touchpad_accel_profile = Some(profile);
+            Ok(())
+        })?;
+        dsp_table.set("set_touchpad_accel_profile", setter)?;
     }
     {
         let cfg = input_config.clone();

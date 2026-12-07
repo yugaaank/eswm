@@ -944,6 +944,13 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
     });
     state.toplevels.insert(id, toplevel_for_registration);
     tracing::info!("toplevel first commit registered id={id:?}");
+    // BUG-2026-12-08: add_window focused the new window in the WM,
+    // but wl_keyboard was only pointed at it by accident (next layer
+    // commit's arbitration, or a click) — spawned terminals sat
+    // unfocused. Point the keyboard at it now (lock-aware inside).
+    if state.wm.focused_id() == Some(id) {
+        crate::udev::keyboard_focus_set(state, Some(id));
+    }
     crate::apply_layout(state);
     true
 }
