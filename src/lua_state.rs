@@ -2352,6 +2352,114 @@ mod tests {
         );
     }
 
+    // e21s03 — per-device overrides win per key; globals fill the rest.
+    #[test]
+    fn device_override_merges_over_globals() {
+        let mut config = InputConfig {
+            pointer_sensitivity: Some(0.1),
+            pointer_natural_scroll: Some(false),
+            touchpad_speed: Some(0.9),
+            pointer_scroll_factor: Some(1.5),
+            ..Default::default()
+        };
+        config.devices.insert(
+            "My Mouse".to_string(),
+            DeviceOverride {
+                sensitivity: Some(0.4),
+                natural_scroll: Some(true),
+                force_no_accel: Some(true),
+                ..Default::default()
+            },
+        );
+        config.devices.insert(
+            "My Pad".to_string(),
+            DeviceOverride {
+                speed: Some(1.1),
+                flip_y: Some(true),
+                scroll_factor: Some(2.0),
+                ..Default::default()
+            },
+        );
+
+        let mouse = resolve_pointer_for(&config, "My Mouse");
+        assert_eq!(mouse.sensitivity, Some(0.4), "device sensitivity wins");
+        assert!(mouse.natural_scroll, "device natural scroll wins");
+        assert_eq!(
+            mouse.accel_profile,
+            AccelProfileSetting::Flat,
+            "device force_no_accel flattens the profile"
+        );
+        assert_eq!(mouse.scroll_factor, 1.5, "global factor fills unset keys");
+
+        let other = resolve_pointer_for(&config, "Something Else");
+        assert_eq!(other.sensitivity, Some(0.1), "unknown devices use globals");
+        assert!(!other.natural_scroll);
+        assert_eq!(other.accel_profile, AccelProfileSetting::Adaptive);
+
+        let pad = resolve_touchpad_for(&config, "My Pad");
+        assert!((pad.speed - 1.1).abs() < f64::EPSILON, "device pad speed wins");
+        assert!(pad.flip_y && !pad.flip_x);
+        assert_eq!(pad.scroll_factor, 2.0, "device factor wins over pointer global");
+        let other_pad = resolve_touchpad_for(&config, "Other Pad");
+        assert!((other_pad.speed - 0.9).abs() < f64::EPSILON);
+        assert_eq!(other_pad.scroll_factor, 1.0, "defaults to unscaled");
+    }
+
+    #[test]
+    fn config_devices_validates_and_applies() {
+        let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                pointer = { scroll_factor = 1.5 },
+                touchpad = { flip_y = true, scroll_factor = 0.5 },
+                devices = {
+                    ["My Mouse"] = { sensitivity = 0.4, natural_scroll = true },
+                    ["My Pad"] = { speed = 1.1, flip_x = true },
+                },
+            }"#,
+        )
+        .exec()
+        .expect("devices config must apply");
+        {
+            let cfg = input_config.lock().unwrap();
+            assert_eq!(cfg.pointer_scroll_factor, Some(1.5));
+            assert_eq!(cfg.touchpad_scroll_factor, Some(0.5));
+            assert_eq!(cfg.touchpad_flip_y, Some(true));
+            let mouse = cfg.devices.get("My Mouse").expect("mouse override stored");
+            assert_eq!(mouse.sensitivity, Some(0.4));
+            assert_eq!(mouse.natural_scroll, Some(true));
+            let pad = cfg.devices.get("My Pad").expect("pad override stored");
+            assert_eq!(pad.speed, Some(1.1));
+            assert_eq!(pad.flip_x, Some(true));
+        }
+
+        for (source, key) in [
+            (r#"es.config { devices = { ["X"] = { bogus = 1 } } }"#, "bogus"),
+            (r#"es.config { devices = { [1] = {} } }"#, "devices"),
+            (r#"es.config { pointer = { scroll_factor = -1.0 } }"#, "scroll_factor"),
+            (r#"es.config { devices = { ["X"] = { sensitivity = 5.0 } } }"#, "sensitivity"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+        }
+        assert!(input_config.lock().unwrap().devices.contains_key("My Mouse"));
+
+        lua.load(
+            r#"
+            es.dsp.set_pointer_scroll_factor(2.0)
+            es.dsp.set_touchpad_flip_x(true)
+            "#,
+        )
+        .exec()
+        .expect("dsp axis setters");
+        let cfg = input_config.lock().unwrap();
+        assert_eq!(cfg.pointer_scroll_factor, Some(2.0));
+        assert_eq!(cfg.touchpad_flip_x, Some(true));
+    }
+
     #[test]
     fn touchpad_config_keymap_validation_rejects_empty_accepts_text() {
         assert!(!validate_keymap(""));

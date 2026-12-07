@@ -5857,6 +5857,30 @@ mod tests {
         assert_eq!(window_surface_alpha(1.0, false, 0.85, -0.5), 0.0, "opacity clamps at 0");
     }
 
+    // e21s03 — axis scaling helpers: bad factors degrade to 1.0, never NaN.
+    #[test]
+    fn scaled_axis_amount_by_factor() {
+        assert_eq!(scaled_axis_amount(10.0, 2.0), 20.0);
+        assert_eq!(scaled_axis_amount(-3.0, 0.5), -1.5);
+        assert_eq!(scaled_axis_amount(10.0, 0.0), 0.0);
+        assert_eq!(scaled_axis_amount(10.0, 1.0), 10.0);
+        assert_eq!(scaled_axis_amount(10.0, -1.0), 10.0, "negative factor falls back to 1");
+        assert_eq!(scaled_axis_amount(10.0, f64::NAN), 10.0, "NaN factor falls back to 1");
+        assert_eq!(
+            scaled_axis_amount(10.0, f64::INFINITY),
+            10.0,
+            "infinite factor falls back to 1"
+        );
+    }
+
+    #[test]
+    fn flipped_motion_delta_by_axis() {
+        assert_eq!(flipped_motion_delta((3.0, -4.0), false, false), (3.0, -4.0));
+        assert_eq!(flipped_motion_delta((3.0, -4.0), true, false), (-3.0, -4.0));
+        assert_eq!(flipped_motion_delta((3.0, -4.0), false, true), (3.0, 4.0));
+        assert_eq!(flipped_motion_delta((3.0, -4.0), true, true), (-3.0, 4.0));
+    }
+
     #[test]
     fn titlebar_color_is_forced_opaque_before_presence_fade() {
         // e20s01 operator correction: the default titlebar is flat and
