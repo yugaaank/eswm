@@ -18,6 +18,11 @@ angle light, chromatic aberration and edge refraction — driven by a
 resolved `GlassSettings` from a new `glass` config table. Defaults
 reproduce today's backdrop exactly.
 
+Operator correction 2026-12-07: glass draws for **all** apps,
+focused included (not only dimmed/listed ones). Snapshot-source
+exclusion keeps the old dim/list gate so a frosted window never
+samples its own content.
+
 ## 2. Goal
 
 ```lua

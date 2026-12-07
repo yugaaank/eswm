@@ -4536,7 +4536,17 @@ impl State {
         // snapshot refresh below when any window is eligible.
         let mut frame_xray_key = crate::backdrop::BackdropKey::default();
         if backdrop_blur > 0.0 {
+            // e22 operator call 2026-12-07: glass draws for ALL apps,
+            // focused included — eligibility is no longer gated on
+            // dimming/listing. (An opaque surface still hides its own
+            // glass; a translucent one finally shows it while focused.)
+            // Snapshot-source exclusion keeps the old gate below: a
+            // frosted window must not sample its own content (ghost),
+            // and the focused window never contributes either way.
+            let mut snapshot_excluded: std::collections::HashSet<wm::WindowId> =
+                std::collections::HashSet::new();
             for t in &placed {
+                blur_eligible.insert(t.3);
                 let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
                 if crate::backdrop::window_backdrop_blur_gates_on_config(
                     t.4,
@@ -4546,7 +4556,7 @@ impl State {
                     app_id,
                     &blur_app_ids,
                 ) {
-                    blur_eligible.insert(t.3);
+                    snapshot_excluded.insert(t.3);
                 }
             }
             if !blur_eligible.is_empty()
@@ -4554,7 +4564,7 @@ impl State {
             {
                 let mut key = crate::backdrop::BackdropKey::default();
                 for t in &placed {
-                    if !crate::backdrop::backdrop_source_window(t.4, blur_eligible.contains(&t.3)) {
+                    if !crate::backdrop::backdrop_source_window(t.4, snapshot_excluded.contains(&t.3)) {
                         continue;
                     }
                     let commit = self
@@ -4575,7 +4585,7 @@ impl State {
                     let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
                     for t in &placed {
-                        if !crate::backdrop::backdrop_source_window(t.4, blur_eligible.contains(&t.3)) {
+                        if !crate::backdrop::backdrop_source_window(t.4, snapshot_excluded.contains(&t.3)) {
                             continue;
                         }
                         below.push((
