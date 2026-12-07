@@ -25,6 +25,7 @@ mod rounded_surface;
 mod rounding;
 mod session_env;
 mod shadow;
+mod titlebar_clone;
 mod udev;
 mod wm;
 use control::EventKind;
