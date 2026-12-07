@@ -535,6 +535,8 @@ mod tests {
         settings.brightness = 0.8;
         settings.specular = 0.9;
         settings.specular_angle = 90.0;
+        settings.bevel = 0.6;
+        settings.bevel_angle = 315.0;
         settings.chromatic = 0.5;
         settings.refraction = 0.6;
         let geometry = Rectangle::new(Point::from((10, 20)), Size::from((100, 30)));
@@ -552,6 +554,9 @@ mod tests {
         assert!((u.refraction - 0.6).abs() < 1e-6);
         // 90 degrees clockwise from the top = light from the right.
         assert!(u.specular_dir[0] > 0.99 && u.specular_dir[1].abs() < 0.01);
+        // Bevel: 315 degrees = top-left light, lit line on top/left.
+        assert!((u.bevel - 0.6).abs() < 1e-6);
+        assert!(u.bevel_dir[0] < -0.7 && u.bevel_dir[1] < -0.7);
         assert_eq!(u.blur_step, [24.0 * 0.5 / 100.0, 24.0 * 0.5 / 30.0]);
     }
 
