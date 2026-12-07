@@ -82,6 +82,9 @@ use smithay::{
     },
 };
 use tracing::{debug, error, info, trace, warn};
+// e21s03: generic event devices expose name() through this trait
+// (the libinput backend's inherent name() wins where both apply).
+use smithay::backend::input::Device as _;
 
 
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
@@ -245,7 +248,16 @@ pub struct UdevData {
     /// Every libinput device seen since startup, kept so a config
     /// reload can re-apply input settings (e21s01) instead of waiting
     /// for a replug. Pruned on DeviceRemoved.
-    input_devices: Vec<LibinputDevice>,
+    input_devices: Vec<StoredInputDevice>,
+}
+
+/// A connected libinput device plus the facts the generic event path
+/// needs later (e21s03): its name for override lookup and whether it
+/// is a touchpad (tap-capable) for scroll-factor/flip routing.
+struct StoredInputDevice {
+    name: String,
+    touchpad: bool,
+    device: LibinputDevice,
 }
 
 struct CachedWindowTexture {
@@ -624,14 +636,18 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
                 let name = device.name();
                 info!("input device configured: {name} (touchpad={touchpad})");
                 if let Some(udev) = data.udev.as_mut() {
-                    udev.input_devices.retain(|stored| stored.name() != name);
-                    udev.input_devices.push(device.clone());
+                    udev.input_devices.retain(|stored| stored.name != name);
+                    udev.input_devices.push(StoredInputDevice {
+                        name: name.to_string(),
+                        touchpad,
+                        device: device.clone(),
+                    });
                 }
             }
             if let InputEvent::DeviceRemoved { device } = &event {
                 let name = device.name();
                 if let Some(udev) = data.udev.as_mut() {
-                    udev.input_devices.retain(|stored| stored.name() != name);
+                    udev.input_devices.retain(|stored| stored.name != name);
                 }
             }
             data.process_input_event(&event);
@@ -1371,8 +1387,9 @@ fn apply_input_device(
     };
     use crate::lua_state::{AccelProfileSetting, ScrollMethodSetting, TapButtonMapSetting};
 
-    let pointer = crate::lua_state::resolve_pointer(config);
-    let touchpad = crate::lua_state::resolve_touchpad(config);
+    let device_name = device.name().to_string();
+    let pointer = crate::lua_state::resolve_pointer_for(config, &device_name);
+    let touchpad = crate::lua_state::resolve_touchpad_for(config, &device_name);
     let is_touchpad = device.config_tap_finger_count() > 0;
 
     // Pointer-wide settings: mice, touchpads and trackballs alike.
@@ -1381,7 +1398,13 @@ fn apply_input_device(
     if let Some(speed) = pointer.sensitivity {
         let _ = device.config_accel_set_speed(speed);
     }
-    if config.pointer_accel_profile.is_some() || config.pointer_force_no_accel.unwrap_or(false) {
+    if config.pointer_accel_profile.is_some()
+        || config.pointer_force_no_accel.unwrap_or(false)
+        || config
+            .devices
+            .get(&device_name)
+            .is_some_and(|ov| ov.accel_profile.is_some() || ov.force_no_accel.unwrap_or(false))
+    {
         let profile = match pointer.accel_profile {
             AccelProfileSetting::Flat => AccelProfile::Flat,
             AccelProfileSetting::Adaptive => AccelProfile::Adaptive,
@@ -1440,6 +1463,26 @@ fn apply_input_device(
         }
     }
     is_touchpad
+}
+
+/// e21s03: scale a continuous axis amount by a scroll factor. The
+/// resolver already degrades bad factors to 1.0; belt-and-braces
+/// here too — a NaN factor must never turn scrolling into parkour.
+pub(crate) fn scaled_axis_amount(amount: f64, factor: f64) -> f64 {
+    let factor = if factor.is_finite() && factor >= 0.0 { factor } else { 1.0 };
+    if amount.is_finite() {
+        amount * factor
+    } else {
+        amount
+    }
+}
+
+/// e21s03: flip touchpad motion deltas along the flagged axes.
+pub(crate) fn flipped_motion_delta(delta: (f64, f64), flip_x: bool, flip_y: bool) -> (f64, f64) {
+    (
+        if flip_x { -delta.0 } else { delta.0 },
+        if flip_y { -delta.1 } else { delta.1 },
+    )
 }
 
 /// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
@@ -2690,7 +2733,16 @@ impl State {
             InputEvent::PointerMotion { event, .. } => {
                 let serial = SCOUNTER.next_serial();
                 let bounds = self.screen_bounds();
-                let moved = self.udev.as_ref().unwrap().pointer_location + event.delta();
+                // e21s03: touchpad flip_x/flip_y negate deltas here, at
+                // the one door every motion event walks through.
+                let (flip_x, flip_y) = self.touchpad_flip_for(&event.device().name());
+                let delta = event.delta();
+                let delta = Point::<f64, Logical>::from(flipped_motion_delta(
+                    (delta.x, delta.y),
+                    flip_x,
+                    flip_y,
+                ));
+                let moved = self.udev.as_ref().unwrap().pointer_location + delta;
                 let (x, y) = wm::clamp_point_to_bounds(bounds, (moved.x, moved.y));
                 let pointer_location = Point::<f64, Logical>::from((x, y));
                 self.udev.as_mut().unwrap().pointer_location = pointer_location;
@@ -3113,6 +3165,12 @@ impl State {
                     .unwrap_or_else(|| event.amount_v120(input::Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.);
                 let horizontal_discrete = event.amount_v120(input::Axis::Horizontal);
                 let vertical_discrete = event.amount_v120(input::Axis::Vertical);
+
+                // e21s03: scroll_factor scales continuous amounts per
+                // device; discrete v120 wheel steps stay unscaled in v1.
+                let scroll_factor = self.scroll_factor_for(&event.device().name());
+                let horizontal_amount = scaled_axis_amount(horizontal_amount, scroll_factor);
+                let vertical_amount = scaled_axis_amount(vertical_amount, scroll_factor);
 
                 let mut frame = AxisFrame::new(event.time_msec()).source(event.source());
                 if horizontal_amount != 0.0 {
@@ -3547,6 +3605,39 @@ impl State {
         }
     }
 
+    /// e21s03: scroll factor for the named device, touchpad-aware
+    /// via the stored device list (the generic event path only
+    /// knows the device by name).
+    fn scroll_factor_for(&self, device_name: &str) -> f64 {
+        let touchpad = self.udev.as_ref().is_some_and(|udev| {
+            udev.input_devices
+                .iter()
+                .any(|stored| stored.name == device_name && stored.touchpad)
+        });
+        let config = self.input_config.lock().unwrap();
+        if touchpad {
+            crate::lua_state::resolve_touchpad_for(&config, device_name).scroll_factor
+        } else {
+            crate::lua_state::resolve_pointer_for(&config, device_name).scroll_factor
+        }
+    }
+
+    /// e21s03: touchpad flip flags for the named device; non-touchpad
+    /// and unknown devices never flip.
+    fn touchpad_flip_for(&self, device_name: &str) -> (bool, bool) {
+        let known_touchpad = self.udev.as_ref().is_some_and(|udev| {
+            udev.input_devices
+                .iter()
+                .any(|stored| stored.name == device_name && stored.touchpad)
+        });
+        if !known_touchpad {
+            return (false, false);
+        }
+        let config = self.input_config.lock().unwrap();
+        let resolved = crate::lua_state::resolve_touchpad_for(&config, device_name);
+        (resolved.flip_x, resolved.flip_y)
+    }
+
     /// Apply the configured keyboard setup (e21s02): XKB parts compiled
     /// to a keymap (a raw `keymap` string still wins, e08s03t8
     /// precedence), live repeat rate/delay, and numlock-by-default.
@@ -3608,8 +3699,8 @@ impl State {
     pub(crate) fn apply_input_settings(&mut self) {
         let config = self.input_config.lock().unwrap().clone();
         if let Some(udev) = self.udev.as_mut() {
-            for device in &mut udev.input_devices {
-                apply_input_device(device, &config);
+            for stored in &mut udev.input_devices {
+                apply_input_device(&mut stored.device, &config);
             }
         }
     }

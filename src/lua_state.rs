@@ -56,6 +56,38 @@ pub struct InputConfig {
     pub keyboard_repeat_rate: Option<i32>,
     pub keyboard_repeat_delay: Option<i32>,
     pub keyboard_numlock_by_default: Option<bool>,
+    // e21s03: axis scaling globals + per-device overrides by libinput name.
+    pub pointer_scroll_factor: Option<f64>,
+    pub touchpad_scroll_factor: Option<f64>,
+    pub touchpad_flip_x: Option<bool>,
+    pub touchpad_flip_y: Option<bool>,
+    pub devices: HashMap<String, DeviceOverride>,
+}
+
+/// Per-device overrides (e21s03): every key is optional; unset keys
+/// fall back to the pointer/touchpad globals, so a device block only
+/// ever says the things that are actually different about it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeviceOverride {
+    pub sensitivity: Option<f64>,
+    pub accel_profile: Option<AccelProfileSetting>,
+    pub force_no_accel: Option<bool>,
+    pub left_handed: Option<bool>,
+    pub natural_scroll: Option<bool>,
+    pub middle_emulation: Option<bool>,
+    pub speed: Option<f64>,
+    pub tap: Option<bool>,
+    pub disable_while_typing: Option<bool>,
+    pub tap_drag: Option<bool>,
+    pub drag_lock: Option<bool>,
+    pub clickfinger: Option<bool>,
+    pub tap_button_map: Option<TapButtonMapSetting>,
+    pub scroll_method: Option<ScrollMethodSetting>,
+    pub scroll_button: Option<i32>,
+    pub scroll_button_lock: Option<bool>,
+    pub scroll_factor: Option<f64>,
+    pub flip_x: Option<bool>,
+    pub flip_y: Option<bool>,
 }
 
 impl InputConfig {
@@ -91,6 +123,10 @@ pub struct TouchpadSettings {
     /// None = device default (config value 0 is the "unset" sentinel).
     pub scroll_button: Option<i32>,
     pub scroll_button_lock: bool,
+    /// e21s03 axis scaling (compositor-side, libinput has no setter).
+    pub scroll_factor: f64,
+    pub flip_x: bool,
+    pub flip_y: bool,
 }
 
 /// Acceleration profile spelling shared by the pointer table and the
@@ -158,43 +194,134 @@ pub struct PointerSettings {
     pub left_handed: bool,
     pub natural_scroll: bool,
     pub middle_emulation: bool,
+    /// e21s03 axis scaling multiplier for continuous scroll amounts.
+    pub scroll_factor: f64,
 }
 
+fn scroll_factor_or_global(device: Option<f64>, global: Option<f64>) -> f64 {
+    device
+        .or(global)
+        .filter(|f| f.is_finite() && *f >= 0.0)
+        .unwrap_or(1.0)
+}
+
+/// Global-only pointer resolution; production paths use
+/// `resolve_pointer_for` (per-device merge). Kept for tests and as
+/// the readable "no device overrides" spelling.
+#[allow(dead_code)]
 pub fn resolve_pointer(config: &InputConfig) -> PointerSettings {
-    let accel_profile = if config.pointer_force_no_accel.unwrap_or(false) {
+    resolve_pointer_for(config, "")
+}
+
+/// Pointer settings for one named device (e21s03): the device
+/// override wins per key, globals fill every gap. An unknown name
+/// (including "") resolves to the plain globals.
+pub fn resolve_pointer_for(config: &InputConfig, device_name: &str) -> PointerSettings {
+    let ov = config.devices.get(device_name);
+    let pick = |device: Option<f64>| device;
+    let force_no_accel = ov
+        .and_then(|o| o.force_no_accel)
+        .or(config.pointer_force_no_accel)
+        .unwrap_or(false);
+    let accel_profile = if force_no_accel {
         AccelProfileSetting::Flat
     } else {
-        config
-            .pointer_accel_profile
+        ov.and_then(|o| o.accel_profile)
+            .or(config.pointer_accel_profile)
             .unwrap_or(AccelProfileSetting::Adaptive)
     };
     PointerSettings {
-        sensitivity: config
-            .pointer_sensitivity
+        sensitivity: pick(ov.and_then(|o| o.sensitivity).or(config.pointer_sensitivity))
             .filter(|s| s.is_finite() && (-1.0..=1.0).contains(s)),
         accel_profile,
-        left_handed: config.pointer_left_handed.unwrap_or(false),
-        natural_scroll: config.pointer_natural_scroll.unwrap_or(false),
-        middle_emulation: config.pointer_middle_emulation.unwrap_or(false),
+        left_handed: ov
+            .and_then(|o| o.left_handed)
+            .or(config.pointer_left_handed)
+            .unwrap_or(false),
+        natural_scroll: ov
+            .and_then(|o| o.natural_scroll)
+            .or(config.pointer_natural_scroll)
+            .unwrap_or(false),
+        middle_emulation: ov
+            .and_then(|o| o.middle_emulation)
+            .or(config.pointer_middle_emulation)
+            .unwrap_or(false),
+        scroll_factor: scroll_factor_or_global(
+            ov.and_then(|o| o.scroll_factor),
+            config.pointer_scroll_factor,
+        ),
     }
 }
 
+/// Global-only touchpad resolution; see `resolve_pointer`.
+#[allow(dead_code)]
 pub fn resolve_touchpad(config: &InputConfig) -> TouchpadSettings {
+    resolve_touchpad_for(config, "")
+}
+
+/// Touchpad settings for one named device (e21s03): device override
+/// wins per key over the touchpad globals, globals over the
+/// long-standing hardcoded defaults.
+pub fn resolve_touchpad_for(config: &InputConfig, device_name: &str) -> TouchpadSettings {
+    let ov = config.devices.get(device_name);
     TouchpadSettings {
-        tap: config.touchpad_tap.unwrap_or(true),
-        natural_scroll: config.touchpad_natural_scroll.unwrap_or(false),
-        speed: config.touchpad_speed.filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(0.7),
-        disable_while_typing: config.touchpad_disable_while_typing.unwrap_or(true),
-        tap_drag: config.touchpad_tap_drag.unwrap_or(true),
-        drag_lock: config.touchpad_drag_lock.unwrap_or(true),
-        clickfinger: config.touchpad_clickfinger.unwrap_or(false),
-        tap_button_map: config.touchpad_tap_button_map,
-        middle_emulation: config.touchpad_middle_emulation.unwrap_or(false),
-        scroll_method: config
-            .touchpad_scroll_method
+        tap: ov.and_then(|o| o.tap).or(config.touchpad_tap).unwrap_or(true),
+        natural_scroll: ov
+            .and_then(|o| o.natural_scroll)
+            .or(config.touchpad_natural_scroll)
+            .unwrap_or(false),
+        speed: ov
+            .and_then(|o| o.speed)
+            .or(config.touchpad_speed)
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .unwrap_or(0.7),
+        disable_while_typing: ov
+            .and_then(|o| o.disable_while_typing)
+            .or(config.touchpad_disable_while_typing)
+            .unwrap_or(true),
+        tap_drag: ov
+            .and_then(|o| o.tap_drag)
+            .or(config.touchpad_tap_drag)
+            .unwrap_or(true),
+        drag_lock: ov
+            .and_then(|o| o.drag_lock)
+            .or(config.touchpad_drag_lock)
+            .unwrap_or(true),
+        clickfinger: ov
+            .and_then(|o| o.clickfinger)
+            .or(config.touchpad_clickfinger)
+            .unwrap_or(false),
+        tap_button_map: ov
+            .and_then(|o| o.tap_button_map)
+            .or(config.touchpad_tap_button_map),
+        middle_emulation: ov
+            .and_then(|o| o.middle_emulation)
+            .or(config.touchpad_middle_emulation)
+            .unwrap_or(false),
+        scroll_method: ov
+            .and_then(|o| o.scroll_method)
+            .or(config.touchpad_scroll_method)
             .unwrap_or(ScrollMethodSetting::TwoFinger),
-        scroll_button: config.touchpad_scroll_button.filter(|b| *b > 0),
-        scroll_button_lock: config.touchpad_scroll_button_lock.unwrap_or(false),
+        scroll_button: ov
+            .and_then(|o| o.scroll_button)
+            .or(config.touchpad_scroll_button)
+            .filter(|b| *b > 0),
+        scroll_button_lock: ov
+            .and_then(|o| o.scroll_button_lock)
+            .or(config.touchpad_scroll_button_lock)
+            .unwrap_or(false),
+        scroll_factor: scroll_factor_or_global(
+            ov.and_then(|o| o.scroll_factor),
+            config.touchpad_scroll_factor,
+        ),
+        flip_x: ov
+            .and_then(|o| o.flip_x)
+            .or(config.touchpad_flip_x)
+            .unwrap_or(false),
+        flip_y: ov
+            .and_then(|o| o.flip_y)
+            .or(config.touchpad_flip_y)
+            .unwrap_or(false),
     }
 }
 
@@ -335,6 +462,11 @@ struct ConfigValues {
     keyboard_repeat_rate: Option<i32>,
     keyboard_repeat_delay: Option<i32>,
     keyboard_numlock_by_default: Option<bool>,
+    pointer_scroll_factor: Option<f64>,
+    touchpad_scroll_factor: Option<f64>,
+    touchpad_flip_x: Option<bool>,
+    touchpad_flip_y: Option<bool>,
+    devices: Option<HashMap<String, DeviceOverride>>,
     keymap: Option<String>,
     alt_tab_scope: Option<FocusCycleScope>,
     shadow_enabled: Option<bool>,
@@ -355,7 +487,7 @@ const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
-    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "keymap",
+    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
@@ -414,6 +546,70 @@ fn config_bool(table: &Table, key: &str) -> Result<Option<bool>, mlua::Error> {
         mlua::Value::Boolean(v) => Ok(Some(v)),
         value => Err(config_err(key, "boolean", &value)),
     }
+}
+
+/// One `devices[name]` block (e21s03): the pointer/touchpad keys
+/// from e21s01 plus scroll_factor/flip, all optional. Errors name
+/// the device so a reload failure points at the guilty pad.
+fn parse_device_override(name: &str, table: &Table) -> Result<DeviceOverride, mlua::Error> {
+    let sensitivity = config_number(table, "sensitivity")?;
+    if let Some(s) = sensitivity
+        && (!s.is_finite() || !(-1.0..=1.0).contains(&s))
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'devices.{name}.sensitivity': {s} is outside -1.0..=1.0"
+        )));
+    }
+    let speed = config_number(table, "speed")?;
+    if let Some(value) = speed
+        && (!value.is_finite() || value < 0.0)
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'devices.{name}.speed': {value} must be a finite number >= 0"
+        )));
+    }
+    let scroll_button = config_int(table, "scroll_button")?;
+    if let Some(button) = scroll_button
+        && button < 0
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'devices.{name}.scroll_button': {button} is negative"
+        )));
+    }
+    let scroll_factor = config_number(table, "scroll_factor")?;
+    if let Some(factor) = scroll_factor
+        && (!factor.is_finite() || factor < 0.0)
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'devices.{name}.scroll_factor': {factor} must be a finite number >= 0"
+        )));
+    }
+    Ok(DeviceOverride {
+        sensitivity,
+        accel_profile: config_enum_field(table, "accel_profile", "\"adaptive\" or \"flat\"", accel_profile_setting)?,
+        force_no_accel: config_bool(table, "force_no_accel")?,
+        left_handed: config_bool(table, "left_handed")?,
+        natural_scroll: config_bool(table, "natural_scroll")?,
+        middle_emulation: config_bool(table, "middle_emulation")?,
+        speed,
+        tap: config_bool(table, "tap")?,
+        disable_while_typing: config_bool(table, "disable_while_typing")?,
+        tap_drag: config_bool(table, "tap_drag")?,
+        drag_lock: config_bool(table, "drag_lock")?,
+        clickfinger: config_bool(table, "clickfinger")?,
+        tap_button_map: config_enum_field(table, "tap_button_map", "\"lrm\" or \"lmr\"", tap_button_map_setting)?,
+        scroll_method: config_enum_field(
+            table,
+            "scroll_method",
+            "\"two_finger\", \"edge\", \"on_button_down\" or \"none\"",
+            scroll_method_setting,
+        )?,
+        scroll_button,
+        scroll_button_lock: config_bool(table, "scroll_button_lock")?,
+        scroll_factor,
+        flip_x: config_bool(table, "flip_x")?,
+        flip_y: config_bool(table, "flip_y")?,
+    })
 }
 
 /// String-enum config field (e21s01): the error always names the key,
@@ -723,6 +919,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 "tap", "natural_scroll", "speed", "disable_while_typing", "tap_drag",
                 "drag_lock", "clickfinger", "tap_button_map", "middle_emulation",
                 "scroll_method", "scroll_button", "scroll_button_lock",
+                "scroll_factor", "flip_x", "flip_y",
             ],
             "touchpad.",
         )?;
@@ -760,6 +957,16 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 "config key 'touchpad.scroll_button': {button} is negative"
             )));
         }
+        values.touchpad_scroll_factor = config_number(&touchpad, "scroll_factor")?;
+        if let Some(factor) = values.touchpad_scroll_factor
+            && (!factor.is_finite() || factor < 0.0)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'touchpad.scroll_factor': {factor} must be a finite number >= 0"
+            )));
+        }
+        values.touchpad_flip_x = config_bool(&touchpad, "flip_x")?;
+        values.touchpad_flip_y = config_bool(&touchpad, "flip_y")?;
     }
 
     if let Some(pointer) = config_table_field(table, "pointer")? {
@@ -767,7 +974,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
             &pointer,
             &[
                 "sensitivity", "accel_profile", "force_no_accel", "left_handed",
-                "natural_scroll", "middle_emulation",
+                "natural_scroll", "middle_emulation", "scroll_factor",
             ],
             "pointer.",
         )?;
@@ -789,6 +996,14 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         values.pointer_left_handed = config_bool(&pointer, "left_handed")?;
         values.pointer_natural_scroll = config_bool(&pointer, "natural_scroll")?;
         values.pointer_middle_emulation = config_bool(&pointer, "middle_emulation")?;
+        values.pointer_scroll_factor = config_number(&pointer, "scroll_factor")?;
+        if let Some(factor) = values.pointer_scroll_factor
+            && (!factor.is_finite() || factor < 0.0)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'pointer.scroll_factor': {factor} must be a finite number >= 0"
+            )));
+        }
     }
 
     if let Some(keyboard) = config_table_field(table, "keyboard")? {
@@ -829,6 +1044,40 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
             )));
         }
         values.keyboard_numlock_by_default = config_bool(&keyboard, "numlock_by_default")?;
+    }
+
+    // e21s03: per-device overrides keyed by libinput device name.
+    // Names are free-form (a device may not be plugged in yet), but
+    // the option keys inside each block are allowlisted like every
+    // other table — a typo'd device gets the globals, not silence
+    // about the typo.
+    const DEVICE_OVERRIDE_KEYS: &[&str] = &[
+        "sensitivity", "accel_profile", "force_no_accel", "left_handed",
+        "natural_scroll", "middle_emulation", "speed", "tap",
+        "disable_while_typing", "tap_drag", "drag_lock", "clickfinger",
+        "tap_button_map", "scroll_method", "scroll_button",
+        "scroll_button_lock", "scroll_factor", "flip_x", "flip_y",
+    ];
+    if let Some(devices) = config_table_field(table, "devices")? {
+        let mut parsed = HashMap::new();
+        for entry in devices.clone().pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = entry?;
+            let mlua::Value::String(key) = key else {
+                return Err(mlua::Error::RuntimeError(
+                    "config key 'devices': device name must be a string".into(),
+                ));
+            };
+            let name = key.to_str()?.to_string();
+            let mlua::Value::Table(entry_table) = value else {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key 'devices.{name}': expected a table of options"
+                )));
+            };
+            let scope = format!("devices.{name}.");
+            check_config_keys(&entry_table, DEVICE_OVERRIDE_KEYS, &scope)?;
+            parsed.insert(name.clone(), parse_device_override(&name, &entry_table)?);
+        }
+        values.devices = Some(parsed);
     }
 
     // Reuse the existing strict setters as validators: a bad entry must fail
@@ -953,6 +1202,11 @@ fn apply_config_values(
     if let Some(v) = values.keyboard_repeat_rate { cfg.keyboard_repeat_rate = Some(v); }
     if let Some(v) = values.keyboard_repeat_delay { cfg.keyboard_repeat_delay = Some(v); }
     if let Some(v) = values.keyboard_numlock_by_default { cfg.keyboard_numlock_by_default = Some(v); }
+    if let Some(v) = values.pointer_scroll_factor { cfg.pointer_scroll_factor = Some(v); }
+    if let Some(v) = values.touchpad_scroll_factor { cfg.touchpad_scroll_factor = Some(v); }
+    if let Some(v) = values.touchpad_flip_x { cfg.touchpad_flip_x = Some(v); }
+    if let Some(v) = values.touchpad_flip_y { cfg.touchpad_flip_y = Some(v); }
+    if let Some(v) = values.devices { cfg.devices = v; }
     if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
     Ok(())
 }
@@ -1282,6 +1536,8 @@ pub fn register_api(
         bool_setter(&dsp_table, "set_touchpad_middle_emulation", |c, v| c.touchpad_middle_emulation = Some(v))?;
         bool_setter(&dsp_table, "set_touchpad_scroll_button_lock", |c, v| c.touchpad_scroll_button_lock = Some(v))?;
         bool_setter(&dsp_table, "set_numlock_by_default", |c, v| c.keyboard_numlock_by_default = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_flip_x", |c, v| c.touchpad_flip_x = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_flip_y", |c, v| c.touchpad_flip_y = Some(v))?;
     }
     {
         let cfg = input_config.clone();
@@ -1345,6 +1601,30 @@ pub fn register_api(
             Ok(())
         })?;
         dsp_table.set("set_touchpad_scroll_button", setter)?;
+    }
+    // e21s03: scroll factors are multipliers — negative or non-finite
+    // would turn scrolling into interpretive dance.
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: f64| -> Result<(), mlua::Error> {
+            if !value.is_finite() || value < 0.0 {
+                return Err(mlua::Error::RuntimeError("pointer scroll_factor must be a finite number >= 0".into()));
+            }
+            cfg.lock().unwrap().pointer_scroll_factor = Some(value);
+            Ok(())
+        })?;
+        dsp_table.set("set_pointer_scroll_factor", setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: f64| -> Result<(), mlua::Error> {
+            if !value.is_finite() || value < 0.0 {
+                return Err(mlua::Error::RuntimeError("touchpad scroll_factor must be a finite number >= 0".into()));
+            }
+            cfg.lock().unwrap().touchpad_scroll_factor = Some(value);
+            Ok(())
+        })?;
+        dsp_table.set("set_touchpad_scroll_factor", setter)?;
     }
     // e21s02: keyboard setters. Layout must be non-empty; repeats are
     // range-checked like every other numeric knob in this file.

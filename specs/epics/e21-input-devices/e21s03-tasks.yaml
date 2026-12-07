@@ -9,7 +9,7 @@ tasks:
   verify: 'cargo test --bin eswm device_override_merges && cargo test --bin eswm scaled_axis_amount && cargo test --bin eswm flipped_motion_delta'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, per-device, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm device_override_merges && cargo test --bin eswm scaled_axis_amount && cargo test --bin eswm flipped_motion_delta'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, per-device, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm config_devices_validates
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, lua-config, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm config_devices_validates && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, lua-config, tdd-green]
@@ -45,7 +45,7 @@ tasks:
   verify: 'cargo test --bin eswm device_override_merges && cargo test && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, udev, tdd-green]
@@ -54,7 +54,7 @@ tasks:
   verify: 'grep -q scroll_factor README.md && cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, docs]
