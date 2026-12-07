@@ -68,7 +68,7 @@ use smithay::{
             generic::Generic,
         },
         drm::control::{connector, crtc, Device, ModeTypeFlags},
-        input::{DeviceCapability, Libinput},
+        input::{Device as LibinputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{backend::GlobalId, protocol::wl_surface::{self, WlSurface}, Display, DisplayHandle, Resource},
@@ -242,6 +242,10 @@ pub struct UdevData {
     backdrop_texture: Option<GlesTexture>,
     backdrop_key: crate::backdrop::BackdropKey,
     backdrop_size: Size<i32, Physical>,
+    /// Every libinput device seen since startup, kept so a config
+    /// reload can re-apply input settings (e21s01) instead of waiting
+    /// for a replug. Pruned on DeviceRemoved.
+    input_devices: Vec<LibinputDevice>,
 }
 
 struct CachedWindowTexture {
@@ -572,6 +576,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_texture: None,
         backdrop_key: crate::backdrop::BackdropKey::default(),
         backdrop_size: Size::from((0, 0)),
+        input_devices: Vec::new(),
     };
 
     // Shared protocol/global/socket setup from main.rs.
@@ -604,28 +609,22 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
                     && let Some(led_state) = data.seat.get_keyboard().map(|key| key.led_state()) {
                         device.led_update(led_state.into());
                     }
-                // Touchpad usability: libinput's defaults leave tap-to-click,
-                // tap-drag and disable-while-typing off, and the cursor drifts
-                // at low accel. Configure touchpads here (ref: wm-wayland
-                // applies its config as each device appears, so hotplug works).
-                if device.config_tap_finger_count() > 0 {
-                    use smithay::reexports::input::ScrollMethod;
-                    // e08s03t7: tap/natural-scroll/speed come from Lua config;
-                    // drag, DWT and two-finger scroll keep their sane defaults.
-                    let settings = crate::lua_state::resolve_touchpad(
-                        &data.input_config.lock().unwrap(),
-                    );
-                    let _ = device.config_tap_set_enabled(settings.tap);
-                    let _ = device.config_tap_set_drag_enabled(true);
-                    let _ = device.config_tap_set_drag_lock_enabled(true);
-                    let _ = device.config_dwt_set_enabled(true);
-                    let _ = device.config_scroll_set_method(ScrollMethod::TwoFinger);
-                    let _ = device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll);
-                    let _ = device.config_accel_set_speed(settings.speed);
-                    info!(
-                        "touchpad configured: {} (tap={}, natural_scroll={}, speed={})",
-                        device.name(), settings.tap, settings.natural_scroll, settings.speed
-                    );
+                // e21s01: every device gets the resolved pointer/
+                // touchpad settings at add time (mice included, not
+                // just tap-capable touchpads), and the handle is kept
+                // so config reload can re-apply without a replug.
+                let touchpad = apply_input_device(device, &data.input_config.lock().unwrap());
+                let name = device.name();
+                info!("input device configured: {name} (touchpad={touchpad})");
+                if let Some(udev) = data.udev.as_mut() {
+                    udev.input_devices.retain(|stored| stored.name() != name);
+                    udev.input_devices.push(device.clone());
+                }
+            }
+            if let InputEvent::DeviceRemoved { device } = &event {
+                let name = device.name();
+                if let Some(udev) = data.udev.as_mut() {
+                    udev.input_devices.retain(|stored| stored.name() != name);
                 }
             }
             data.process_input_event(&event);
@@ -1357,6 +1356,94 @@ fn snapshot_render_element(
             Kind::Unspecified,
         ),
     }
+}
+
+/// Push the resolved pointer/touchpad settings into one libinput
+/// device (e21s01). Called at device-add and on every config reload
+/// for every stored device, so the settings on a device are always
+/// the settings in the config file — no replug required, hotplug
+/// included. Every setter is capability-gated by its `Unsupported`
+/// error: a mouse asked for tap settings just shrugs.
+///
+/// Returns whether the device is a touchpad (tap-capable), for logs.
+fn apply_input_device(
+    device: &mut LibinputDevice,
+    config: &crate::lua_state::InputConfig,
+) -> bool {
+    use smithay::reexports::input::{
+        AccelProfile, ClickMethod, ScrollButtonLockState, ScrollMethod, TapButtonMap,
+    };
+    use crate::lua_state::{AccelProfileSetting, ScrollMethodSetting, TapButtonMapSetting};
+
+    let pointer = crate::lua_state::resolve_pointer(config);
+    let touchpad = crate::lua_state::resolve_touchpad(config);
+    let is_touchpad = device.config_tap_finger_count() > 0;
+
+    // Pointer-wide settings: mice, touchpads and trackballs alike.
+    // Sensitivity is only pushed when configured — until then the
+    // device keeps its libinput default speed (today's mouse behavior).
+    if let Some(speed) = pointer.sensitivity {
+        let _ = device.config_accel_set_speed(speed);
+    }
+    if config.pointer_accel_profile.is_some() || config.pointer_force_no_accel.unwrap_or(false) {
+        let profile = match pointer.accel_profile {
+            AccelProfileSetting::Flat => AccelProfile::Flat,
+            AccelProfileSetting::Adaptive => AccelProfile::Adaptive,
+        };
+        let _ = device.config_accel_set_profile(profile);
+    }
+    if device.config_left_handed_is_available() {
+        let _ = device.config_left_handed_set(pointer.left_handed);
+    }
+
+    if is_touchpad {
+        let _ = device.config_tap_set_enabled(touchpad.tap);
+        let _ = device.config_tap_set_drag_enabled(touchpad.tap_drag);
+        let _ = device.config_tap_set_drag_lock_enabled(touchpad.drag_lock);
+        let _ = device.config_dwt_set_enabled(touchpad.disable_while_typing);
+        let _ = device.config_scroll_set_method(match touchpad.scroll_method {
+            ScrollMethodSetting::TwoFinger => ScrollMethod::TwoFinger,
+            ScrollMethodSetting::Edge => ScrollMethod::Edge,
+            ScrollMethodSetting::OnButtonDown => ScrollMethod::OnButtonDown,
+            ScrollMethodSetting::NoScroll => ScrollMethod::NoScroll,
+        });
+        if let Some(button) = touchpad.scroll_button {
+            let _ = device.config_scroll_set_button(button as u32);
+        }
+        let _ = device.config_scroll_set_button_lock(if touchpad.scroll_button_lock {
+            ScrollButtonLockState::Enabled
+        } else {
+            ScrollButtonLockState::Disabled
+        });
+        if touchpad.clickfinger {
+            let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+        }
+        if let Some(map) = touchpad.tap_button_map {
+            let _ = device.config_tap_set_button_map(match map {
+                TapButtonMapSetting::LeftRightMiddle => TapButtonMap::LeftRightMiddle,
+                TapButtonMapSetting::LeftMiddleRight => TapButtonMap::LeftMiddleRight,
+            });
+        }
+        if device.config_middle_emulation_is_available() {
+            let _ = device.config_middle_emulation_set_enabled(touchpad.middle_emulation);
+        }
+        if device.config_scroll_has_natural_scroll() {
+            let _ = device.config_scroll_set_natural_scroll_enabled(touchpad.natural_scroll);
+        }
+        // Legacy touchpad speed (default 0.7, today's behavior) only
+        // fills in when no explicit pointer sensitivity was given.
+        if pointer.sensitivity.is_none() {
+            let _ = device.config_accel_set_speed(touchpad.speed);
+        }
+    } else {
+        if device.config_middle_emulation_is_available() {
+            let _ = device.config_middle_emulation_set_enabled(pointer.middle_emulation);
+        }
+        if device.config_scroll_has_natural_scroll() {
+            let _ = device.config_scroll_set_natural_scroll_enabled(pointer.natural_scroll);
+        }
+    }
+    is_touchpad
 }
 
 /// Multiply an RGBA color's alpha channel by `alpha`, so an animated window's
@@ -3461,6 +3548,20 @@ impl State {
             let ids = self.wm.outputs().map(|output| output.id).collect::<Vec<_>>();
             self.wm.arrange_outputs(ids);
             crate::apply_layout(self);
+        }
+    }
+
+    /// Re-apply the resolved pointer/touchpad settings to every
+    /// connected device (e21s01). Called after a successful config
+    /// reload, so toggles like `touchpad.tap` take effect without a
+    /// replug or restart — devices that arrive later get the same
+    /// settings at device-add through the backend callback.
+    pub(crate) fn apply_input_settings(&mut self) {
+        let config = self.input_config.lock().unwrap().clone();
+        if let Some(udev) = self.udev.as_mut() {
+            for device in &mut udev.input_devices {
+                apply_input_device(device, &config);
+            }
         }
     }
 

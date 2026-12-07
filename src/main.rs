@@ -831,6 +831,9 @@ impl State {
                     }
                 }
             }
+            // e21s01: pointer/touchpad toggles apply to connected
+            // devices immediately — no replug, no restart.
+            self.apply_input_settings();
             // e13s04 operator note: geometry-affecting config (inner/outer
             // gaps, borders, titlebar height) must take effect on reload
             // itself. Sync decoration into the WM, re-arrange every output
