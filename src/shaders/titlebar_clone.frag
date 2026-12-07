@@ -33,7 +33,11 @@ uniform float luma_gain;
 uniform float desaturation;
 uniform float lift;
 
-const vec3 LUMA_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
+// A function, not a global const: some ES 1.00 drivers side-eye
+// global initializers, and this shader has enough to prove already.
+vec3 luma_weights() {
+    return vec3(0.2126, 0.7152, 0.0722);
+}
 
 float rounding_alpha(vec2 coords, vec2 size, vec4 radius) {
     vec2 center;
@@ -98,11 +102,11 @@ void main() {
     // has no hue to preserve, so it borrows the fallback colour's
     // tint and lands at luma_base — a little lighter than black,
     // which is the whole point of a titlebar you can find again.
-    vec3 base = mix(fallback, rgb, clamp(dot(rgb, LUMA_WEIGHTS) * 8.0, 0.0, 1.0));
-    float target = luma_base + luma_gain * dot(rgb, LUMA_WEIGHTS);
-    vec3 tinted = base * (target / max(dot(base, LUMA_WEIGHTS), 0.0001));
+    vec3 base = mix(fallback, rgb, clamp(dot(rgb, luma_weights()) * 8.0, 0.0, 1.0));
+    float target = luma_base + luma_gain * dot(rgb, luma_weights());
+    vec3 tinted = base * (target / max(dot(base, luma_weights()), 0.0001));
 
-    tinted = mix(tinted, vec3(dot(tinted, LUMA_WEIGHTS)), desaturation);
+    tinted = mix(tinted, vec3(dot(tinted, luma_weights())), desaturation);
     tinted += (1.0 - tinted) * lift;
 
     // Premultiplied output, like every other eswm shader: rgb * a, a.
