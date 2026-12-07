@@ -25,6 +25,24 @@ pub struct InputConfig {
     pub touchpad_tap: Option<bool>,
     pub touchpad_natural_scroll: Option<bool>,
     pub touchpad_speed: Option<f64>,
+    // e21s01: pointer (mouse) settings for every pointer device.
+    pub pointer_sensitivity: Option<f64>,
+    pub pointer_accel_profile: Option<AccelProfileSetting>,
+    pub pointer_force_no_accel: Option<bool>,
+    pub pointer_left_handed: Option<bool>,
+    pub pointer_natural_scroll: Option<bool>,
+    pub pointer_middle_emulation: Option<bool>,
+    // e21s01: extended touchpad toggles (defaults preserve the
+    // behaviors previously hardcoded in the udev device callback).
+    pub touchpad_disable_while_typing: Option<bool>,
+    pub touchpad_tap_drag: Option<bool>,
+    pub touchpad_drag_lock: Option<bool>,
+    pub touchpad_clickfinger: Option<bool>,
+    pub touchpad_tap_button_map: Option<TapButtonMapSetting>,
+    pub touchpad_middle_emulation: Option<bool>,
+    pub touchpad_scroll_method: Option<ScrollMethodSetting>,
+    pub touchpad_scroll_button: Option<i32>,
+    pub touchpad_scroll_button_lock: Option<bool>,
     /// Windows Alt+Tab visits: the active workspace (default) or every
     /// workspace. Set with `es.config { alt_tab_scope = "global" }`.
     pub alt_tab_scope: FocusCycleScope,
@@ -45,12 +63,110 @@ impl InputConfig {
 }
 
 /// Resolved touchpad settings. e08s03t2: defaults preserve the values that
-/// used to be hardcoded in the libinput device-added callback.
+/// used to be hardcoded in the libinput device-added callback; e21s01
+/// extends the set without changing any of those defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TouchpadSettings {
     pub tap: bool,
     pub natural_scroll: bool,
     pub speed: f64,
+    pub disable_while_typing: bool,
+    pub tap_drag: bool,
+    pub drag_lock: bool,
+    pub clickfinger: bool,
+    /// None = leave the device's own tap button map untouched.
+    pub tap_button_map: Option<TapButtonMapSetting>,
+    pub middle_emulation: bool,
+    pub scroll_method: ScrollMethodSetting,
+    /// None = device default (config value 0 is the "unset" sentinel).
+    pub scroll_button: Option<i32>,
+    pub scroll_button_lock: bool,
+}
+
+/// Acceleration profile spelling shared by the pointer table and the
+/// dsp setter (e21s01). `custom` profiles are deliberately absent:
+/// libinput has no custom profile, and pretending otherwise would be
+/// a knob that does nothing — the worst kind of knobmail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccelProfileSetting {
+    Adaptive,
+    Flat,
+}
+
+pub fn accel_profile_setting(text: &str) -> Option<AccelProfileSetting> {
+    match text {
+        "adaptive" => Some(AccelProfileSetting::Adaptive),
+        "flat" => Some(AccelProfileSetting::Flat),
+        _ => None,
+    }
+}
+
+/// Touchpad tap button mapping (e21s01): which buttons 1/2/3-finger
+/// taps produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapButtonMapSetting {
+    /// 1/2/3 fingers = left/right/middle.
+    LeftRightMiddle,
+    /// 1/2/3 fingers = left/middle/right.
+    LeftMiddleRight,
+}
+
+pub fn tap_button_map_setting(text: &str) -> Option<TapButtonMapSetting> {
+    match text {
+        "lrm" => Some(TapButtonMapSetting::LeftRightMiddle),
+        "lmr" => Some(TapButtonMapSetting::LeftMiddleRight),
+        _ => None,
+    }
+}
+
+/// Touchpad scroll method (e21s01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollMethodSetting {
+    TwoFinger,
+    Edge,
+    OnButtonDown,
+    NoScroll,
+}
+
+pub fn scroll_method_setting(text: &str) -> Option<ScrollMethodSetting> {
+    match text {
+        "two_finger" => Some(ScrollMethodSetting::TwoFinger),
+        "edge" => Some(ScrollMethodSetting::Edge),
+        "on_button_down" => Some(ScrollMethodSetting::OnButtonDown),
+        "none" => Some(ScrollMethodSetting::NoScroll),
+        _ => None,
+    }
+}
+
+/// Resolved pointer settings for non-touchpad pointer devices
+/// (e21s01). `sensitivity` stays an Option: unset means "keep the
+/// device's own accel speed", which is today's behavior for mice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerSettings {
+    pub sensitivity: Option<f64>,
+    pub accel_profile: AccelProfileSetting,
+    pub left_handed: bool,
+    pub natural_scroll: bool,
+    pub middle_emulation: bool,
+}
+
+pub fn resolve_pointer(config: &InputConfig) -> PointerSettings {
+    let accel_profile = if config.pointer_force_no_accel.unwrap_or(false) {
+        AccelProfileSetting::Flat
+    } else {
+        config
+            .pointer_accel_profile
+            .unwrap_or(AccelProfileSetting::Adaptive)
+    };
+    PointerSettings {
+        sensitivity: config
+            .pointer_sensitivity
+            .filter(|s| s.is_finite() && (-1.0..=1.0).contains(s)),
+        accel_profile,
+        left_handed: config.pointer_left_handed.unwrap_or(false),
+        natural_scroll: config.pointer_natural_scroll.unwrap_or(false),
+        middle_emulation: config.pointer_middle_emulation.unwrap_or(false),
+    }
 }
 
 pub fn resolve_touchpad(config: &InputConfig) -> TouchpadSettings {
@@ -58,6 +174,17 @@ pub fn resolve_touchpad(config: &InputConfig) -> TouchpadSettings {
         tap: config.touchpad_tap.unwrap_or(true),
         natural_scroll: config.touchpad_natural_scroll.unwrap_or(false),
         speed: config.touchpad_speed.filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(0.7),
+        disable_while_typing: config.touchpad_disable_while_typing.unwrap_or(true),
+        tap_drag: config.touchpad_tap_drag.unwrap_or(true),
+        drag_lock: config.touchpad_drag_lock.unwrap_or(true),
+        clickfinger: config.touchpad_clickfinger.unwrap_or(false),
+        tap_button_map: config.touchpad_tap_button_map,
+        middle_emulation: config.touchpad_middle_emulation.unwrap_or(false),
+        scroll_method: config
+            .touchpad_scroll_method
+            .unwrap_or(ScrollMethodSetting::TwoFinger),
+        scroll_button: config.touchpad_scroll_button.filter(|b| *b > 0),
+        scroll_button_lock: config.touchpad_scroll_button_lock.unwrap_or(false),
     }
 }
 
@@ -118,6 +245,21 @@ struct ConfigValues {
     touchpad_tap: Option<bool>,
     touchpad_natural_scroll: Option<bool>,
     touchpad_speed: Option<f64>,
+    touchpad_disable_while_typing: Option<bool>,
+    touchpad_tap_drag: Option<bool>,
+    touchpad_drag_lock: Option<bool>,
+    touchpad_clickfinger: Option<bool>,
+    touchpad_tap_button_map: Option<TapButtonMapSetting>,
+    touchpad_middle_emulation: Option<bool>,
+    touchpad_scroll_method: Option<ScrollMethodSetting>,
+    touchpad_scroll_button: Option<i32>,
+    touchpad_scroll_button_lock: Option<bool>,
+    pointer_sensitivity: Option<f64>,
+    pointer_accel_profile: Option<AccelProfileSetting>,
+    pointer_force_no_accel: Option<bool>,
+    pointer_left_handed: Option<bool>,
+    pointer_natural_scroll: Option<bool>,
+    pointer_middle_emulation: Option<bool>,
     keymap: Option<String>,
     alt_tab_scope: Option<FocusCycleScope>,
     shadow_enabled: Option<bool>,
@@ -138,7 +280,7 @@ const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
-    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "keymap",
+    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
@@ -196,6 +338,28 @@ fn config_bool(table: &Table, key: &str) -> Result<Option<bool>, mlua::Error> {
         mlua::Value::Nil => Ok(None),
         mlua::Value::Boolean(v) => Ok(Some(v)),
         value => Err(config_err(key, "boolean", &value)),
+    }
+}
+
+/// String-enum config field (e21s01): the error always names the key,
+/// so a typo like scroll_method = "tow_finger" fails where it lives.
+fn config_enum_field<T>(
+    table: &Table,
+    key: &str,
+    expected: &str,
+    parse: fn(&str) -> Option<T>,
+) -> Result<Option<T>, mlua::Error> {
+    match config_field(table, key)? {
+        mlua::Value::Nil => Ok(None),
+        mlua::Value::String(s) => {
+            let text = s.to_str()?;
+            parse(&text).map(Some).ok_or_else(|| {
+                mlua::Error::RuntimeError(format!(
+                    "config key '{key}': expected {expected}, got {text:?}"
+                ))
+            })
+        }
+        value => Err(config_err(key, expected, &value)),
     }
 }
 
@@ -478,7 +642,15 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     }
 
     if let Some(touchpad) = config_table_field(table, "touchpad")? {
-        check_config_keys(&touchpad, &["tap", "natural_scroll", "speed"], "touchpad.")?;
+        check_config_keys(
+            &touchpad,
+            &[
+                "tap", "natural_scroll", "speed", "disable_while_typing", "tap_drag",
+                "drag_lock", "clickfinger", "tap_button_map", "middle_emulation",
+                "scroll_method", "scroll_button", "scroll_button_lock",
+            ],
+            "touchpad.",
+        )?;
         values.touchpad_tap = config_bool(&touchpad, "tap")?;
         values.touchpad_natural_scroll = config_bool(&touchpad, "natural_scroll")?;
         values.touchpad_speed = config_number(&touchpad, "speed")?;
@@ -486,6 +658,62 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
             && (!speed.is_finite() || speed < 0.0) {
                 return Err(config_err("touchpad.speed", "number >= 0", &mlua::Value::Number(speed)));
             }
+        values.touchpad_disable_while_typing =
+            config_bool(&touchpad, "disable_while_typing")?;
+        values.touchpad_tap_drag = config_bool(&touchpad, "tap_drag")?;
+        values.touchpad_drag_lock = config_bool(&touchpad, "drag_lock")?;
+        values.touchpad_clickfinger = config_bool(&touchpad, "clickfinger")?;
+        values.touchpad_middle_emulation = config_bool(&touchpad, "middle_emulation")?;
+        values.touchpad_scroll_button_lock = config_bool(&touchpad, "scroll_button_lock")?;
+        values.touchpad_tap_button_map = config_enum_field(
+            &touchpad,
+            "tap_button_map",
+            "\"lrm\" or \"lmr\"",
+            tap_button_map_setting,
+        )?;
+        values.touchpad_scroll_method = config_enum_field(
+            &touchpad,
+            "scroll_method",
+            "\"two_finger\", \"edge\", \"on_button_down\" or \"none\"",
+            scroll_method_setting,
+        )?;
+        values.touchpad_scroll_button = config_int(&touchpad, "scroll_button")?;
+        if let Some(button) = values.touchpad_scroll_button
+            && button < 0
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'touchpad.scroll_button': {button} is negative"
+            )));
+        }
+    }
+
+    if let Some(pointer) = config_table_field(table, "pointer")? {
+        check_config_keys(
+            &pointer,
+            &[
+                "sensitivity", "accel_profile", "force_no_accel", "left_handed",
+                "natural_scroll", "middle_emulation",
+            ],
+            "pointer.",
+        )?;
+        values.pointer_sensitivity = config_number(&pointer, "sensitivity")?;
+        if let Some(sensitivity) = values.pointer_sensitivity
+            && (!sensitivity.is_finite() || !(-1.0..=1.0).contains(&sensitivity))
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'pointer.sensitivity': {sensitivity} is outside -1.0..=1.0"
+            )));
+        }
+        values.pointer_accel_profile = config_enum_field(
+            &pointer,
+            "accel_profile",
+            "\"adaptive\" or \"flat\"",
+            accel_profile_setting,
+        )?;
+        values.pointer_force_no_accel = config_bool(&pointer, "force_no_accel")?;
+        values.pointer_left_handed = config_bool(&pointer, "left_handed")?;
+        values.pointer_natural_scroll = config_bool(&pointer, "natural_scroll")?;
+        values.pointer_middle_emulation = config_bool(&pointer, "middle_emulation")?;
     }
 
     // Reuse the existing strict setters as validators: a bad entry must fail
@@ -586,6 +814,21 @@ fn apply_config_values(
     if let Some(v) = values.touchpad_tap { cfg.touchpad_tap = Some(v); }
     if let Some(v) = values.touchpad_natural_scroll { cfg.touchpad_natural_scroll = Some(v); }
     if let Some(v) = values.touchpad_speed { cfg.touchpad_speed = Some(v); }
+    if let Some(v) = values.touchpad_disable_while_typing { cfg.touchpad_disable_while_typing = Some(v); }
+    if let Some(v) = values.touchpad_tap_drag { cfg.touchpad_tap_drag = Some(v); }
+    if let Some(v) = values.touchpad_drag_lock { cfg.touchpad_drag_lock = Some(v); }
+    if let Some(v) = values.touchpad_clickfinger { cfg.touchpad_clickfinger = Some(v); }
+    if let Some(v) = values.touchpad_tap_button_map { cfg.touchpad_tap_button_map = Some(v); }
+    if let Some(v) = values.touchpad_middle_emulation { cfg.touchpad_middle_emulation = Some(v); }
+    if let Some(v) = values.touchpad_scroll_method { cfg.touchpad_scroll_method = Some(v); }
+    if let Some(v) = values.touchpad_scroll_button { cfg.touchpad_scroll_button = Some(v); }
+    if let Some(v) = values.touchpad_scroll_button_lock { cfg.touchpad_scroll_button_lock = Some(v); }
+    if let Some(v) = values.pointer_sensitivity { cfg.pointer_sensitivity = Some(v); }
+    if let Some(v) = values.pointer_accel_profile { cfg.pointer_accel_profile = Some(v); }
+    if let Some(v) = values.pointer_force_no_accel { cfg.pointer_force_no_accel = Some(v); }
+    if let Some(v) = values.pointer_left_handed { cfg.pointer_left_handed = Some(v); }
+    if let Some(v) = values.pointer_natural_scroll { cfg.pointer_natural_scroll = Some(v); }
+    if let Some(v) = values.pointer_middle_emulation { cfg.pointer_middle_emulation = Some(v); }
     if let Some(v) = values.keymap { cfg.keymap = Some(v); }
     if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
     Ok(())
@@ -890,6 +1133,94 @@ pub fn register_api(
             Ok(())
         })?;
         dsp_table.set("set_touchpad_speed", setter)?;
+    }
+    // e21s01: pointer/touchpad setters. Bools share one registrar;
+    // enums and ranges validate loudly, like set_touchpad_speed.
+    {
+        let bool_setter = |dsp_table: &Table,
+                           name: &str,
+                           apply: fn(&mut InputConfig, bool)|
+         -> Result<(), mlua::Error> {
+            let cfg = input_config.clone();
+            let setter = lua.create_function(move |_, value: bool| -> Result<(), mlua::Error> {
+                apply(&mut cfg.lock().unwrap(), value);
+                Ok(())
+            })?;
+            dsp_table.set(name, setter)
+        };
+        bool_setter(&dsp_table, "set_pointer_force_no_accel", |c, v| c.pointer_force_no_accel = Some(v))?;
+        bool_setter(&dsp_table, "set_pointer_left_handed", |c, v| c.pointer_left_handed = Some(v))?;
+        bool_setter(&dsp_table, "set_pointer_natural_scroll", |c, v| c.pointer_natural_scroll = Some(v))?;
+        bool_setter(&dsp_table, "set_pointer_middle_emulation", |c, v| c.pointer_middle_emulation = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_disable_while_typing", |c, v| c.touchpad_disable_while_typing = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_tap_drag", |c, v| c.touchpad_tap_drag = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_drag_lock", |c, v| c.touchpad_drag_lock = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_clickfinger", |c, v| c.touchpad_clickfinger = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_middle_emulation", |c, v| c.touchpad_middle_emulation = Some(v))?;
+        bool_setter(&dsp_table, "set_touchpad_scroll_button_lock", |c, v| c.touchpad_scroll_button_lock = Some(v))?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: f64| -> Result<(), mlua::Error> {
+            if !value.is_finite() || !(-1.0..=1.0).contains(&value) {
+                return Err(mlua::Error::RuntimeError(
+                    "pointer sensitivity must be within -1.0..=1.0".into(),
+                ));
+            }
+            cfg.lock().unwrap().pointer_sensitivity = Some(value);
+            Ok(())
+        })?;
+        dsp_table.set("set_pointer_sensitivity", setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: String| -> Result<(), mlua::Error> {
+            let profile = accel_profile_setting(&value).ok_or_else(|| {
+                mlua::Error::RuntimeError(format!(
+                    "accel_profile must be \"adaptive\" or \"flat\", got {value:?}"
+                ))
+            })?;
+            cfg.lock().unwrap().pointer_accel_profile = Some(profile);
+            Ok(())
+        })?;
+        dsp_table.set("set_pointer_accel_profile", setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: String| -> Result<(), mlua::Error> {
+            let map = tap_button_map_setting(&value).ok_or_else(|| {
+                mlua::Error::RuntimeError(format!(
+                    "tap_button_map must be \"lrm\" or \"lmr\", got {value:?}"
+                ))
+            })?;
+            cfg.lock().unwrap().touchpad_tap_button_map = Some(map);
+            Ok(())
+        })?;
+        dsp_table.set("set_touchpad_tap_button_map", setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: String| -> Result<(), mlua::Error> {
+            let method = scroll_method_setting(&value).ok_or_else(|| {
+                mlua::Error::RuntimeError(format!(
+                    "scroll_method must be \"two_finger\", \"edge\", \"on_button_down\" or \"none\", got {value:?}"
+                ))
+            })?;
+            cfg.lock().unwrap().touchpad_scroll_method = Some(method);
+            Ok(())
+        })?;
+        dsp_table.set("set_touchpad_scroll_method", setter)?;
+    }
+    {
+        let cfg = input_config.clone();
+        let setter = lua.create_function(move |_, value: i32| -> Result<(), mlua::Error> {
+            if value < 0 {
+                return Err(mlua::Error::RuntimeError("touchpad scroll button must be >= 0".into()));
+            }
+            cfg.lock().unwrap().touchpad_scroll_button = Some(value);
+            Ok(())
+        })?;
+        dsp_table.set("set_touchpad_scroll_button", setter)?;
     }
     {
         let keymap_config = input_config.clone();
