@@ -189,6 +189,22 @@ Matching imperative setters exist for every key
 `es.dsp.set_touchpad_scroll_method("edge")`, …). Invalid values fail the
 reload by key name and keep the previous settings.
 
+Any pointer/touchpad key can be overridden per device by libinput name;
+unset keys fall back to the globals above (`pointer.scroll_factor` and
+`touchpad.scroll_factor` scale continuous scroll amounts, discrete wheel
+steps stay unscaled):
+
+```lua
+es.config {
+  devices = {
+    ["Logitech USB Receiver"] = { sensitivity = 0.4, natural_scroll = true },
+    ["SynPS/2 Synaptics TouchPad"] = { speed = 1.1, scroll_factor = 1.5, flip_y = true },
+  },
+}
+```
+
+Touchpads also accept `flip_x`/`flip_y` to invert motion axes.
+
 Keyboards configure from XKB parts (a raw `keymap` string via
 `es.dsp.set_keymap` still wins when both are set):
 

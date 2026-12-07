@@ -82,6 +82,7 @@ es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-draw
 --                scroll_method = "two_finger", scroll_button = 0, scroll_button_lock = false },
 --   keyboard = { layout = "us", variant = "", model = "", options = "", rules = "",
 --                repeat_rate = 25, repeat_delay = 600, numlock_by_default = false },
+--   devices = { ["Logitech USB Receiver"] = { sensitivity = 0.4, natural_scroll = true } },
 -- }
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows
