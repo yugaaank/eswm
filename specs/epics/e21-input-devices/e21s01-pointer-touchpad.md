@@ -41,6 +41,8 @@ es.config {
   },
   touchpad = {
     tap = true, natural_scroll = false, speed = 0.7,  -- existing keys, unchanged
+    accel_profile = "adaptive",   -- follow-up: unset inherits pointer.accel_profile
+    force_no_accel = false,       -- follow-up: unset inherits pointer.force_no_accel
     disable_while_typing = true, tap_drag = true, drag_lock = true,
     clickfinger = false,          -- 1/2/3 fingers = LMB/RMB/MMB
     tap_button_map = "lrm",       -- "lrm" | "lmr"; unset = device default
@@ -113,3 +115,4 @@ to every matching device at add time and re-applied on reload.
 | 4 | Touchpad: `tap=false` kills tap-to-click after reload **without re-login**; `disable_while_typing=false` re-enables pad while typing | |
 | 5 | `middle_emulation=true`: LMB+RMB together middle-clicks (paste) on touchpad | |
 | 6 | Invalid `accel_profile="bogus"` reload fails loudly by key name, previous settings kept | |
+| 7 | Split accel: mouse flat + touchpad adaptive at `speed=0.3` — pad accelerates, mouse is 1:1 | |

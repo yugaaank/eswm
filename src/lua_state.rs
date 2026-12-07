@@ -3003,6 +3003,118 @@ mod tests {
         assert_eq!(resolve_touchpad(&zero).scroll_button, None);
     }
 
+    // e21s01 follow-up — the pad is not a mouse in a trench coat: touchpad
+    // acceleration splits from pointer acceleration, so the pad can keep
+    // its adaptive curve while a real mouse runs flat 1:1.
+    #[test]
+    fn touchpad_accel_splits_from_pointer() {
+        let config = InputConfig {
+            pointer_sensitivity: Some(0.0),
+            pointer_accel_profile: Some(AccelProfileSetting::Flat),
+            pointer_force_no_accel: Some(true),
+            touchpad_speed: Some(0.3),
+            touchpad_accel_profile: Some(AccelProfileSetting::Adaptive),
+            touchpad_force_no_accel: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_pointer(&config).accel_profile,
+            AccelProfileSetting::Flat,
+            "mouse stays flat"
+        );
+        let pad = resolve_touchpad(&config);
+        assert_eq!(
+            pad.accel_profile,
+            AccelProfileSetting::Adaptive,
+            "touchpad opts out of the pointer's flat profile"
+        );
+        assert!(
+            (pad.speed - 0.3).abs() < f64::EPSILON,
+            "explicit touchpad speed beats pointer sensitivity"
+        );
+
+        // Unset touchpad accel inherits the pointer profile (e21 behaviour:
+        // one flat pointer setting used to flatten the pad too).
+        let legacy = InputConfig {
+            pointer_accel_profile: Some(AccelProfileSetting::Flat),
+            pointer_force_no_accel: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_touchpad(&legacy).accel_profile,
+            AccelProfileSetting::Flat,
+            "unset touchpad accel inherits pointer"
+        );
+
+        // Pointer sensitivity still fills a touchpad nobody configured.
+        let sens_only = InputConfig {
+            pointer_sensitivity: Some(-0.4),
+            ..Default::default()
+        };
+        assert!(
+            (resolve_touchpad(&sens_only).speed + 0.4).abs() < f64::EPSILON,
+            "pointer sensitivity fills unconfigured touchpad speed"
+        );
+    }
+
+    #[test]
+    fn config_touchpad_accel_validates_and_applies() {
+        let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                pointer = { sensitivity = 0.0, accel_profile = "flat", force_no_accel = true },
+                touchpad = { speed = 0.3, accel_profile = "adaptive", force_no_accel = false },
+            }"#,
+        )
+        .exec()
+        .expect("split accel config must apply");
+        {
+            let cfg = input_config.lock().unwrap();
+            assert_eq!(cfg.pointer_accel_profile, Some(AccelProfileSetting::Flat));
+            assert_eq!(cfg.pointer_force_no_accel, Some(true));
+            assert_eq!(cfg.touchpad_accel_profile, Some(AccelProfileSetting::Adaptive));
+            assert_eq!(cfg.touchpad_force_no_accel, Some(false));
+            assert_eq!(cfg.touchpad_speed, Some(0.3));
+        }
+
+        for (source, key) in [
+            (r#"es.config { touchpad = { accel_profile = "bogus" } }"#, "accel_profile"),
+            (r#"es.config { touchpad = { bogus = true } }"#, "bogus"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
+        }
+        assert_eq!(
+            input_config.lock().unwrap().touchpad_accel_profile,
+            Some(AccelProfileSetting::Adaptive),
+            "rejected reloads change nothing"
+        );
+
+        lua.load(
+            r#"
+            es.dsp.set_touchpad_accel_profile("flat")
+            es.dsp.set_touchpad_force_no_accel(true)
+            "#,
+        )
+        .exec()
+        .expect("dsp touchpad accel setters");
+        {
+            let cfg = input_config.lock().unwrap();
+            assert_eq!(cfg.touchpad_accel_profile, Some(AccelProfileSetting::Flat));
+            assert_eq!(cfg.touchpad_force_no_accel, Some(true));
+        }
+        assert!(
+            lua.load(r#"es.dsp.set_touchpad_accel_profile("bogus")"#).exec().is_err(),
+            "dsp touchpad accel profile validates the enum"
+        );
+    }
+
     #[test]
     fn config_pointer_touchpad_validates_and_applies() {
         let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();

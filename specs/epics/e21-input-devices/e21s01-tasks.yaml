@@ -67,3 +67,30 @@ tasks:
   allure:
     severity: normal
     categories: [e21-input-devices, uat]
+- id: e21s01t8
+  description: 'RED: touchpad accel splits from pointer — resolve_touchpad accel_profile/speed precedence (touchpad keys win, unset inherits pointer), lua touchpad accel validation + dsp setters'
+  verify: 'cargo test --bin eswm touchpad_accel_splits_from_pointer && cargo test --bin eswm config_touchpad_accel_validates_and_applies'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, pointer, tdd-red]
+- id: e21s01t9
+  description: 'GREEN: touchpad_accel_profile/touchpad_force_no_accel config+setters, TouchpadSettings.accel_profile resolution, touchpad speed precedence, udev class-split apply'
+  verify: 'cargo test --bin eswm touchpad_accel_splits_from_pointer && cargo test --bin eswm config_touchpad_accel_validates_and_applies && cargo test && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e21-input-devices, pointer, tdd-green]
+- id: e21s01t10
+  description: 'Docs: touchpad accel keys in README.md and config.example.lua; operator config set to flat mouse + adaptive touchpad at speed 0.3 (§18 row 7 UAT rides t7)'
+  verify: grep -q touchpad_accel_profile README.md
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: low
+    categories: [e21-input-devices, docs]
