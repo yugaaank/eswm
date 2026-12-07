@@ -1,0 +1,23 @@
+id: e20
+slug: titlebar-inherit-window
+title: "Titlebars Inherit Window Colors (Blurred Top-Strip Clone)"
+status: in_progress
+wsjf_rank: 19
+bcps_total: 2
+core_value: |
+  Server-side titlebars stop wearing a white-to-black sheen gradient over
+  flat grey and instead paint a blurred, flat clone of the window's own
+  top rows — hue inherited from the app, brightness compressed into a
+  dark-chrome range slightly lighter than plain black so the glyph ink
+  stays legible on any app. Configured titlebar colors remain the
+  fallback (first frame, transparent apps, inherit disabled). Border
+  sheen unchanged. Rides branch e19-protocol-parity pending operator
+  merge decision; e19s01 remains the active story for state purposes.
+stories:
+  - id: e20s01
+    title: "Blurred top-strip titlebar clone with flat tint"
+    bcps: 2
+    delta: MODIFIED
+    status: in_progress
+    spec: e20s01-titlebar-clone.md
+    tasks: e20s01-tasks.yaml

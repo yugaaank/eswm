@@ -208,3 +208,18 @@ epics:
       idle-notify + keyboard-shortcuts-inhibit (s02), alpha-modifier +
       single-pixel + security-context (s03). Integration-only stories,
       fixture-tested, operator UAT per story.
+
+  - id: e20
+    slug: titlebar-inherit-window
+    title: "Titlebars Inherit Window Colors (Blurred Top-Strip Clone)"
+    wsjf_rank: 19
+    status: in_progress
+    stories: []
+    description: |
+      Server-side titlebars paint a blurred, flat clone of each window's
+      own top rows sampled GPU-side from the already-cached window
+      texture: hue inherited from the app, brightness compressed to a
+      dark-chrome band slightly lighter than plain black so glyph ink
+      stays legible. Configured titlebar colors are the fallback;
+      titlebar sheen gradient is gone (borders keep sheen);
+      titlebar_inherit_window Lua toggle defaults on.
