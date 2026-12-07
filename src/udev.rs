@@ -6275,6 +6275,42 @@ mod tests {
         assert_eq!(flipped_motion_delta((3.0, -4.0), true, true), (-3.0, 4.0));
     }
 
+    // BUG-2026-12-07-GLASS-XRAY-LOOK: per-window backdrops include
+    // only windows *below* in stack order that actually overlap.
+    #[test]
+    fn overlapping_below_windows_only_below_and_overlapping() {
+        let stack = vec![
+            (1, wm::Rect { x: 0, y: 100, width: 400, height: 300 }),
+            (2, wm::Rect { x: 200, y: 250, width: 400, height: 300 }),
+            (3, wm::Rect { x: 900, y: 600, width: 200, height: 200 }),
+        ];
+        assert_eq!(overlapping_below_windows(&stack, 1, 20), vec![2]);
+        assert_eq!(
+            overlapping_below_windows(&stack, 2, 20),
+            Vec::<wm::WindowId>::new(),
+            "windows above in the stack are never backdrop sources"
+        );
+        assert_eq!(overlapping_below_windows(&stack, 3, 20), Vec::<wm::WindowId>::new());
+        assert_eq!(
+            overlapping_below_windows(&stack, 99, 20),
+            Vec::<wm::WindowId>::new(),
+            "unknown window has no below-stack"
+        );
+    }
+
+    #[test]
+    fn overlapping_below_windows_counts_titlebar_zone() {
+        // Window 2's body starts 10px below window 1's bottom edge;
+        // only window 1's titlebar zone (20px above its rect) bridges
+        // the gap — through the titlebar you still see window 2.
+        let stack = vec![
+            (1, wm::Rect { x: 0, y: 100, width: 400, height: 100 }),
+            (2, wm::Rect { x: 0, y: 210, width: 400, height: 100 }),
+        ];
+        assert_eq!(overlapping_below_windows(&stack, 1, 0), Vec::<wm::WindowId>::new());
+        assert_eq!(overlapping_below_windows(&stack, 1, 20), vec![2]);
+    }
+
     // e22s04 — the backdrop element fades by exactly the self-sample
     // share, so premultiplied compositing yields the intended mix.
     #[test]
