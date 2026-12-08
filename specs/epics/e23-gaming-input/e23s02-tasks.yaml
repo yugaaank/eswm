@@ -2,7 +2,7 @@ spec: specs/epics/e23-gaming-input/e23s02-gaming-uat.md
 story_id: e23s02
 title: 'Gaming UAT and capture polish'
 bcps: 3
-status: in_progress
+status: completed
 tasks:
 - id: e23s02t1
   description: 'OPERATOR UAT: Lutris/native FPS mouse-look + hidden cursor, unlock restore, confined app borders, kill-while-locked recovery, desktop pointer unchanged; record results in story spec'
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test && cargo clippy --all-targets'
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, polish]

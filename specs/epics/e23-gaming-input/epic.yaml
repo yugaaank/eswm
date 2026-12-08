@@ -1,7 +1,7 @@
 id: e23
 slug: gaming-input
 title: "Gaming Input (Relative Pointer + Pointer Constraints)"
-status: in_progress
+status: completed
 wsjf_rank: 22
 bcps_total: 9
 core_value: |
@@ -22,6 +22,6 @@ stories:
     title: "Gaming UAT and capture polish"
     bcps: 3
     delta: MODIFIED
-    status: in_progress
+    status: completed
     spec: e23s02-gaming-uat.md
     tasks: e23s02-tasks.yaml

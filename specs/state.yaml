@@ -1,6 +1,6 @@
 active_flow: build_epic
-active_epic_id: e23
-active_story_id: e23s02
+active_epic_id: null
+active_story_id: null
 active_bug_id: null
 release:
   target_version: null
@@ -116,6 +116,10 @@ handoff:
   next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e23
+    note: "E23 COMPLETE 2026-12-08: operator directed closure. e23s02t2 closed with the XWayland decision recorded in specs/epics/e23-gaming-input/e23s02-gaming-uat.md — X11-only titles run nested under gamescope (its own XWayland); native XWayland stays unscoped future work. No fix-forward polish outstanding (UAT batch passed everything; t2 verify green: 488 tests, clippy baseline). Epic e23 completed in epic.yaml/release-plan/execution-status; with e19-e22 closed the same day, every planned epic is now completed and no epic is active or planned next (next-epic scoping is an operator pick: proper-DE Phase 2 capture vs XWayland)."
+    verified_by: operator
+    added: "specs/epics/e23-gaming-input/e23s02-gaming-uat.md (decision record), e23s02-tasks.yaml, epic.yaml, specs/release-plan.yaml, specs/execution-status.yaml"
   - story: e19
     note: "UAT BATCH ALL PASSED 2026-12-08: operator confirmed every outstanding §18 row on the live DRM session — e19s01 (fractional-scale/cursor-shape), e19s03 (alpha-modifier/single-pixel/security-context, closing the pre-UAT t5), e20s01 (titlebar inherit incl. flat-opaque default), e21 s01-s03 (pointer/touchpad/keyboard/per-device — e21 recalled from parked status by this UAT), e22 s01-s04 (liquid glass incl. defaults-regression + frame-time rows), e23s01 + e23s02t1 (mouse-look, unlock restore, confined borders, kill-while-locked, desktop pointer unchanged). All §18 rows recorded PASS_OPERATOR in the story specs; stories e19s01/e19s03/e20s01/e21*/e22*/e23s01 completed; epics e19, e20, e21, e22 completed in epic.yaml/release-plan/execution-status. Still open: e23s02t2 (fix-forward polish + XWayland-vs-gamescope decision record) — the only failing task left in e19-e23. Agent records the operator report without claiming visual passes of its own."
     verified_by: operator

@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 3
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -34,6 +34,16 @@ and therefore still need gamescope or the big XWayland epic).
 
 XWayland implementation itself, virtual pointer/keyboard
 protocols, tearing/FIFO presentation work.
+
+## Decision record (2026-12-08, operator)
+
+UAT titles were native/Wine-Wayland and passed (§18 PASS_OPERATOR,
+recorded in e23s01). For X11-only titles: run them **nested under
+gamescope** (gamescope provides its own XWayland). eswm does not
+implement XWayland in e23; a native XWayland epic remains unscoped
+future work, to be scoped if/when X11-only titles become a need
+rather than a workaround. This closes e23s02t2 with no fix-forward
+polish outstanding — everything UAT touched already worked.
 
 ## 18. Verification
 

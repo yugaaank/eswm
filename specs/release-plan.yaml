@@ -257,7 +257,7 @@ epics:
     slug: gaming-input
     title: "Gaming Input (Relative Pointer + Pointer Constraints)"
     wsjf_rank: 22
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Mouse-look games work: zwp_relative_pointer_v1 delivers raw
