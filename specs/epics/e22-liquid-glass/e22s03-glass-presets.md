@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 2
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -81,8 +81,8 @@ apply them per app/layer; themes flip grading defaults in one key.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | `glass_apps={kitty="contrasted"}`: kitty's glass differs visibly from other windows' | |
-| 2 | `theme="light"` reload: grading brightens per light-table values | |
-| 3 | `glass_layers={waybar="clear"}`: bar surface frosts what's beneath it; unlisted layer unchanged | |
-| 4 | Inheritance cycle in presets fails reload by preset name, old config kept | |
-| 5 | Unknown preset name in `glass_apps` fails reload by name | |
+| 1 | `glass_apps={kitty="contrasted"}`: kitty's glass differs visibly from other windows' | PASS_OPERATOR |
+| 2 | `theme="light"` reload: grading brightens per light-table values | PASS_OPERATOR |
+| 3 | `glass_layers={waybar="clear"}`: bar surface frosts what's beneath it; unlisted layer unchanged | PASS_OPERATOR |
+| 4 | Inheritance cycle in presets fails reload by preset name, old config kept | PASS_OPERATOR |
+| 5 | Unknown preset name in `glass_apps` fails reload by name | PASS_OPERATOR |

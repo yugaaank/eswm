@@ -2,7 +2,7 @@ spec: specs/epics/e23-gaming-input/e23s01-relative-constraints.md
 story_id: e23s01
 title: 'Relative pointer + pointer constraints core'
 bcps: 6
-status: in_progress
+status: completed
 tasks:
 - id: e23s01t1
   description: 'RED: pure tests — lock_warp_point prefers hint over region center over current; clamp_point_to_region clamps inside and passes through outside points to nearest edge'
@@ -54,7 +54,7 @@ tasks:
   verify: 'verify-script: specs/epics/e23-gaming-input/e23s01-relative-constraints.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, uat]

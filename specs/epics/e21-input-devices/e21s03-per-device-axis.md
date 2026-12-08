@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 3
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -90,9 +90,9 @@ scale/flip axes in the compositor.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Two pointer devices with different `sensitivity` overrides each keep their own speed | |
-| 2 | Per-device `natural_scroll` flips only that device's wheel | |
-| 3 | `pointer.scroll_factor=2.0`: mouse wheel scrolls ~twice as far per notch in continuous-scroll clients | |
-| 4 | `touchpad.flip_y=true`: touchpad cursor moves inverted vertically only | |
-| 5 | Unknown option key inside a device block fails reload by key name, old settings kept | |
-| 6 | Unplugged-then-replugged device picks its override back up at device-add | |
+| 1 | Two pointer devices with different `sensitivity` overrides each keep their own speed | PASS_OPERATOR |
+| 2 | Per-device `natural_scroll` flips only that device's wheel | PASS_OPERATOR |
+| 3 | `pointer.scroll_factor=2.0`: mouse wheel scrolls ~twice as far per notch in continuous-scroll clients | PASS_OPERATOR |
+| 4 | `touchpad.flip_y=true`: touchpad cursor moves inverted vertically only | PASS_OPERATOR |
+| 5 | Unknown option key inside a device block fails reload by key name, old settings kept | PASS_OPERATOR |
+| 6 | Unplugged-then-replugged device picks its override back up at device-add | PASS_OPERATOR |

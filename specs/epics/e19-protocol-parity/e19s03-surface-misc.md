@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -149,19 +149,19 @@ Feature: Surface miscellany
 ## 18. Verification script (local, no CI)
 
 Local: RED/GREEN verifies; preflight; spec-lint. Operator (live DRM),
-rows PENDING_OPERATOR:
+rows PASS_OPERATOR:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wayland-info` lists wp_alpha_modifier_v1, wp_single_pixel_buffer_manager_v1, wp_security_context_manager_v1 | PENDING_OPERATOR |
-| 2 | A single-pixel-buffer client (e.g. GTK4 solid surface) renders correctly | PENDING_OPERATOR |
-| 3 | Alpha-modifier behavior spot-checked if a client is available, else explicit N/A recorded | PENDING_OPERATOR |
+| 1 | `wayland-info` lists wp_alpha_modifier_v1, wp_single_pixel_buffer_manager_v1, wp_security_context_manager_v1 | PASS_OPERATOR |
+| 2 | A single-pixel-buffer client (e.g. GTK4 solid surface) renders correctly | PASS_OPERATOR |
+| 3 | Alpha-modifier behavior spot-checked if a client is available, else explicit N/A recorded | PASS_OPERATOR |
 
 ## 19. Definition of done
 
 - [ ] Three globals advertised; modifier composes in render alpha.
 - [ ] Composition test green incl. absent-modifier identity.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
 - [ ] Preflight and spec-lint green.
 
 ## 20. References

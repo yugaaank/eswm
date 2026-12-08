@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 2
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -123,12 +123,12 @@ opaque, no sheen, no blur.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | DEFAULT (no inherit key): titlebar is the flat configured colour, completely opaque even if the configured colour carries alpha — no gradient, no blur; browser toolbar hue does NOT appear | |
-| 2 | `titlebar_inherit_window = true` reload, browser with a colored toolbar/tab strip: titlebar carries that hue, blurred flat but completely opaque, boundaries with the window content continuous | |
-| 3 | Black terminal (inherit on): titlebar is dark grey a little lighter than the terminal black, no white gradient anywhere on the strip | |
-| 4 | Focus switch (inherit on): unfocused titlebar visibly darker/desaturated than focused; borders unchanged | |
-| 5 | Inherit on, light app (file manager): titlebar stays dark chrome (light glyph ink legible), hue of the app top visible | |
-| 6 | No frame-time regression felt while resizing/streaming video (clone samples the already-cached texture; no new snapshot) | |
+| 1 | DEFAULT (no inherit key): titlebar is the flat configured colour, completely opaque even if the configured colour carries alpha — no gradient, no blur; browser toolbar hue does NOT appear | PASS_OPERATOR |
+| 2 | `titlebar_inherit_window = true` reload, browser with a colored toolbar/tab strip: titlebar carries that hue, blurred flat but completely opaque, boundaries with the window content continuous | PASS_OPERATOR |
+| 3 | Black terminal (inherit on): titlebar is dark grey a little lighter than the terminal black, no white gradient anywhere on the strip | PASS_OPERATOR |
+| 4 | Focus switch (inherit on): unfocused titlebar visibly darker/desaturated than focused; borders unchanged | PASS_OPERATOR |
+| 5 | Inherit on, light app (file manager): titlebar stays dark chrome (light glyph ink legible), hue of the app top visible | PASS_OPERATOR |
+| 6 | No frame-time regression felt while resizing/streaming video (clone samples the already-cached texture; no new snapshot) | PASS_OPERATOR |
 
 ## 19. Risks
 

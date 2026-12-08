@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 6
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -92,8 +92,8 @@ pointer behavior immediately.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Lutris/native FPS: mouse-look turns camera smoothly, cursor invisible in-game | |
-| 2 | Esc/Alt-Tab or game menu unlocks: cursor reappears where locked, desktop usable | |
-| 3 | Confined-pointer app (e.g. VM viewer): cursor stops at windowAscii borders, no escape | |
-| 4 | Closing the game while locked (kill) does not strand hidden cursor on desktop | |
-| 5 | Normal desktop pointer behavior unchanged (hover shapes, drags) | |
+| 1 | Lutris/native FPS: mouse-look turns camera smoothly, cursor invisible in-game | PASS_OPERATOR |
+| 2 | Esc/Alt-Tab or game menu unlocks: cursor reappears where locked, desktop usable | PASS_OPERATOR |
+| 3 | Confined-pointer app (e.g. VM viewer): cursor stops at windowAscii borders, no escape | PASS_OPERATOR |
+| 4 | Closing the game while locked (kill) does not strand hidden cursor on desktop | PASS_OPERATOR |
+| 5 | Normal desktop pointer behavior unchanged (hover shapes, drags) | PASS_OPERATOR |

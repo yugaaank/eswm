@@ -2,7 +2,7 @@ spec: specs/epics/e21-input-devices/e21s02-keyboard.md
 story_id: e21s02
 title: 'Keyboard configuration (XKB parts, repeat, numlock)'
 bcps: 4
-status: in_progress
+status: completed
 tasks:
 - id: e21s02t1
   description: 'RED: pure tests — resolve_keyboard defaults (us, empty parts, repeat 25/600, numlock off) and overrides; compile_xkb_parts compiles us to keymap text and rejects a bogus layout'
@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e21-input-devices/e21s02-keyboard.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, uat]

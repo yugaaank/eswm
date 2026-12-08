@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 4
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -90,9 +90,9 @@ still wins), repeat applies live on reload, numlock can default on.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | `layout="de"`: keys produce German layout after reload without restart | |
-| 2 | `options="ctrl:nocaps"`: Caps Lock acts as Ctrl | |
-| 3 | Held key repeats at the configured rate/delay after reload (e.g. delay 300 = noticeably sooner) | |
-| 4 | `numlock_by_default=true` + reload: numpad digits type digits with numlock LED lit | |
-| 5 | Raw `keymap` string still wins over parts when both are set | |
-| 6 | Bogus `layout="xx-bogus"`: reload keeps the previous keymap and logs the failure | |
+| 1 | `layout="de"`: keys produce German layout after reload without restart | PASS_OPERATOR |
+| 2 | `options="ctrl:nocaps"`: Caps Lock acts as Ctrl | PASS_OPERATOR |
+| 3 | Held key repeats at the configured rate/delay after reload (e.g. delay 300 = noticeably sooner) | PASS_OPERATOR |
+| 4 | `numlock_by_default=true` + reload: numpad digits type digits with numlock LED lit | PASS_OPERATOR |
+| 5 | Raw `keymap` string still wins over parts when both are set | PASS_OPERATOR |
+| 6 | Bogus `layout="xx-bogus"`: reload keeps the previous keymap and logs the failure | PASS_OPERATOR |

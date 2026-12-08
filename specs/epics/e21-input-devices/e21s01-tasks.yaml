@@ -2,7 +2,7 @@ spec: specs/epics/e21-input-devices/e21s01-pointer-touchpad.md
 story_id: e21s01
 title: 'Pointer and touchpad libinput configuration (global)'
 bcps: 5
-status: in_progress
+status: completed
 tasks:
 - id: e21s01t1
   description: 'RED: pure tests — resolve_pointer defaults (sensitivity unset, adaptive, all toggles off) and overrides; resolve_touchpad extended defaults preserve today''s hardcoded DWT/tap-drag/drag-lock/two-finger values'
@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e21-input-devices/e21s01-pointer-touchpad.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, uat]

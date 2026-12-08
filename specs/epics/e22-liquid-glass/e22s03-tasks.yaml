@@ -2,7 +2,7 @@ spec: specs/epics/e22-liquid-glass/e22s03-glass-presets.md
 story_id: e22s03
 title: 'Glass presets, themes, and per-surface selection'
 bcps: 2
-status: in_progress
+status: completed
 tasks:
 - id: e22s03t1
   description: 'RED: pure tests — preset chain resolution (inherits → preset → theme variant → globals → defaults), per-app preset pick, unknown/cyclic presets fall back without panicking in the resolver'
@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e22-liquid-glass/e22s03-glass-presets.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, uat]

@@ -2,7 +2,7 @@ spec: specs/epics/e22-liquid-glass/e22s01-glass-shader.md
 story_id: e22s01
 title: 'Glass shader core (grading, tint, fresnel, specular, chromatic, refraction)'
 bcps: 3
-status: in_progress
+status: completed
 tasks:
 - id: e22s01t1
   description: 'RED: pure tests — resolve_glass defaults reproduce today''s backdrop (identity grading, all edge terms 0); glass_uniforms carries grading/tint/edge terms and converts specular angle to a direction'
@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e22-liquid-glass/e22s01-glass-shader.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, uat]

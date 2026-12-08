@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 2
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -67,7 +67,7 @@ or see straight through to the wallpaper, per preset.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Translucent terminal with `self_sample=0.7`: its own text glows blurred inside the glass; at 0 it doesn't | |
-| 2 | `xray=true` window over another window: only wallpaper/layers visible through the glass | |
-| 3 | Scrolling content in the self-sampling window stays smooth (render stats) | |
-| 4 | `self_sample=1.5` reload rejects by key name | |
+| 1 | Translucent terminal with `self_sample=0.7`: its own text glows blurred inside the glass; at 0 it doesn't | PASS_OPERATOR |
+| 2 | `xray=true` window over another window: only wallpaper/layers visible through the glass | PASS_OPERATOR |
+| 3 | Scrolling content in the self-sampling window stays smooth (render stats) | PASS_OPERATOR |
+| 4 | `self_sample=1.5` reload rejects by key name | PASS_OPERATOR |

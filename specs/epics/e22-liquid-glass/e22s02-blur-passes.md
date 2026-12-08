@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 2
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -71,7 +71,7 @@ frost masking.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Frost looks softer/more even at `backdrop_blur=24` (no banding steps) | |
-| 2 | Dragging a window under a frosted one stays smooth; no frame-time spike in render stats vs e22s01 | |
-| 3 | Large radius (80px) via reload changes frost softness without restart | |
-| 4 | `backdrop_blur=0` (off): zero snapshot/blur work, sharp windows (log shows no snapshot refresh) | |
+| 1 | Frost looks softer/more even at `backdrop_blur=24` (no banding steps) | PASS_OPERATOR |
+| 2 | Dragging a window under a frosted one stays smooth; no frame-time spike in render stats vs e22s01 | PASS_OPERATOR |
+| 3 | Large radius (80px) via reload changes frost softness without restart | PASS_OPERATOR |
+| 4 | `backdrop_blur=0` (off): zero snapshot/blur work, sharp windows (log shows no snapshot refresh) | PASS_OPERATOR |

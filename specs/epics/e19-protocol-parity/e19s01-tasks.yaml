@@ -1,7 +1,7 @@
 spec: specs/epics/e19-protocol-parity/e19s01-display-pointer-basics.md
 story_id: e19s01
 title: 'Fractional scale and cursor shape protocols'
-status: in_progress
+status: completed
 bcps: 4
 tasks:
 - id: e19s01t1
@@ -45,7 +45,7 @@ tasks:
   verify: 'verify-script: specs/epics/e19-protocol-parity/e19s01-display-pointer-basics.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e19-protocol-parity, uat]

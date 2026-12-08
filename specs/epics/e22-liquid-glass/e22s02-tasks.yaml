@@ -2,7 +2,7 @@ spec: specs/epics/e22-liquid-glass/e22s02-blur-passes.md
 story_id: e22s02
 title: 'Two-pass shared blur at snapshot refresh'
 bcps: 2
-status: in_progress
+status: completed
 tasks:
 - id: e22s02t1
   description: 'RED: pure test — blur_pass_step converts full-res radius to downscaled UV steps, halves per pass, and is zero-safe for empty textures'
@@ -36,7 +36,7 @@ tasks:
   verify: 'verify-script: specs/epics/e22-liquid-glass/e22s02-blur-passes.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, uat]

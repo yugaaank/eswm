@@ -2,7 +2,7 @@ spec: specs/epics/e20-titlebar-inherit-window/e20s01-titlebar-clone.md
 story_id: e20s01
 title: 'Blurred top-strip titlebar clone with flat tint'
 bcps: 2
-status: in_progress
+status: completed
 tasks:
 - id: e20s01t1
   description: 'RED: pure tests — titlebar_clone strip height clamps to texture/titlebar, focus tint darkens+desaturates unfocused, blur step scales with texture size, src rect is the top strip, uniforms carry fallback color and lift'
@@ -54,7 +54,7 @@ tasks:
   verify: 'verify-script: specs/epics/e20-titlebar-inherit-window/e20s01-titlebar-clone.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e20-titlebar-inherit-window, uat]

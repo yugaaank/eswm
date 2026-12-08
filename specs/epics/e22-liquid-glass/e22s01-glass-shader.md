@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 3
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -95,9 +95,9 @@ all terms default-off = today's frame.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Defaults: frosted windows look identical to pre-e22 (regression check) | |
-| 2 | `tint={200,80,80,120}`: glass warms toward red at ~47% strength | |
-| 3 | `refraction=0.8, chromatic=0.8`: rim bends and splits spectrally, center stays clean | |
-| 4 | `fresnel=0.8, specular=0.8, specular_angle=90`: rim glow + highlight from the right edge | |
-| 5 | `brightness=0.7, saturation=0.2`: glass darkens and desaturates | |
-| 6 | Frame-time log shows no regression vs glass defaults (render stats) | |
+| 1 | Defaults: frosted windows look identical to pre-e22 (regression check) | PASS_OPERATOR |
+| 2 | `tint={200,80,80,120}`: glass warms toward red at ~47% strength | PASS_OPERATOR |
+| 3 | `refraction=0.8, chromatic=0.8`: rim bends and splits spectrally, center stays clean | PASS_OPERATOR |
+| 4 | `fresnel=0.8, specular=0.8, specular_angle=90`: rim glow + highlight from the right edge | PASS_OPERATOR |
+| 5 | `brightness=0.7, saturation=0.2`: glass darkens and desaturates | PASS_OPERATOR |
+| 6 | Frame-time log shows no regression vs glass defaults (render stats) | PASS_OPERATOR |

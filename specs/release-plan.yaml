@@ -200,7 +200,7 @@ epics:
     slug: protocol-parity
     title: "Protocol Parity Bundle (smithay states)"
     wsjf_rank: 18
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Seven smithay-shipped protocols eswm doesn't advertise yet, per the
@@ -213,7 +213,7 @@ epics:
     slug: titlebar-inherit-window
     title: "Titlebars Inherit Window Colors (Blurred Top-Strip Clone)"
     wsjf_rank: 19
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Server-side titlebars paint a blurred, flat clone of each window's
@@ -229,7 +229,7 @@ epics:
     slug: input-devices
     title: "Input Device Configuration (Pointer, Touchpad, Keyboard, Per-Device)"
     wsjf_rank: 20
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Hyprland-grade input configuration in the es.lua idiom: pointer
@@ -243,7 +243,7 @@ epics:
     slug: liquid-glass
     title: "Liquid Glass (hyprglass-style) for eswm"
     wsjf_rank: 21
-    status: in_progress
+    status: completed
     stories: []
     description: |
       hyprglass-style liquid glass on eswm's damage-gated backdrop

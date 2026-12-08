@@ -1,7 +1,7 @@
 id: e19
 slug: protocol-parity
 title: "Protocol Parity Bundle (smithay states)"
-status: in_progress
+status: completed
 wsjf_rank: 18
 bcps_total: 14
 core_value: |
@@ -15,7 +15,7 @@ stories:
     title: "Fractional scale and cursor shape protocols"
     bcps: 4
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e19s01-display-pointer-basics.md
     tasks: e19s01-tasks.yaml
   - id: e19s02
@@ -29,6 +29,6 @@ stories:
     title: "Alpha modifier, single-pixel buffer, security context"
     bcps: 5
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e19s03-surface-misc.md
     tasks: e19s03-tasks.yaml

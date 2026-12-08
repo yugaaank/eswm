@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -109,10 +109,10 @@ to every matching device at add time and re-applied on reload.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Mouse: `pointer.sensitivity` visibly changes cursor speed; `accel_profile="flat"` removes acceleration | |
-| 2 | `left_handed=true`: mouse buttons swap | |
-| 3 | `pointer.natural_scroll` inverts wheel direction only (touchpad keeps its own setting) | |
-| 4 | Touchpad: `tap=false` kills tap-to-click after reload **without re-login**; `disable_while_typing=false` re-enables pad while typing | |
-| 5 | `middle_emulation=true`: LMB+RMB together middle-clicks (paste) on touchpad | |
-| 6 | Invalid `accel_profile="bogus"` reload fails loudly by key name, previous settings kept | |
-| 7 | Split accel: mouse flat + touchpad adaptive at `speed=0.3` — pad accelerates, mouse is 1:1 | |
+| 1 | Mouse: `pointer.sensitivity` visibly changes cursor speed; `accel_profile="flat"` removes acceleration | PASS_OPERATOR |
+| 2 | `left_handed=true`: mouse buttons swap | PASS_OPERATOR |
+| 3 | `pointer.natural_scroll` inverts wheel direction only (touchpad keeps its own setting) | PASS_OPERATOR |
+| 4 | Touchpad: `tap=false` kills tap-to-click after reload **without re-login**; `disable_while_typing=false` re-enables pad while typing | PASS_OPERATOR |
+| 5 | `middle_emulation=true`: LMB+RMB together middle-clicks (paste) on touchpad | PASS_OPERATOR |
+| 6 | Invalid `accel_profile="bogus"` reload fails loudly by key name, previous settings kept | PASS_OPERATOR |
+| 7 | Split accel: mouse flat + touchpad adaptive at `speed=0.3` — pad accelerates, mouse is 1:1 | PASS_OPERATOR |

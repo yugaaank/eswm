@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 4
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -153,13 +153,13 @@ Feature: Display and pointer basics
 ## 18. Verification script (local, no CI)
 
 Local: RED/GREEN verifies; preflight; spec-lint. Operator (live DRM),
-rows PENDING_OPERATOR:
+rows PASS_OPERATOR:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wayland-info` lists wp_fractional_scale_manager_v1 and wp_cursor_shape_manager_v1 | PENDING_OPERATOR |
-| 2 | At output scale 1.25 a GTK4 client renders sharp (no blurry fallback) | PENDING_OPERATOR |
-| 3 | Pointer shapes change over links/edges/text in a requesting client (e.g. browser/devtools) | PENDING_OPERATOR |
+| 1 | `wayland-info` lists wp_fractional_scale_manager_v1 and wp_cursor_shape_manager_v1 | PASS_OPERATOR |
+| 2 | At output scale 1.25 a GTK4 client renders sharp (no blurry fallback) | PASS_OPERATOR |
+| 3 | Pointer shapes change over links/edges/text in a requesting client (e.g. browser/devtools) | PASS_OPERATOR |
 
 Code-complete 2026-12-06 on branch `e19-protocol-parity`, operator §18
 pending: RED/GREEN pairs `3a94196`/`d1ab9c6` (globals + preferred-scale
@@ -173,7 +173,7 @@ the §18 rows above.
 
 - [ ] Both globals advertised; preferred-scale follows set_output_scale.
 - [ ] Shape map total + tested; cursor path honors requests.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
 - [ ] Preflight and spec-lint green.
 
 ## 20. References

@@ -2,7 +2,7 @@ spec: specs/epics/e22-liquid-glass/e22s04-self-xray.md
 story_id: e22s04
 title: 'Self-sample and xray glass'
 bcps: 2
-status: in_progress
+status: completed
 tasks:
 - id: e22s04t1
   description: 'RED: pure test — backdrop_alpha_for_self_sample complements (0→1, 0.7→0.3, clamps out-of-range); lua test — self_sample/xray keys in glass parse, apply, and reject out-of-range by key'
@@ -45,7 +45,7 @@ tasks:
   verify: 'verify-script: specs/epics/e22-liquid-glass/e22s04-self-xray.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e22-liquid-glass, uat]

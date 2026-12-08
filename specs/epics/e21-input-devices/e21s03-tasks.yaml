@@ -2,7 +2,7 @@ spec: specs/epics/e21-input-devices/e21s03-per-device-axis.md
 story_id: e21s03
 title: 'Per-device overrides and axis scaling (scroll_factor, flip)'
 bcps: 3
-status: in_progress
+status: completed
 tasks:
 - id: e21s03t1
   description: 'RED: pure tests — device overrides merge over globals per key (named device wins, absent keys fall back); scaled_axis_amount multiplies and clamps bad factors to 1; flipped_motion_delta negates only flagged axes'
@@ -63,7 +63,7 @@ tasks:
   verify: 'verify-script: specs/epics/e21-input-devices/e21s03-per-device-axis.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e21-input-devices, uat]
