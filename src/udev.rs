@@ -1752,11 +1752,15 @@ pub(crate) fn overlapping_below_windows(
 /// presence-animation alpha composed with the active/inactive opacity
 /// for its focus state. Decorations keep presence alpha alone so the
 /// focus cue (border color) stays readable on a dimmed window.
+/// e19s03t4: the client's own alpha modifier multiplies in as one more
+/// clamped factor — precedence stated once, here, so no call site can
+/// invent its own order of operations.
 fn window_surface_alpha(
     presence_alpha: f32,
     focused: bool,
     active_opacity: f32,
     inactive_opacity: f32,
+    alpha_modifier: f32,
 ) -> f32 {
     let presence = if presence_alpha.is_finite() {
         presence_alpha.clamp(0.0, 1.0)
@@ -1775,7 +1779,21 @@ fn window_surface_alpha(
     } else {
         clamp01(inactive_opacity)
     };
-    presence * focus_factor
+    presence * focus_factor * clamp01(alpha_modifier)
+}
+
+/// e19s03t4: client-requested alpha multiplier for a window's surface.
+/// Unset means 1.0 exactly — clients that never bind the protocol
+/// render precisely as before, which is rather the point of identity.
+fn surface_alpha_modifier(surface: &WlSurface) -> f32 {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states
+            .cached_state
+            .get::<smithay::wayland::alpha_modifier::AlphaModifierSurfaceCachedState>()
+            .current()
+            .multiplier_f32()
+            .unwrap_or(1.0)
+    })
 }
 
 fn with_alpha(color: [u8; 4], alpha: f32) -> [u8; 4] {
@@ -5391,8 +5409,17 @@ impl State {
                 // `rect` remains authoritative for clients and input.
                 let rect = transform.visual_rect;
                 let alpha = transform.alpha;
-                let surface_alpha =
-                    window_surface_alpha(alpha, *focused, window_opacity_active, window_opacity_inactive);
+                let alpha_modifier = self
+                    .toplevels
+                    .get(id)
+                    .map_or(1.0, |tl| surface_alpha_modifier(tl.wl_surface()));
+                let surface_alpha = window_surface_alpha(
+                    alpha,
+                    *focused,
+                    window_opacity_active,
+                    window_opacity_inactive,
+                    alpha_modifier,
+                );
                 // Smithay draws input[0] last (on top), so the focused window
                 // (first in `placed`) paints on top overall. Within each window
                 // the order is [borders, titlebar, surface]: borders pushed
@@ -5921,8 +5948,17 @@ impl State {
             for (ws, x, y, id, focused, _, fill_scale, transform) in &placed {
                 let is_popup = *id == crate::POPUP_FAKE_ID;
                 let has_window = self.wm.window(*id).is_some();
-                let surface_alpha =
-                    window_surface_alpha(transform.alpha, *focused, window_opacity_active, window_opacity_inactive);
+                let alpha_modifier = self
+                    .toplevels
+                    .get(id)
+                    .map_or(1.0, |tl| surface_alpha_modifier(tl.wl_surface()));
+                let surface_alpha = window_surface_alpha(
+                    transform.alpha,
+                    *focused,
+                    window_opacity_active,
+                    window_opacity_inactive,
+                    alpha_modifier,
+                );
                 // Stretch a mismatched client buffer to the frame. Subsurface
                 // offsets use the same scale so child surfaces stay aligned.
                 let stretch = Scale { x: fill_scale.0 * transform.scale as f64 * deco_scale, y: fill_scale.1 * transform.scale as f64 * deco_scale };
@@ -6924,32 +6960,32 @@ mod tests {
     fn window_surface_alpha_dims_only_inactive() {
         // (presence, focused, active_opacity, inactive_opacity)
         assert!(
-            (window_surface_alpha(1.0, true, 0.85, 0.7) - 0.85).abs() < 1e-6,
+            (window_surface_alpha(1.0, true, 0.85, 0.7, 1.0) - 0.85).abs() < 1e-6,
             "focused windows take the active opacity"
         );
-        assert!((window_surface_alpha(1.0, false, 0.85, 0.7) - 0.7).abs() < 1e-6);
+        assert!((window_surface_alpha(1.0, false, 0.85, 0.7, 1.0) - 0.7).abs() < 1e-6);
         assert!(
-            (window_surface_alpha(0.5, false, 0.85, 0.7) - 0.35).abs() < 1e-6,
+            (window_surface_alpha(0.5, false, 0.85, 0.7, 1.0) - 0.35).abs() < 1e-6,
             "presence fade multiplies the dim, never replaces it"
         );
         assert_eq!(
-            window_surface_alpha(1.0, false, 1.0, 1.0),
+            window_surface_alpha(1.0, false, 1.0, 1.0, 1.0),
             1.0,
             "default opacities are identity"
         );
         assert_eq!(
-            window_surface_alpha(2.0, false, 0.85, 0.7),
+            window_surface_alpha(2.0, false, 0.85, 0.7, 1.0),
             0.7,
             "presence alpha clamps"
         );
         assert_eq!(
-            window_surface_alpha(f32::NAN, false, 0.85, 0.7),
+            window_surface_alpha(f32::NAN, false, 0.85, 0.7, 1.0),
             0.7,
             "non-finite presence counts as opaque, then dims"
         );
-        assert_eq!(window_surface_alpha(1.0, false, 0.85, 1.5), 1.0, "opacity clamps at 1");
-        assert_eq!(window_surface_alpha(1.0, true, 1.5, 0.7), 1.0, "active opacity clamps at 1");
-        assert_eq!(window_surface_alpha(1.0, false, 0.85, -0.5), 0.0, "opacity clamps at 0");
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, 1.5, 1.0), 1.0, "opacity clamps at 1");
+        assert_eq!(window_surface_alpha(1.0, true, 1.5, 0.7, 1.0), 1.0, "active opacity clamps at 1");
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, -0.5, 1.0), 0.0, "opacity clamps at 0");
     }
 
     // e19s03t3: the client alpha modifier composes multiplicatively

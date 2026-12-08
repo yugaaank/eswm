@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm surface_alpha_composes_modifier_with_opacity
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e19-protocol-parity, alpha-modifier, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm surface_alpha_composes_modifier_with_opacity && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e19-protocol-parity, alpha-modifier, tdd-green]
