@@ -267,6 +267,9 @@ pub struct UdevData {
     /// (surface, buffer) pairs whose dmabuf import already failed
     /// once (BUG-2026-12-08 retry storm guard).
     dmabuf_bad_buffers: Vec<(ObjectId, ObjectId)>,
+    // BUG-2026-12-08-GAME-FREEZE follow-up: buffers that probed good
+    // once are never re-imported by the probe again.
+    dmabuf_good_buffers: Vec<(ObjectId, ObjectId)>,
     /// BUG-2026-12-07: private backdrops for windows overlapping
     /// another window (below-stack excluding self), keyed per window.
     per_window_backdrops: HashMap<wm::WindowId, PerWindowBackdrop>,
@@ -645,6 +648,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_last_refresh: None,
         backdrop_xray_last_refresh: None,
         dmabuf_bad_buffers: Vec::new(),
+        dmabuf_good_buffers: Vec::new(),
         per_window_backdrops: HashMap::new(),
         input_devices: Vec::new(),
     };
@@ -1643,8 +1647,30 @@ pub(crate) fn backdrop_refresh_due(last: Option<Instant>, now: Instant) -> bool 
 /// Bad buffers are remembered per (surface, buffer) so the render
 /// loop skips the surface instead of retrying a doomed import (and
 /// its error log) every frame. SHM buffers never probe-fail here.
+/// BUG-2026-12-08-GAME-FREEZE follow-up: probe each dmabuf buffer
+/// exactly once, good or bad. Re-importing known-good buffers every
+/// frame (our probe plus smithay's own import) at gameplay commit
+/// rates is churn the main thread cannot afford.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DmabufProbe {
+    Probe,
+    SkipGood,
+    SkipBad,
+}
+
+pub(crate) fn dmabuf_probe_decision(good: bool, bad: bool) -> DmabufProbe {
+    if bad {
+        DmabufProbe::SkipBad
+    } else if good {
+        DmabufProbe::SkipGood
+    } else {
+        DmabufProbe::Probe
+    }
+}
+
 fn surface_buffer_import_bad(
     renderer: &mut UdevRenderer<'_>,
+    good_buffers: &mut Vec<(ObjectId, ObjectId)>,
     bad_buffers: &mut Vec<(ObjectId, ObjectId)>,
     surface: &WlSurface,
 ) -> bool {
@@ -1655,14 +1681,33 @@ fn surface_buffer_import_bad(
         return false;
     };
     let key = (surface.id(), buffer.id());
-    if bad_buffers.contains(&key) {
-        return true;
+    match dmabuf_probe_decision(good_buffers.contains(&key), bad_buffers.contains(&key)) {
+        DmabufProbe::SkipBad => return true,
+        DmabufProbe::SkipGood => return false,
+        DmabufProbe::Probe => {}
     }
     let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(&buffer) else {
         return false;
     };
+    let started = Instant::now();
     match renderer.import_dmabuf(dmabuf, None) {
-        Ok(_) => false,
+        Ok(_) => {
+            let ms = started.elapsed().as_millis();
+            if ms > 5 {
+                tracing::warn!(
+                    "slow dmabuf probe: {ms} ms surface={:?} buffer={:?}",
+                    key.0,
+                    key.1
+                );
+            }
+            // Buffers rotate (games keep a small pool); a stale entry
+            // costs one re-probe, a full vec costs nothing. Cap anyway.
+            if good_buffers.len() > 1024 {
+                good_buffers.clear();
+            }
+            good_buffers.push(key);
+            false
+        }
         Err(_) => {
             tracing::warn!(
                 "dmabuf import failed for surface {:?} buffer {:?}; skipping surface until buffer changes",
@@ -3175,6 +3220,10 @@ impl State {
                         return;
                     }
                     // Lock ended (unlock/destroy): restore the cursor.
+                    tracing::info!(
+                        "pointer lock ended for window {:?}",
+                        crate::window_id_of(&locked_surface)
+                    );
                     self.locked_pointer_surface = None;
                     self.locked_warp_point = None;
                     if let Some(udev) = self.udev.as_mut() {
@@ -4804,6 +4853,7 @@ impl State {
         if let Some(udev) = self.udev.as_mut() {
             let live: Vec<ObjectId> = drawn_surfaces.iter().map(|s| s.id()).collect();
             udev.dmabuf_bad_buffers.retain(|(surf, _)| live.contains(surf));
+            udev.dmabuf_good_buffers.retain(|(surf, _)| live.contains(surf));
         }
         tracing::debug!("render frame: {} window(s) placed", placed.len());
         tracing::debug!("render debug MARKER: debug block compiled in, placed.len()={}", placed.len());
@@ -5719,6 +5769,7 @@ impl State {
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     if surface_buffer_import_bad(
                         &mut renderer,
+                        &mut udev.dmabuf_good_buffers,
                         &mut udev.dmabuf_bad_buffers,
                         ws,
                     ) {
@@ -6097,6 +6148,7 @@ impl State {
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     if surface_buffer_import_bad(
                         &mut renderer,
+                        &mut udev.dmabuf_good_buffers,
                         &mut udev.dmabuf_bad_buffers,
                         ws,
                     ) {

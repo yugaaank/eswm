@@ -1228,6 +1228,7 @@ impl PointerConstraintsHandler for State {
                 }
                 // e23s02t3: lock = focus. Keys follow the game home.
                 focus_window_for_surface(self, surface);
+                tracing::info!("pointer locked by window {:?}", window_id_of(surface));
             }
         });
     }

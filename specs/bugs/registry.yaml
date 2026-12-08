@@ -1284,7 +1284,7 @@ bug-2026-12-08-game-fullscreen-freeze:
   id: bug-2026-12-08-game-fullscreen-freeze
   title: Starting a fullscreen game hard-freezes the compositor (unbounded fence wait in close-snapshot capture)
   severity: high
-  status: fixed
+  status: open
   reported_by: operator
   date: "2026-12-08"
   fixed_in: local-branch e24-live-reload
@@ -1308,6 +1308,10 @@ bug-2026-12-08-game-fullscreen-freeze:
     skip close-snapshot captures for fullscreen windows at both
     call sites via close_capture_wanted.
   verify: |
+    FOLLOW-UP 2026-12-08: froze again on the fixed binary
+    (18:55:53 fullscreen map, log stops). Probe caching +
+    slow-import/lock diagnostics added; next freeze log tail
+    pinpoints the blocking call. Original fix verified by:
     cargo test close_capture_skips_fullscreen + window_capture
     throttle tests green; full suite + clippy baseline. Operator
     UAT pending: rebuild branch, relaunch same game from TTY
