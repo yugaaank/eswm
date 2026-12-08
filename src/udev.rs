@@ -2277,7 +2277,7 @@ fn builtin_shortcut(mods: &ModifiersState, raw_sym: u32) -> Option<lua_state::Ke
 // All keybinds are driven from Lua es.bind() calls in ~/.config/eswm/config.lua.
 // process_shortcut checks built-in always-on shortcuts first, then Lua keybinds;
 // anything not configured is forwarded to clients.
-fn process_shortcut(state: &mut State, mods: &ModifiersState, keysym: KeysymHandle) -> FilterResult<()> {
+pub(crate) fn process_shortcut(state: &mut State, mods: &ModifiersState, keysym: KeysymHandle) -> FilterResult<()> {
     crate::prune_dead_windows(state);
     let Some(raw_sym) = keysym.raw_latin_sym_or_raw_current_sym() else {
         return FilterResult::Forward;

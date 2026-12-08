@@ -4011,6 +4011,122 @@ mod tests {
         }
     }
 
+    // e19s02t3/t4: while the focused surface holds a shortcuts inhibitor,
+    // compositor Lua binds must not fire — keys belong to the client (the
+    // game). Emergency quit (Super+Alt+Backspace) still fires: it is the
+    // fire escape, and fire escapes do not ask permission.
+    #[test]
+    fn shortcuts_inhibit_suppresses_binds_except_emergency() {
+        use smithay::input::keyboard::{FilterResult, Keycode, ModifiersState};
+        use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+
+        // Super+Return -> cycle_focus_next: harmless with one window, and
+        // its Intercept is the observable we are policing.
+        state.lua_keybinds.lock().unwrap().push(lua_state::Keybind {
+            mods: vec!["logo".into()],
+            key: "Return".into(),
+            keysym: xkbcommon::xkb::keysyms::KEY_Return,
+            arg: None,
+            cmd: None,
+            action: "cycle_focus_next".into(),
+            callback: None,
+        });
+
+        let (conn, mut queue, mut fixture) = fixture_toplevel_client(&mut display, &mut state);
+        fixture_commit_toplevel(
+            &mut display,
+            &mut state,
+            &conn,
+            &mut queue,
+            &mut fixture,
+            "game",
+            "Game",
+        );
+        let id = wm_id_for_app_id(&state, "game");
+        crate::udev::keyboard_focus_set(&mut state, Some(id));
+
+        // Drive one press through the real keyboard path, exactly like
+        // udev's input handler, and capture what process_shortcut said.
+        // FilterResult is not Copy; capture just the intercepted bit.
+        let captured: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
+        let run_press = |state: &mut State, mods: ModifiersState, xkb_keycode: u32| {
+            let keyboard = state.seat.get_keyboard().unwrap();
+            let cap = Rc::clone(&captured);
+            keyboard.input::<(), _>(
+                state,
+                Keycode::new(xkb_keycode),
+                smithay::backend::input::KeyState::Pressed,
+                crate::udev::SCOUNTER.next_serial(),
+                0,
+                |st, _mods, ksym| {
+                    let result = crate::udev::process_shortcut(st, &mods, ksym);
+                    *cap.borrow_mut() = Some(matches!(result, FilterResult::Intercept(())));
+                    result
+                },
+            );
+        };
+        let logo_only = ModifiersState {
+            logo: true,
+            ..Default::default()
+        };
+        // xkb keycodes: Return = evdev 28 + 8, BackSpace = evdev 14 + 8.
+        run_press(&mut state, logo_only, 36);
+        assert!(
+            captured.take() == Some(true),
+            "Super+Return must intercept before any inhibitor exists"
+        );
+
+        // The game asks for every key.
+        let qh = queue.handle();
+        let manager = fixture
+            .ksi_manager
+            .clone()
+            .expect("fixture must bind the shortcuts-inhibit manager");
+        let seat = fixture.seat.clone().expect("fixture must bind wl_seat");
+        let surface = fixture.surface.clone().expect("fixture surface");
+        fixture.inhibitor = Some(manager.inhibit_shortcuts(&surface, &seat, &qh, ()));
+        let _ = conn.flush();
+        fixture_pump_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture);
+
+        let server_surface = state.toplevels[&id].wl_surface().clone();
+        assert!(
+            state
+                .seat
+                .keyboard_shortcuts_inhibitor_for_surface(&server_surface)
+                .is_some_and(|inhibitor| inhibitor.is_active()),
+            "the focused game's inhibitor must be active"
+        );
+
+        run_press(&mut state, logo_only, 36);
+        assert!(
+            captured.take() == Some(false),
+            "Super+Return must reach the inhibiting game, not the compositor bind"
+        );
+
+        // Emergency quit still fires behind the inhibitor. Its handler
+        // unwraps UdevData (absent in fixtures), so a panic on that path
+        // still proves the builtin matched instead of forwarding.
+        let emergency_mods = ModifiersState {
+            logo: true,
+            alt: true,
+            ..Default::default()
+        };
+        let emergency = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_press(&mut state, emergency_mods, 22);
+        }));
+        assert!(
+            emergency.is_err() || captured.take() == Some(true),
+            "emergency quit must intercept even while shortcuts are inhibited"
+        );
+    }
+
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1 as ForeignHandleClient;
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1 as ForeignManagerClient;
 
@@ -4786,6 +4902,10 @@ mod tests {
 
     // e09s05t1: a real xdg-toplevel client. The old fixture called wm.add_window
     // directly, so it could never catch a window registered too early.
+    // e19s02t3: client-side shortcuts-inhibit types for the fixture.
+    type KsiManagerClient = wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+    type KsiInhibitorClient = wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1;
+
     #[derive(Default)]
     struct ToplevelFixture {
         compositor: Option<wayland_client::protocol::wl_compositor::WlCompositor>,
@@ -4796,6 +4916,10 @@ mod tests {
         configures: usize,
         toplevel_configures: usize,
         last_serial: u32,
+        seat: Option<wayland_client::protocol::wl_seat::WlSeat>,
+        keyboard: Option<wayland_client::protocol::wl_keyboard::WlKeyboard>,
+        ksi_manager: Option<KsiManagerClient>,
+        inhibitor: Option<KsiInhibitorClient>,
     }
 
     impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
@@ -4823,6 +4947,10 @@ mod tests {
                     );
                 } else if interface == "xdg_wm_base" {
                     state.wm_base = Some(registry.bind::<XdgWmBase, (), Self>(name, version.min(6), qh, ()));
+                } else if interface == "wl_seat" {
+                    state.seat = Some(registry.bind::<wayland_client::protocol::wl_seat::WlSeat, (), Self>(name, version.min(6), qh, ()));
+                } else if interface == "zwp_keyboard_shortcuts_inhibit_manager_v1" {
+                    state.ksi_manager = Some(registry.bind::<KsiManagerClient, (), Self>(name, version, qh, ()));
                 }
             }
         }
@@ -4900,6 +5028,58 @@ mod tests {
         }
     }
 
+    // e19s02t3: no-op dispatch for the seat/keyboard/inhibit objects the
+    // fixture binds — the test asserts on server state, not client events.
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_seat::WlSeat, ()> for ToplevelFixture {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_seat::WlSeat,
+            _: wayland_client::protocol::wl_seat::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_keyboard::WlKeyboard, ()>
+        for ToplevelFixture
+    {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+            _: wayland_client::protocol::wl_keyboard::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<KsiManagerClient, ()> for ToplevelFixture {
+        fn event(
+            _: &mut Self,
+            _: &KsiManagerClient,
+            _: wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<KsiInhibitorClient, ()> for ToplevelFixture {
+        fn event(
+            _: &mut Self,
+            _: &KsiInhibitorClient,
+            _: wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
     fn fixture_pump_toplevel(
         display: &mut Display<State>,
         state: &mut State,
@@ -4942,6 +5122,11 @@ mod tests {
         fixture_pump_toplevel(display, state, &conn, &mut queue, &mut fixture);
         assert!(fixture.compositor.is_some(), "client must bind wl_compositor");
         assert!(fixture.wm_base.is_some(), "client must bind xdg_wm_base");
+        // e19s02t3: grab seat+keyboard too — the inhibit test needs them,
+        // and a wl_keyboard that nobody dispatches is a panic waiting.
+        if let Some(seat) = fixture.seat.clone() {
+            fixture.keyboard = Some(seat.get_keyboard(&qh, ()));
+        }
 
         let surface = fixture.compositor.as_ref().unwrap().create_surface(&qh, ());
         let xdg_surface = fixture.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
