@@ -7134,6 +7134,29 @@ mod tests {
     }
 
     // BUG-2026-12-08-DMABUF-RETRY-STORM: capture/refresh throttles.
+    // BUG-2026-12-08-GAME-FREEZE follow-up: a buffer that probed good
+    // once must not be re-imported every frame — at gameplay commit
+    // rates the probe+import churn is itself a stall source.
+    #[test]
+    fn dmabuf_probe_cached_after_first_import() {
+        assert_eq!(dmabuf_probe_decision(false, false), DmabufProbe::Probe);
+        assert_eq!(
+            dmabuf_probe_decision(true, false),
+            DmabufProbe::SkipGood,
+            "known-good buffer: no re-import"
+        );
+        assert_eq!(
+            dmabuf_probe_decision(false, true),
+            DmabufProbe::SkipBad,
+            "known-bad buffer: skip surface"
+        );
+        assert_eq!(
+            dmabuf_probe_decision(true, true),
+            DmabufProbe::SkipBad,
+            "bad wins if a buffer somehow lands in both lists"
+        );
+    }
+
     // BUG-2026-12-08-GAME-FREEZE: fullscreen windows must never get a
     // close-snapshot capture — that capture path is what deadlocked
     // the compositor on the game's first fullscreen frames.

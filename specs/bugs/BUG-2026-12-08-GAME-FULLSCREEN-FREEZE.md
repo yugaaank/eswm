@@ -62,3 +62,22 @@ that same context, so the wait buys nothing but the stall.
   from a TTY session; expect no freeze (worst case: brief hitch
   on first frames). Also note /usr/bin/eswm is stale (Dec 8
   00:21, pre-dmabuf-fix) — install a fresh build.
+
+## Follow-up (2026-12-08, fresh binary froze again)
+
+Rebuilt branch (wait removed, fullscreen captures skipped) and
+relaunched the same game: froze again ~5 s after the fullscreen
+map (18:55:53 IST), log stops mid-activity, no kernel GPU errors,
+power-button shutdown clean. So the capture wait was not the (only)
+blocker. Remaining suspects on the first-frames path:
+
+- `surface_buffer_import_bad` probe: `import_dmabuf` per frame per
+  surface (successes never cached) — probe + smithay's own import
+  both touch the game's dmabuf buffers at commit rate.
+- smithay texture bind sync (`WaitSync(TIMEOUT_IGNORED)` in
+  `wait_for_syncpoint`/`update_read`) behind an uncapped game's
+  GPU queue.
+
+Diagnostics added: probe results cached (good and bad), slow-probe
+(>5 ms) warnings, pointer lock/unlock logs. Next freeze log tail
+pinpoints the blocking call.
