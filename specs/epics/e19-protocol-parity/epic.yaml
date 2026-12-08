@@ -22,7 +22,7 @@ stories:
     title: "Idle notify and keyboard shortcuts inhibit"
     bcps: 5
     delta: ADDED
-    status: pending
+    status: in_progress
     spec: e19s02-idle-and-grabs.md
     tasks: e19s02-tasks.yaml
   - id: e19s03

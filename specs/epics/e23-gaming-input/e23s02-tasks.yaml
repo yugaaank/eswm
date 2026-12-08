@@ -22,3 +22,12 @@ tasks:
   allure:
     severity: normal
     categories: [e23-gaming-input, polish]
+- id: e23s02t3
+  description: 'Lock auto-focus: acquiring pointer lock focuses the locked window (WM focus + wl_keyboard) so a game gets keys without a click first; unlock leaves focus where it is'
+  verify: 'cargo test --bin eswm pointer_lock_focuses_its_window'
+  risk: P3
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e23-gaming-input, focus]

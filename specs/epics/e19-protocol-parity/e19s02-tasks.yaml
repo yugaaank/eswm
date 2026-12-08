@@ -1,7 +1,7 @@
 spec: specs/epics/e19-protocol-parity/e19s02-idle-and-grabs.md
 story_id: e19s02
 title: 'Idle notify and keyboard shortcuts inhibit'
-status: pending
+status: in_progress
 bcps: 5
 tasks:
 - id: e19s02t1

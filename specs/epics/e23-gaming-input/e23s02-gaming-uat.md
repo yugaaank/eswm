@@ -24,6 +24,9 @@ and therefore still need gamescope or the big XWayland epic).
 - UAT rows from e23s01 §18 run on hardware; fix-forward small
   defects (hint handling, warp targeting with fractional scale,
   confined region with CSD offsets).
+- Pointer-lock auto-focus (e23s02t3): acquiring the lock focuses
+  the locked window's WM focus and wl_keyboard, so the game gets
+  keys immediately; unlocking does not move focus.
 - Decision record: XWayland epic or gamescope-nesting guidance
   for X11-only titles, based on which titles still fail.
 
