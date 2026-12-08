@@ -13,6 +13,7 @@ use std::{
 
 mod anim;
 mod backdrop;
+mod banner;
 mod border;
 mod clip;
 mod control;
