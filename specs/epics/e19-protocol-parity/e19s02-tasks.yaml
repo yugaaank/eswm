@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm idle_and_inhibit_globals_are_advertised
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e19-protocol-parity, idle-notify, shortcuts-inhibit, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm idle_and_inhibit_globals_are_advertised && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e19-protocol-parity, idle-notify, shortcuts-inhibit, tdd-green]

@@ -34,7 +34,8 @@ use serde_json::json;
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_compositor, delegate_data_device, delegate_ext_data_control, delegate_idle_inhibit,
-    delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat,
+    delegate_idle_notify, delegate_keyboard_shortcuts_inhibit, delegate_layer_shell,
+    delegate_output, delegate_primary_selection, delegate_seat,
     delegate_session_lock,
     delegate_shm, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
     delegate_xdg_shell,
@@ -76,6 +77,10 @@ use smithay::{
         pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
         relative_pointer::RelativePointerManagerState,
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
+        },
         session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shm::{ShmHandler, ShmState},
         viewporter::ViewporterState,
@@ -1462,6 +1467,28 @@ impl State {
         }
     }
 
+    /// e19s02: build the idle-notify state once a real loop handle exists
+    /// (udev init, or a fixture with its own EventLoop). Idempotent: the
+    /// first handle wins, like the last slice of pizza at the office.
+    pub fn init_idle_notifier(
+        &mut self,
+        dh: &DisplayHandle,
+        loop_handle: LoopHandle<'static, State>,
+    ) {
+        if self.idle_notifier_state.is_none() {
+            self.idle_notifier_state = Some(IdleNotifierState::new(dh, loop_handle));
+        }
+    }
+
+    /// e19s02: any seat input activity resumes idle watchers. No-op until
+    /// init_idle_notifier ran — the global simply does not exist yet.
+    pub fn notify_idle_activity(&mut self) {
+        if let Some(notifier) = self.idle_notifier_state.as_mut() {
+            let seat = self.seat.clone();
+            notifier.notify_activity(&seat);
+        }
+    }
+
     /// e06s03: prefer a keyboard-interactive layer surface over a toplevel for
     /// wl_keyboard focus. Exclusive layers take focus while mapped (topmost
     /// wins); if the current keyboard focus is already held by a valid
@@ -1593,11 +1620,21 @@ fn idle_inhibited(state: &State) -> bool {
     state.idle_inhibitors.iter().any(|surface| surface.alive())
 }
 
+/// e19s02: keep ext-idle-notify's inhibited flag in lockstep with the
+/// zwp_idle_inhibit holders eswm already tracks.
+fn sync_idle_notifier_inhibited(state: &mut State) {
+    let inhibited = idle_inhibited(state);
+    if let Some(notifier) = state.idle_notifier_state.as_mut() {
+        notifier.set_is_inhibited(inhibited);
+    }
+}
+
 impl IdleInhibitHandler for State {
     fn inhibit(&mut self, surface: WlSurface) {
         // One entry per inhibitor object: a surface with two inhibitors
         // stays blocking until both are gone. Enthusiasm, itemised.
         self.idle_inhibitors.push(surface);
+        sync_idle_notifier_inhibited(self);
         tracing::info!(
             "idle inhibitor created; live inhibitors={}",
             self.idle_inhibitors.iter().filter(|s| s.alive()).count()
@@ -1608,9 +1645,36 @@ impl IdleInhibitHandler for State {
         if let Some(pos) = self.idle_inhibitors.iter().position(|s| s == &surface) {
             self.idle_inhibitors.remove(pos);
         }
+        sync_idle_notifier_inhibited(self);
         tracing::info!(
             "idle inhibitor released; live inhibitors={}",
             self.idle_inhibitors.iter().filter(|s| s.alive()).count()
+        );
+    }
+}
+
+impl IdleNotifierHandler for State {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        // Dispatch can only reach this getter after init_idle_notifier
+        // created the global — before that there is nothing to notify.
+        self.idle_notifier_state
+            .as_mut()
+            .expect("idle notifier initialized at backend init")
+    }
+}
+
+impl KeyboardShortcutsInhibitHandler for State {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.keyboard_shortcuts_inhibit_state
+    }
+
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        // Hyprland policy: always active. The client asked for every key;
+        // believing it costs us one Super combo and buys a working game.
+        inhibitor.activate();
+        tracing::info!(
+            "keyboard shortcuts inhibited for window {:?}",
+            window_id_of(inhibitor.wl_surface())
         );
     }
 }
@@ -2044,6 +2108,11 @@ pub(crate) struct State {
     // smithay never calls uninhibit on surface death, so a stale entry
     // must not keep the session awake from beyond the grave.
     idle_inhibitors: Vec<WlSurface>,
+    // e19s02: ext-idle-notify needs the real loop handle, which exists
+    // only at backend init — udev (or a fixture) calls init_idle_notifier.
+    idle_notifier_state: Option<IdleNotifierState<State>>,
+    // e19s02: owns the zwp_keyboard_shortcuts_inhibit_manager_v1 global.
+    keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     session_locked: bool,
     pending_lock: Option<SessionLocker>,
     // Kept after confirmation so unlock can send the protocol's finished event.
@@ -2229,6 +2298,7 @@ fn new_state(
     let activation_state = XdgActivationState::new::<State>(dh);
     let session_lock_state = SessionLockManagerState::new::<State, _>(dh, |_| true);
     let idle_inhibit_state = IdleInhibitManagerState::new::<State>(dh);
+    let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<State>(dh);
     let foreign_toplevel_state = foreign_toplevel::ForeignToplevelState::new::<State>(dh);
     let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
@@ -2300,6 +2370,8 @@ fn new_state(
         session_lock_state,
         idle_inhibit_state,
         idle_inhibitors: Vec::new(),
+        idle_notifier_state: None,
+        keyboard_shortcuts_inhibit_state,
         session_locked: false,
         pending_lock: None,
         active_lock: None,
@@ -2813,6 +2885,8 @@ delegate_xdg_activation!(State);
 // ext_session_lock_manager_v1 — names are like cats that way.
 delegate_session_lock!(State);
 delegate_idle_inhibit!(State);
+delegate_idle_notify!(State);
+delegate_keyboard_shortcuts_inhibit!(State);
 delegate_xdg_decoration!(State);
 delegate_layer_shell!(State);
 delegate_output!(State);

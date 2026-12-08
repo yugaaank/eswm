@@ -648,6 +648,8 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
 
     // Shared protocol/global/socket setup from main.rs.
     let mut state = crate::new_state(&seat_name, &display_handle, false);
+    // e19s02: idle-notify timers need the real loop handle, born just above.
+    state.init_idle_notifier(&display_handle, handle.clone());
     state.udev = Some(state_u);
     state.handle = Some(handle.clone());
 
