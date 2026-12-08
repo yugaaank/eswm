@@ -1407,14 +1407,20 @@ fn capture_window_texture(
             tracing::warn!("capture_window_texture: draw_render_elements failed: {err:?}");
             return None;
         }
-        let sync = match frame.finish() {
+        // BUG-2026-12-08-GAME-FREEZE: no fence wait here. The cached
+        // texture is only ever sampled by later draws on this same GL
+        // context, so submission order already guarantees completion
+        // (same reasoning as the backdrop snapshot fn above). Waiting
+        // blocked the main thread on the game's presentation fence —
+        // a fence that signals only after a frame callback the
+        // blocked compositor never sends. Deadlock, politely invited.
+        let _sync_point = match frame.finish() {
             Ok(s) => s,
             Err(err) => {
                 tracing::warn!("capture_window_texture: finish failed: {err:?}");
                 return None;
             }
         };
-        let _ = sync.wait();
     }
     Some(tex)
 }
@@ -1616,6 +1622,14 @@ pub(crate) fn window_capture_due(
         None => true,
         Some(last) => commit_changed && now.duration_since(last) >= CAPTURE_INTERVAL,
     }
+}
+
+/// BUG-2026-12-08-GAME-FREEZE: fullscreen windows never get a close
+/// snapshot captured. A 1080p offscreen re-render every 100 ms buys
+/// a fade nobody sees mid-game — and fullscreen is precisely the
+/// workload whose presentation fence the capture used to deadlock on.
+pub(crate) fn close_capture_wanted(fullscreen: bool, due: bool) -> bool {
+    due && !fullscreen
 }
 
 pub(crate) fn backdrop_refresh_due(last: Option<Instant>, now: Instant) -> bool {
@@ -5735,11 +5749,18 @@ impl State {
                             ),
                         }
                     };
-                    let needs_capture = window_capture_due(
-                        last_capture,
-                        Instant::now(),
-                        size_changed,
-                        commit_changed,
+                    let fullscreen = matches!(
+                        self.wm.window(*id).map(|w| w.mode.presentation),
+                        Some(wm::Presentation::Fullscreen)
+                    );
+                    let needs_capture = close_capture_wanted(
+                        fullscreen,
+                        window_capture_due(
+                            last_capture,
+                            Instant::now(),
+                            size_changed,
+                            commit_changed,
+                        ),
                     );
                     if needs_capture
                         && let Some(tex) = capture_window_texture(
@@ -6106,11 +6127,18 @@ impl State {
                             ),
                         }
                     };
-                    let needs_capture = window_capture_due(
-                        last_capture,
-                        Instant::now(),
-                        size_changed,
-                        commit_changed,
+                    let fullscreen = matches!(
+                        self.wm.window(*id).map(|w| w.mode.presentation),
+                        Some(wm::Presentation::Fullscreen)
+                    );
+                    let needs_capture = close_capture_wanted(
+                        fullscreen,
+                        window_capture_due(
+                            last_capture,
+                            Instant::now(),
+                            size_changed,
+                            commit_changed,
+                        ),
                     );
                     if needs_capture
                         && let Some(tex) = capture_window_texture(

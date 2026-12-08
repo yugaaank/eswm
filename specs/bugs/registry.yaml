@@ -1279,3 +1279,37 @@ bug-2026-12-08-layer-glass-fullscreen:
     full suite 483 green, clippy at 4-warning baseline, cargo
     build ok. Operator UAT pending: restart eswm, open a window,
     desktop stays live under Ambxst panel.
+
+bug-2026-12-08-game-fullscreen-freeze:
+  id: bug-2026-12-08-game-fullscreen-freeze
+  title: Starting a fullscreen game hard-freezes the compositor (unbounded fence wait in close-snapshot capture)
+  severity: high
+  status: fixed
+  reported_by: operator
+  date: "2026-12-08"
+  fixed_in: local-branch e24-live-reload
+  file: specs/bugs/BUG-2026-12-08-GAME-FULLSCREEN-FREEZE.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-08-GAME-FULLSCREEN-FREEZE.md
+  description: |
+    Operator: starting a game (Cyberpunk 2077 via Lutris) lags the
+    whole system within ~1 s of the fullscreen map; laptop must be
+    restarted. Logs: window maps 1920x1200, render stats healthy
+    (1.1 ms), then log stops mid-activity — no quit, no panic, no
+    kernel GPU hang. Cause: capture_window_texture ended in an
+    unbounded sync.wait() on the game's presentation fence; the
+    fence signals only after a frame callback the blocked main
+    thread never sends. Deadlock. The sibling backdrop snapshot
+    already avoided the wait (same-context ordering); the close
+    capture never got the memo.
+  fix_plan: |
+    Drop the fence wait (keep sync point alive to block end);
+    skip close-snapshot captures for fullscreen windows at both
+    call sites via close_capture_wanted.
+  verify: |
+    cargo test close_capture_skips_fullscreen + window_capture
+    throttle tests green; full suite + clippy baseline. Operator
+    UAT pending: rebuild branch, relaunch same game from TTY
+    session — expect no freeze. Note /usr/bin/eswm is stale
+    (Dec 8 00:21, pre-dmabuf-fix): install a fresh build.
