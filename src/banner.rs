@@ -130,10 +130,7 @@ pub(crate) fn banner_layout(message: &str, output_width: u32) -> Option<BannerLa
 /// RGBA pixels for the banner: red field, white glyphs.
 pub(crate) fn banner_pixels(layout: &BannerLayout) -> (Vec<u8>, (u32, u32)) {
     let (w, h) = (layout.width, layout.height);
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    for chunk in px.chunks_exact_mut(4) {
-        chunk.copy_from_slice(&BG);
-    }
+    let mut px = BG.repeat((w * h) as usize);
     let put = |px: &mut [u8], x: u32, y: u32| {
         let i = ((y * w + x) * 4) as usize;
         px[i..i + 4].copy_from_slice(&FG);
