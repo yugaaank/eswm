@@ -671,6 +671,27 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .expect("failed to schedule config watch timer");
+    // BUG-2026-12-08-GAME-FREEZE: explicit sync on the primary render
+    // node. Without linux-drm-syncobj-v1, Vulkan/Wine dmabuf imports
+    // on NVIDIA implicit-sync deadlock the main thread.
+    let render_path = state
+        .udev
+        .as_ref()
+        .and_then(|u| u.primary_gpu.node_with_type(NodeType::Render))
+        .and_then(Result::ok)
+        .and_then(|node| node.dev_path());
+    let syncobj_fd = render_path.and_then(|path| {
+        state
+            .udev
+            .as_mut()
+            .unwrap()
+            .session
+            .open(&path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK)
+            .ok()
+    });
+    if let Some(fd) = syncobj_fd {
+        state.init_drm_syncobj(DrmDeviceFd::new(DeviceFd::from(fd)));
+    }
 
     state.seat.add_pointer();
     // e21s02: sane repeat defaults (600ms delay, 25/sec) instead of the

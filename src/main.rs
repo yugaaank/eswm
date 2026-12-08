@@ -33,9 +33,11 @@ use control::EventKind;
 use serde_json::json;
 
 use smithay::{
+    backend::drm::DrmDeviceFd,
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_alpha_modifier, delegate_compositor, delegate_data_device, delegate_ext_data_control,
-    delegate_idle_inhibit, delegate_idle_notify, delegate_keyboard_shortcuts_inhibit,
+    delegate_drm_syncobj, delegate_idle_inhibit, delegate_idle_notify,
+    delegate_keyboard_shortcuts_inhibit,
     delegate_layer_shell, delegate_security_context, delegate_single_pixel_buffer,
     delegate_output, delegate_primary_selection, delegate_seat,
     delegate_session_lock,
@@ -73,6 +75,9 @@ use smithay::{
             XdgShellState, XdgToplevelSurfaceData,
         },
         cursor_shape::CursorShapeManagerState,
+        drm_syncobj::{
+            DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
+        },
         fractional_scale::{
             FractionalScaleHandler, FractionalScaleManagerState, FractionalScaleStateUserData,
         },
@@ -935,6 +940,63 @@ impl State {
             self.redraw_needed = true;
         }
         result
+    }
+
+    /// BUG-2026-12-08-GAME-FREEZE: build the explicit-sync state once
+    /// the render-node fd exists (udev init, like idle-notify).
+    /// Returns false (and advertises nothing) when the device cannot
+    /// do syncobj eventfds — a compositor must never promise fences
+    /// it cannot keep.
+    pub(crate) fn init_drm_syncobj(&mut self, device: DrmDeviceFd) -> bool {
+        if self.drm_syncobj_state.is_some() {
+            return true;
+        }
+        if !supports_syncobj_eventfd(&device) {
+            tracing::info!("drm syncobj eventfd unsupported; explicit sync stays off");
+            return false;
+        }
+        self.drm_syncobj_state = Some(DrmSyncobjState::new::<State>(&self.dh, device));
+        true
+    }
+
+    /// BUG-2026-12-08-GAME-FREEZE: park this commit until the surface's
+    /// explicit-sync acquire point signals. smithay then delays the
+    /// buffer becoming current, so the render path never imports a
+    /// dmabuf whose producing work is still in flight — the implicit-
+    /// sync wait on NVIDIA that deadlocked the main thread.
+    pub(crate) fn arm_syncobj_blocker(&mut self, surface: &WlSurface) {
+        if self.drm_syncobj_state.is_none() {
+            return;
+        }
+        let acquire = with_states(surface, |states| {
+            states
+                .cached_state
+                .get::<DrmSyncobjCachedState>()
+                .current()
+                .acquire_point
+                .clone()
+        });
+        let Some(point) = acquire else {
+            return;
+        };
+        {
+            use smithay::backend::renderer::sync::Fence as _;
+            if point.is_signaled() {
+                return;
+            }
+        }
+        let Ok((blocker, source)) = point.generate_blocker() else {
+            return;
+        };
+        smithay::wayland::compositor::add_blocker(surface, blocker);
+        if let Some(handle) = self.handle.clone()
+            && let Err(err) = handle.insert_source(source, |_, _, data: &mut State| {
+                data.redraw_needed = true;
+                Ok::<(), std::io::Error>(())
+            })
+        {
+            tracing::warn!("syncobj blocker source failed to register: {err}");
+        }
     }
 
     /// e24s01: one watcher tick. Throttled to 500 ms by the caller-side
@@ -1828,6 +1890,12 @@ impl SecurityContextHandler for State {
     }
 }
 
+impl DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.drm_syncobj_state.as_mut()
+    }
+}
+
 /// e13s01t5: the lock client is told the session is locked only once every
 /// output has drawn a frame with normal client content hidden.
 fn session_lock_clear_complete(cleared: usize, expected: usize) -> bool {
@@ -1978,6 +2046,10 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // BUG-2026-12-08-GAME-FREEZE: explicit-sync blocker first, so a
+        // not-yet-signalled buffer never becomes current (and never
+        // reaches dmabuf import) on this commit.
+        self.arm_syncobj_blocker(surface);
         on_commit_buffer_handler::<Self>(surface);
         // e09s05t1: registration waits for the first commit. A toplevel that
         // dies before that point must not leave a WindowOpen event behind.
@@ -2270,6 +2342,9 @@ pub(crate) struct State {
     single_pixel_buffer_state: SinglePixelBufferState,
     #[allow(dead_code)] // global registration is the point
     security_context_state: SecurityContextState,
+    // BUG-2026-12-08-GAME-FREEZE: linux-drm-syncobj-v1 explicit sync.
+    // Option like idle-notify: needs the render-node fd at udev init.
+    drm_syncobj_state: Option<DrmSyncobjState>,
     session_locked: bool,
     pending_lock: Option<SessionLocker>,
     // Kept after confirmation so unlock can send the protocol's finished event.
@@ -2545,6 +2620,7 @@ fn new_state(
         alpha_modifier_state,
         single_pixel_buffer_state,
         security_context_state,
+        drm_syncobj_state: None,
         session_locked: false,
         pending_lock: None,
         active_lock: None,
@@ -3065,6 +3141,7 @@ delegate_session_lock!(State);
 delegate_idle_inhibit!(State);
 delegate_idle_notify!(State);
 delegate_keyboard_shortcuts_inhibit!(State);
+delegate_drm_syncobj!(State);
 delegate_alpha_modifier!(State);
 delegate_single_pixel_buffer!(State);
 delegate_security_context!(State);
@@ -4408,6 +4485,7 @@ mod tests {
     // the main thread on the game's first fullscreen frames.
     #[test]
     fn drm_syncobj_global_advertised_after_init() {
+        use std::os::fd::FromRawFd;
         use std::os::unix::io::IntoRawFd;
         use std::os::unix::net::UnixStream;
         let mut display: Display<State> = Display::new().expect("create test display");
@@ -4456,7 +4534,7 @@ mod tests {
             probe
                 .interfaces
                 .iter()
-                .any(|name| name == "linux_drm_syncobj_manager_v1"),
+                .any(|name| name == "wp_linux_drm_syncobj_manager_v1"),
             created,
             "syncobj global iff init created the state (unsupported device = no global, no lie)"
         );

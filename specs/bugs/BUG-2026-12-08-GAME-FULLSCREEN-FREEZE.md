@@ -94,3 +94,14 @@ eswm did not). Fix: wire smithay `DrmSyncobjState` +
 commit-time `DrmSyncPointBlocker` so a surface's buffer only
 becomes current after its acquire fence signals — the import
 path then never waits on an unsignaled implicit fence.
+
+## Follow-up 2 fix (2026-12-08)
+
+Wired smithay `DrmSyncobjState` (explicit sync,
+`linux-drm-syncobj-v1`): constructed at udev init on the primary
+render node when the device supports syncobj eventfds, commit-time
+`DrmSyncPointBlocker` via `arm_syncobj_blocker` so a surface's
+buffer only becomes current after its acquire fence signals.
+Global advertised test + full suite green (497). Operator UAT:
+rebuild, relaunch the same game from TTY — expect no freeze;
+slow-probe/lock logs from the previous round remain as tripwires.
