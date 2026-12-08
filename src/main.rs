@@ -3888,6 +3888,55 @@ mod tests {
         }
     }
 
+    // e19s02t1: ext_idle_notifier_v1 (shells need idle events) and
+    // zwp_keyboard_shortcuts_inhibit_manager_v1 (a focused client — a
+    // game, a VM — must be able to claim every key) must be advertised.
+    #[test]
+    fn idle_and_inhibit_globals_are_advertised() {
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        // IdleNotifierState needs a real loop handle; the fixture builds
+        // its own EventLoop exactly like udev init does.
+        let event_loop =
+            smithay::reexports::calloop::EventLoop::<State>::try_new().expect("test event loop");
+        state.init_idle_notifier(&dh, event_loop.handle());
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let dispatched = display.dispatch_clients(&mut state).unwrap_or(0);
+            let _ = display.flush_clients();
+            if dispatched == 0 {
+                break;
+            }
+        }
+        if let Some(guard) = conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let mut probe = RegistryProbe::default();
+        let _ = queue.dispatch_pending(&mut probe);
+        for expected in [
+            "ext_idle_notifier_v1",
+            "zwp_keyboard_shortcuts_inhibit_manager_v1",
+        ] {
+            assert!(
+                probe.interfaces.iter().any(|name| name == expected),
+                "client must see {expected} (saw {:?})",
+                probe.interfaces
+            );
+        }
+    }
+
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1 as ForeignHandleClient;
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1 as ForeignManagerClient;
 
