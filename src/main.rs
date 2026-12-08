@@ -949,6 +949,14 @@ impl State {
             return;
         }
         self.config_last_poll = Some(now);
+        // e24s02: banners are temporary — a stale error must not squat
+        // on screen forever just because nobody saved since.
+        if let Some((_, raised)) = self.config_error
+            && now.duration_since(raised) >= std::time::Duration::from_secs(15)
+        {
+            self.config_error = None;
+            self.redraw_needed = true;
+        }
         let Some(path) = self.lua_config_path.clone() else {
             return;
         };

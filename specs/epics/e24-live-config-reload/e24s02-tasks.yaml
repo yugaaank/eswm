@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm banner_font
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e24-live-config-reload, error-banner, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm banner_font && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e24-live-config-reload, error-banner, tdd-green]

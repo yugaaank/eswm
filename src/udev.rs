@@ -206,6 +206,8 @@ pub struct UdevData {
     /// Cached named cursor. The name is part of the key so switching from an
     /// arrow to a resize icon actually repaints instead of reusing the arrow.
     cursor_buffer: Option<(&'static str, MemoryRenderBuffer, (f64, f64))>,
+    // e24s02: cached banner texture per error message, rebuilt on change.
+    config_banner: Option<(String, MemoryRenderBuffer)>,
     /// Latest cursor image requested by a client (e08s03t6).
     pub cursor_image: smithay::input::pointer::CursorImageStatus,
     /// e19s01: last client-requested cursor (legacy or cursor-shape),
@@ -612,6 +614,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
         client_cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
         cursor_buffer: None,
+        config_banner: None,
         pointer_location: (0.0, 0.0).into(),
         last_mods: ModifiersState::default(),
         pointer_focus: None,
@@ -4917,6 +4920,59 @@ impl State {
                     Kind::Cursor,
                 ) {
                     cursor_elements.push(EswmRenderElements::Cursor(cursor));
+                }
+            }
+        }
+
+        // e24s02: config-error banner, topmost band (rides Cursor).
+        // Paint-only, no input surface; zero cost when there is no
+        // error — the branch refuses to exist and so does the work.
+        if let Some(message) = self
+            .config_error
+            .as_ref()
+            .filter(|(_, raised)| raised.elapsed() < Duration::from_secs(15))
+            .map(|(message, _)| message.clone())
+        {
+            let logical_w = output.current_mode().map_or(0, |mode| mode.size.w);
+            if let Some(layout) =
+                crate::banner::banner_layout(&message, logical_w.max(0) as u32)
+            {
+                let stale = udev
+                    .config_banner
+                    .as_ref()
+                    .is_none_or(|(cached, _)| cached != &message);
+                if stale {
+                    let (pixels, (bw, bh)) = crate::banner::banner_pixels(&layout);
+                    let buf = MemoryRenderBuffer::from_slice(
+                        &pixels,
+                        Fourcc::Argb8888,
+                        (bw as i32, bh as i32),
+                        1,
+                        Transform::Normal,
+                        None,
+                    );
+                    udev.config_banner = Some((message.clone(), buf));
+                }
+                let buffer = udev.config_banner.as_ref().unwrap().1.clone();
+                let pos = Point::from((
+                    (logical_w - layout.width as i32).max(0) as f64 / 2.0,
+                    8.0,
+                ))
+                .to_physical(Scale::from(output.current_scale().fractional_scale()))
+                .to_i32_round();
+                if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
+                    &mut renderer,
+                    pos,
+                    &buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                ) {
+                    // Cursor variant reused on purpose: render_elements!
+                    // forbids two variants sharing one payload type, and
+                    // the banner rides the cursor band either way.
+                    cursor_elements.push(EswmRenderElements::Cursor(elem));
                 }
             }
         }
