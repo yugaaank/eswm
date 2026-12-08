@@ -4127,6 +4127,55 @@ mod tests {
         );
     }
 
+    // e23s02t3: acquiring a pointer lock focuses the locked window —
+    // a game that grabs the mouse should not have to beg for the keys.
+    #[test]
+    fn pointer_lock_focuses_its_window() {
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+
+        let (conn_a, mut queue_a, mut fixture_a) = fixture_toplevel_client(&mut display, &mut state);
+        fixture_commit_toplevel(
+            &mut display,
+            &mut state,
+            &conn_a,
+            &mut queue_a,
+            &mut fixture_a,
+            "alpha",
+            "Alpha",
+        );
+        let id_a = wm_id_for_app_id(&state, "alpha");
+
+        let (conn_b, mut queue_b, mut fixture_b) = fixture_toplevel_client(&mut display, &mut state);
+        fixture_commit_toplevel(
+            &mut display,
+            &mut state,
+            &conn_b,
+            &mut queue_b,
+            &mut fixture_b,
+            "beta",
+            "Beta",
+        );
+        let id_b = wm_id_for_app_id(&state, "beta");
+
+        // The user clicked back to Alpha: it holds WM + keyboard focus.
+        assert!(state.wm.focus_window(id_a));
+        crate::udev::keyboard_focus_set(&mut state, Some(id_a));
+        assert_eq!(state.wm.focused_id(), Some(id_a));
+
+        // Beta (the game) locks its pointer: focus must follow it home.
+        let surface_b = state.toplevels[&id_b].wl_surface().clone();
+        assert!(
+            focus_window_for_surface(&mut state, &surface_b),
+            "the locking surface must resolve to a live window"
+        );
+        assert_eq!(state.wm.focused_id(), Some(id_b));
+        let kb_focus = state.seat.get_keyboard().unwrap().current_focus();
+        assert_eq!(kb_focus.as_ref(), Some(&surface_b));
+    }
+
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1 as ForeignHandleClient;
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1 as ForeignManagerClient;
 
