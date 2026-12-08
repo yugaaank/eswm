@@ -107,6 +107,13 @@ No hardcoded keybinds; empty config = no keybinds. See `config.example.lua` for 
   receives every key except emergency quit (Super+Alt+Backspace) and VT
   switch; binds return on unfocus. Pointer lock (e23) also focuses its
   window, so a locking game gets the keyboard without a click first.
+- Surface miscellany: `wp_alpha_modifier_v1`,
+  `wp_single_pixel_buffer_manager_v1` and `wp_security_context_manager_v1`
+  are advertised — a client-set surface alpha multiplies into its render
+  alpha alongside presence and focus opacity, 1px-buffer surfaces render
+  through the normal buffer path, and sandboxed clients can open listener
+  sockets (they join as ordinary clients, single-user posture like
+  session-lock).
 
 ## Configuration
 

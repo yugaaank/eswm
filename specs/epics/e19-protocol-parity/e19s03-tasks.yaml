@@ -54,7 +54,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e19-protocol-parity, preflight]
