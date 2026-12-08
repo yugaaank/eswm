@@ -1,0 +1,42 @@
+spec: specs/epics/e24-live-config-reload/e24s01-config-watch.md
+story_id: e24s01
+title: 'Config file watcher + error capture'
+bcps: 5
+status: in_progress
+tasks:
+- id: e24s01t1
+  description: 'RED: config_watch tests — decision truth table (no-change / pending / quiet-reload) and poll behavior over a temp file (valid edit applies, invalid edit rolls back + records config_error, next valid edit clears it)'
+  verify: cargo test --bin eswm config_watch
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, config-watch, tdd-red]
+- id: e24s01t2
+  description: 'GREEN: State watch fields + config_error, pure config_watch_decision, poll_config_reload_at, error capture in reload wrapper + startup load, 500ms calloop timer at udev init'
+  verify: 'cargo test --bin eswm config_watch && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, config-watch, tdd-green]
+- id: e24s01t3
+  description: 'OPERATOR UAT: save a simple change applies without restart; broken save keeps previous config running; fixing the file applies. Follow story section 18'
+  verify: 'verify-script: specs/epics/e24-live-config-reload/e24s01-config-watch.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, config-watch, uat]
+- id: e24s01t4
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, config-watch, preflight]

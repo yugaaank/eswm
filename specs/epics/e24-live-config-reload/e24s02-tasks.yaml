@@ -1,0 +1,42 @@
+spec: specs/epics/e24-live-config-reload/e24s02-error-banner.md
+story_id: e24s02
+title: 'On-screen config error banner'
+bcps: 4
+status: pending
+tasks:
+- id: e24s02t1
+  description: 'RED: banner_font tests — charset coverage, sanitize (uppercase, unknown -> ?), truncation to output width, pixel buffer dims with red corners and white glyph pixels'
+  verify: cargo test --bin eswm banner_font
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, error-banner, tdd-red]
+- id: e24s02t2
+  description: 'GREEN: src/banner.rs (3x5 font, layout, pixels), Banner render-element variant + per-message buffer cache in UdevData, top-center render hook, 15s expiry cleared by watcher poll'
+  verify: 'cargo test --bin eswm banner_font && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, error-banner, tdd-green]
+- id: e24s02t3
+  description: 'OPERATOR UAT: broken save shows banner with error text; fixing clears it; untouched banner auto-hides after ~15s. Follow story section 18'
+  verify: 'verify-script: specs/epics/e24-live-config-reload/e24s02-error-banner.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, error-banner, uat]
+- id: e24s02t4
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e24-live-config-reload, error-banner, preflight]

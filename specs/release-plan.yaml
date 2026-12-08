@@ -265,3 +265,17 @@ epics:
       captures the pointer (cursor hidden, warped to lock point).
       Operator report 2026-12-08: Lutris games freeze the cursor
       without these protocols. XWayland remains a separate epic.
+
+  - id: e24
+    slug: live-config-reload
+    title: "Live Config Reload + On-Screen Error Banner"
+    wsjf_rank: 23
+    status: in_progress
+    stories: []
+    description: |
+      Watching config.lua reloads simple edits live (debounced mtime
+      poll through the existing reload path), and a broken edit shows
+      its error in a compositor banner instead of only the log.
+      Rollback on failure already exists; this makes it automatic
+      and visible. Deferred: inotify, multi-line banners, real font
+      rendering.

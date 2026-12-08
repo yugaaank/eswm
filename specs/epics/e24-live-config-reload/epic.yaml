@@ -1,0 +1,28 @@
+id: e24
+slug: live-config-reload
+title: "Live Config Reload + On-Screen Error Banner"
+status: in_progress
+wsjf_rank: 23
+bcps_total: 9
+core_value: |
+  Editing ~/.config/eswm/config.lua applies itself (debounced file
+  watch, same reload path as today's manual config.reload), and a
+  broken edit shows its error on screen in a compositor banner
+  instead of dying silently in the log. The running config is
+  never swapped for a broken one: reload already rolls back, this
+  epic makes that visible and automatic.
+stories:
+  - id: e24s01
+    title: "Config file watcher + error capture"
+    bcps: 5
+    delta: ADDED
+    status: in_progress
+    spec: e24s01-config-watch.md
+    tasks: e24s01-tasks.yaml
+  - id: e24s02
+    title: "On-screen config error banner"
+    bcps: 4
+    delta: ADDED
+    status: pending
+    spec: e24s02-error-banner.md
+    tasks: e24s02-tasks.yaml
