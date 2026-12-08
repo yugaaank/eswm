@@ -7106,6 +7106,20 @@ mod tests {
     }
 
     // BUG-2026-12-08-DMABUF-RETRY-STORM: capture/refresh throttles.
+    // BUG-2026-12-08-GAME-FREEZE: fullscreen windows must never get a
+    // close-snapshot capture — that capture path is what deadlocked
+    // the compositor on the game's first fullscreen frames.
+    #[test]
+    fn close_capture_skips_fullscreen() {
+        assert!(close_capture_wanted(false, true), "due capture for a normal window");
+        assert!(
+            !close_capture_wanted(true, true),
+            "fullscreen capture is never wanted, however due"
+        );
+        assert!(!close_capture_wanted(false, false));
+        assert!(!close_capture_wanted(true, false));
+    }
+
     #[test]
     fn window_capture_throttle_decision() {
         let now = Instant::now();
