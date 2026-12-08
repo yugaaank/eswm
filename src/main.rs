@@ -1135,6 +1135,8 @@ impl PointerConstraintsHandler for State {
                         smithay::input::pointer::CursorImageStatus::Hidden;
                     udev.cursor_image = smithay::input::pointer::CursorImageStatus::Hidden;
                 }
+                // e23s02t3: lock = focus. Keys follow the game home.
+                focus_window_for_surface(self, surface);
             }
         });
     }
@@ -1155,6 +1157,28 @@ smithay::delegate_fractional_scale!(State);
 smithay::delegate_relative_pointer!(State);
 smithay::delegate_pointer_constraints!(State);
 smithay::delegate_cursor_shape!(State);
+
+/// e23s02t3: pointer lock claims focus for its window. A game that
+/// grabs the mouse has abolished the notion of "just visiting" — the
+/// keyboard follows it home, no click required first.
+fn focus_window_for_surface(state: &mut State, surface: &WlSurface) -> bool {
+    let Some(id) = window_id_of(surface) else {
+        return false;
+    };
+    let Some(window) = state.wm.window(id).cloned() else {
+        return false;
+    };
+    if state.wm.focused_id() != Some(id) {
+        state.wm.focus_workspace(window.output, window.workspace);
+        state.wm.focus_window_or_restore(id);
+    }
+    // Direct set, not update_keyboard_focus: the lock already armed its
+    // early-return there, and waiting politely would leave the keyboard
+    // at the previous window for the whole gaming session.
+    crate::udev::keyboard_focus_set(state, Some(id));
+    apply_layout(state);
+    true
+}
 
 /// e17s02: presentation requests land via `set_mode` with the pure
 /// routing helper; closed handles never reach the wm.

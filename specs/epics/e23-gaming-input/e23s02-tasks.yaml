@@ -27,7 +27,7 @@ tasks:
   verify: 'cargo test --bin eswm pointer_lock_focuses_its_window'
   risk: P3
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e23-gaming-input, focus]
