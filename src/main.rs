@@ -33,8 +33,9 @@ use serde_json::json;
 
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
-    delegate_compositor, delegate_data_device, delegate_ext_data_control, delegate_idle_inhibit,
-    delegate_idle_notify, delegate_keyboard_shortcuts_inhibit, delegate_layer_shell,
+    delegate_alpha_modifier, delegate_compositor, delegate_data_device, delegate_ext_data_control,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_keyboard_shortcuts_inhibit,
+    delegate_layer_shell, delegate_security_context, delegate_single_pixel_buffer,
     delegate_output, delegate_primary_selection, delegate_seat,
     delegate_session_lock,
     delegate_shm, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
@@ -77,7 +78,13 @@ use smithay::{
         pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
         relative_pointer::RelativePointerManagerState,
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
+        alpha_modifier::AlphaModifierState,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        security_context::{
+            SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
+            SecurityContextState,
+        },
+        single_pixel_buffer::SinglePixelBufferState,
         keyboard_shortcuts_inhibit::{
             KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
         },
@@ -1703,6 +1710,39 @@ impl KeyboardShortcutsInhibitHandler for State {
     }
 }
 
+impl SecurityContextHandler for State {
+    fn context_created(
+        &mut self,
+        source: SecurityContextListenerSource,
+        context: SecurityContext,
+    ) {
+        tracing::info!(
+            "security context created app_id={:?} sandbox={:?}",
+            context.app_id,
+            context.sandbox_engine
+        );
+        let Some(handle) = self.handle.clone() else {
+            // No loop yet (should not happen past backend init): the
+            // listener dies with the source — a closed door, not a hang.
+            tracing::warn!("security context dropped: no loop handle yet");
+            return;
+        };
+        if let Err(err) = handle.insert_source(source, |stream, _, data: &mut State| {
+            // Same door as the main socket — sandboxed clients join as
+            // ordinary clients under our permissive-filter posture.
+            match data
+                .dh
+                .insert_client(stream, Arc::new(ClientState::default()))
+            {
+                Ok(_) => {}
+                Err(e) => tracing::warn!("failed to insert sandboxed client: {e}"),
+            }
+        }) {
+            tracing::warn!("security context source failed to register: {err}");
+        }
+    }
+}
+
 /// e13s01t5: the lock client is told the session is locked only once every
 /// output has drawn a frame with normal client content hidden.
 fn session_lock_clear_complete(cleared: usize, expected: usize) -> bool {
@@ -2137,6 +2177,14 @@ pub(crate) struct State {
     idle_notifier_state: Option<IdleNotifierState<State>>,
     // e19s02: owns the zwp_keyboard_shortcuts_inhibit_manager_v1 global.
     keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    // e19s03: wp_alpha_modifier_v1, single-pixel buffer and
+    // security-context globals (smithay-owned dispatch, eswm policy thin).
+    #[allow(dead_code)] // global registration is the point, like idle_inhibit_state
+    alpha_modifier_state: AlphaModifierState,
+    #[allow(dead_code)] // global registration is the point
+    single_pixel_buffer_state: SinglePixelBufferState,
+    #[allow(dead_code)] // global registration is the point
+    security_context_state: SecurityContextState,
     session_locked: bool,
     pending_lock: Option<SessionLocker>,
     // Kept after confirmation so unlock can send the protocol's finished event.
@@ -2323,6 +2371,11 @@ fn new_state(
     let session_lock_state = SessionLockManagerState::new::<State, _>(dh, |_| true);
     let idle_inhibit_state = IdleInhibitManagerState::new::<State>(dh);
     let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<State>(dh);
+    let alpha_modifier_state = AlphaModifierState::new::<State>(dh);
+    let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(dh);
+    // e19s03: permissive filter matches our session-lock posture
+    // (single-user compositor); sandboxed clients are ordinary clients.
+    let security_context_state = SecurityContextState::new::<State, _>(dh, |_| true);
     let foreign_toplevel_state = foreign_toplevel::ForeignToplevelState::new::<State>(dh);
     let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
@@ -2396,6 +2449,9 @@ fn new_state(
         idle_inhibitors: Vec::new(),
         idle_notifier_state: None,
         keyboard_shortcuts_inhibit_state,
+        alpha_modifier_state,
+        single_pixel_buffer_state,
+        security_context_state,
         session_locked: false,
         pending_lock: None,
         active_lock: None,
@@ -2911,6 +2967,9 @@ delegate_session_lock!(State);
 delegate_idle_inhibit!(State);
 delegate_idle_notify!(State);
 delegate_keyboard_shortcuts_inhibit!(State);
+delegate_alpha_modifier!(State);
+delegate_single_pixel_buffer!(State);
+delegate_security_context!(State);
 delegate_xdg_decoration!(State);
 delegate_layer_shell!(State);
 delegate_output!(State);
@@ -4234,7 +4293,7 @@ mod tests {
         let _ = queue.dispatch_pending(&mut probe);
         for expected in [
             "wp_alpha_modifier_v1",
-            "zwp_single_pixel_buffer_manager_v1",
+            "wp_single_pixel_buffer_manager_v1",
             "wp_security_context_manager_v1",
         ] {
             assert!(
