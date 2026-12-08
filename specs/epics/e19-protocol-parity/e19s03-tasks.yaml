@@ -1,7 +1,7 @@
 spec: specs/epics/e19-protocol-parity/e19s03-surface-misc.md
 story_id: e19s03
 title: 'Alpha modifier, single-pixel buffer, security context'
-status: pending
+status: in_progress
 bcps: 5
 tasks:
 - id: e19s03t1

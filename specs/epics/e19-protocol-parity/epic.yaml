@@ -29,6 +29,6 @@ stories:
     title: "Alpha modifier, single-pixel buffer, security context"
     bcps: 5
     delta: ADDED
-    status: pending
+    status: in_progress
     spec: e19s03-surface-misc.md
     tasks: e19s03-tasks.yaml
