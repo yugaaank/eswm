@@ -652,6 +652,18 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     state.init_idle_notifier(&display_handle, handle.clone());
     state.udev = Some(state_u);
     state.handle = Some(handle.clone());
+    // e24s01: the config watcher needs its own heartbeat — the main
+    // loop blocks in dispatch(None) when idle, and a file saved into
+    // a sleeping loop stays a secret until the next keypress.
+    handle
+        .insert_source(
+            Timer::from_duration(Duration::from_millis(500)),
+            |_, _, data: &mut State| {
+                data.poll_config_reload_at(Instant::now());
+                TimeoutAction::ToDuration(Duration::from_millis(500))
+            },
+        )
+        .expect("failed to schedule config watch timer");
 
     state.seat.add_pointer();
     // e21s02: sane repeat defaults (600ms delay, 25/sec) instead of the
@@ -1059,6 +1071,9 @@ if lua_config_path.exists()
     && let Some(lua) = &state.lua
     && let Err(e) = crate::lua_state::_do_file(lua, lua_config_path.to_str().unwrap()) {
         tracing::warn!("Failed to load Lua config {}: {e}", lua_config_path.display());
+        // e24s01: a broken startup config gets the same banner as a
+        // broken edit — silent defaults help nobody at 2 a.m.
+        state.config_error = Some((e.to_string(), std::time::Instant::now()));
     }
     // Rules must be in the WM before the first client commits; otherwise a
     // configured app_id lands on the default workspace like a lost parcel.

@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm config_watch
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e24-live-config-reload, config-watch, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm config_watch && cargo clippy --all-targets'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e24-live-config-reload, config-watch, tdd-green]

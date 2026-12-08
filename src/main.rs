@@ -807,6 +807,33 @@ fn queue_layer_event(state: &mut State, kind: EventKind, output: Option<wm::Outp
     }
 }
 
+/// e24s01: what the config watcher should do with one stat sample.
+/// Pure on purpose — the debounce rules live here, testable with
+/// synthetic instants, because editors save like woodpeckers.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ConfigWatch {
+    NoChange,
+    Pending,
+    Reload,
+}
+
+pub(crate) fn config_watch_decision(
+    prev: Option<std::time::SystemTime>,
+    cur: Option<std::time::SystemTime>,
+    since: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> ConfigWatch {
+    if prev == cur {
+        return ConfigWatch::NoChange;
+    }
+    match since {
+        Some(t) if now.duration_since(t) >= std::time::Duration::from_millis(300) => {
+            ConfigWatch::Reload
+        }
+        _ => ConfigWatch::Pending,
+    }
+}
+
 pub(crate) fn queue_config_reloaded(state: &mut State) {
     state.wm.events.queue(EventKind::ConfigReloaded, json!({}));
 }
@@ -877,6 +904,12 @@ impl State {
             &self.lua_keybinds, &self.lua_hooks, &self.window_rules,
             &self.decoration, &self.input_config,
         );
+        // e24s01: one capture point for every reload path (watcher,
+        // IPC, Lua) — success clears, failure arms the banner.
+        self.config_error = result
+            .as_ref()
+            .err()
+            .map(|err| (err.clone(), std::time::Instant::now()));
         if result.is_ok() {
             lua_state::drain_window_rules(&mut self.wm, &self.window_rules);
             self.apply_configured_scales();
@@ -901,6 +934,48 @@ impl State {
             self.redraw_needed = true;
         }
         result
+    }
+
+    /// e24s01: one watcher tick. Throttled to 500 ms by the caller-side
+    /// timestamp; the 300 ms quiet period lives in config_watch_decision.
+    /// A broken save reloads into the existing rollback (running config
+    /// untouched) and lands in config_error — the banner's problem now.
+    pub(crate) fn poll_config_reload_at(&mut self, now: std::time::Instant) {
+        if self
+            .config_last_poll
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(500))
+        {
+            return;
+        }
+        self.config_last_poll = Some(now);
+        let Some(path) = self.lua_config_path.clone() else {
+            return;
+        };
+        let cur = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if !self.config_watch_baselined {
+            self.config_watch_baselined = true;
+            self.config_mtime = cur;
+            return;
+        }
+        match config_watch_decision(self.config_mtime, cur, self.config_change_since, now) {
+            ConfigWatch::NoChange => {
+                self.config_mtime = cur;
+            }
+            ConfigWatch::Pending => {
+                if self.config_change_since.is_none() {
+                    self.config_change_since = Some(now);
+                }
+            }
+            ConfigWatch::Reload => {
+                self.config_mtime = cur;
+                self.config_change_since = None;
+                if let Err(err) = self.reload_lua_config() {
+                    tracing::warn!("config watch reload failed: {err}");
+                }
+                queue_config_reloaded(self);
+                self.redraw_needed = true;
+            }
+        }
     }
 }
 
@@ -2215,6 +2290,14 @@ pub(crate) struct State {
     pub window_rules: lua_state::WindowRules,
     // Single source for reloads; set once when the DRM startup reads the file.
     pub lua_config_path: Option<std::path::PathBuf>,
+    // e24s01: watcher state — last mtime seen, when a change was first
+    // sighted, baseline flag, poll throttle, and the last reload error
+    // (message + when) that e24s02 paints as a banner.
+    pub config_mtime: Option<std::time::SystemTime>,
+    pub config_change_since: Option<std::time::Instant>,
+    pub config_watch_baselined: bool,
+    pub config_last_poll: Option<std::time::Instant>,
+    pub config_error: Option<(String, std::time::Instant)>,
     // Window decoration values mutated by Lua es.dsp.set_* and synced to wm each frame.
     pub decoration: Rc<RefCell<wm::DecorationConfig>>,
     // Dock entries (active + minimized windows on the active workspace), rebuilt
@@ -2475,6 +2558,11 @@ fn new_state(
         lua_hooks: Arc::new(std::sync::Mutex::new(Vec::new())),
         window_rules: Arc::new(std::sync::Mutex::new(Vec::new())),
         lua_config_path: None,
+        config_mtime: None,
+        config_change_since: None,
+        config_watch_baselined: false,
+        config_last_poll: None,
+        config_error: None,
         decoration: Rc::new(RefCell::new(wm::DecorationConfig::standard())),
         dock_entries: Arc::new(std::sync::Mutex::new(Vec::new())),
         input_config: Arc::new(std::sync::Mutex::new(lua_state::InputConfig::default())),
@@ -5828,15 +5916,15 @@ mod tests {
         std::fs::write(&config_path, "es.dsp.set_inner_gap(48)\n").expect("rewrite config");
         state.poll_config_reload_at(t0 + Duration::from_millis(600));
         assert_ne!(state.decoration.borrow().inner, 48, "pending must not reload early");
-        state.poll_config_reload_at(t0 + Duration::from_millis(1000));
+        state.poll_config_reload_at(t0 + Duration::from_millis(1200));
         assert_eq!(state.decoration.borrow().inner, 48, "quiet save must apply live");
         assert!(state.config_error.is_none(), "clean reload leaves no error");
 
         // Break the file: rollback keeps 48 and records the error.
         std::fs::write(&config_path, "es.dsp.set_inner_gap(99)\n@@@broken@@@\n")
             .expect("write broken config");
-        state.poll_config_reload_at(t0 + Duration::from_millis(1600));
-        state.poll_config_reload_at(t0 + Duration::from_millis(2000));
+        state.poll_config_reload_at(t0 + Duration::from_millis(1800));
+        state.poll_config_reload_at(t0 + Duration::from_millis(2400));
         assert_eq!(
             state.decoration.borrow().inner,
             48,
@@ -5849,8 +5937,8 @@ mod tests {
 
         // Fix the file: applies and clears.
         std::fs::write(&config_path, "es.dsp.set_inner_gap(33)\n").expect("write fixed config");
-        state.poll_config_reload_at(t0 + Duration::from_millis(2600));
         state.poll_config_reload_at(t0 + Duration::from_millis(3000));
+        state.poll_config_reload_at(t0 + Duration::from_millis(3600));
         assert_eq!(state.decoration.borrow().inner, 33, "fixed save must apply");
         assert!(state.config_error.is_none(), "successful reload clears the error");
 
