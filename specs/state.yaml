@@ -1,6 +1,6 @@
 active_flow: build_epic
 active_epic_id: e19
-active_story_id: e19s02
+active_story_id: e19s03
 active_bug_id: null
 release:
   target_version: null
@@ -116,6 +116,10 @@ handoff:
   next_skill: develop-tdd
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e19s02
+    note: "E19S02 CLOSED 2026-12-08: operator confirmed on the live DRM session — wayland-info lists both globals, idle client received idle/resume, inhibiting client kept Super keys with emergency quit intact and binds returning on unfocus (all §18 rows PASS_OPERATOR, t5 passing, story completed in spec/tasks/epic; epic e19 stays in_progress for e19s03). Same session confirmed e23 game-key behavior live (click/lock focus), recorded here without closing e23s02t1, whose remaining rows (kill-while-locked, confined borders) were not individually confirmed. Agent records the operator report without claiming a visual pass of its own."
+    verified_by: operator
+    added: "specs/epics/e19-protocol-parity/e19s02-idle-and-grabs.md §18, e19s02-tasks.yaml, epic.yaml"
   - story: e19s02
     note: "E19S02 CODE COMPLETE, UAT PENDING 2026-12-08: ext_idle_notifier_v1 (Option state built at udev init via init_idle_notifier, activity fed from keyboard/pointer input paths, inhibited flag synced from zwp_idle_inhibit holders) + zwp_keyboard_shortcuts_inhibit_manager_v1 (always-active on request, Hyprland policy; surface-scoped check in process_shortcut after builtins, so focused inhibiting client gets every key except emergency quit/VT switch). Also e23s02t3: pointer-lock acquisition focuses the locked window (WM + wl_keyboard). RED/GREEN pairs 3b26965/add94b9, 607d7ab/dc96fdc, ab15d20/cf5a877. Preflight green: 486 tests, clippy baseline 4/5, build, spec-lint ok. t5 operator UAT (wayland-info both globals, idle/resume, inhibit grabs Super keys, binds return) remains open. Branch e19s02-idle-grabs stacked on main af31a64."
     verified_by: agent

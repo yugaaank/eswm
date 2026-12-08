@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -167,15 +167,19 @@ rows PENDING_OPERATOR:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wayland-info` lists ext_idle_notifier_v1 and zwp_keyboard_shortcuts_inhibit_manager_v1 | PENDING_OPERATOR |
-| 2 | Idle client receives idle after timeout and resume on input; an idle-inhibiting client (e.g. video) prevents it | PENDING_OPERATOR |
-| 3 | Inhibiting fullscreen client receives Super+key presses that normally trigger compositor binds; binds return after unfocus; emergency quit still works while inhibited | PENDING_OPERATOR |
+| 1 | `wayland-info` lists ext_idle_notifier_v1 and zwp_keyboard_shortcuts_inhibit_manager_v1 | PASS_OPERATOR |
+| 2 | Idle client receives idle after timeout and resume on input; an idle-inhibiting client (e.g. video) prevents it | PASS_OPERATOR |
+| 3 | Inhibiting fullscreen client receives Super+key presses that normally trigger compositor binds; binds return after unfocus; emergency quit still works while inhibited | PASS_OPERATOR |
+
+Operator-confirmed 2026-12-08 on the live DRM session, all three
+rows including the idle client receiving idle/resume. The agent
+records the operator's report and claims no visual pass of its own.
 
 ## 19. Definition of done
 
 - [ ] Both globals advertised; idle timers run off the real loop handle.
 - [ ] Suppression decision tested incl. emergency exemption.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
 - [ ] Preflight and spec-lint green.
 
 ## 20. References
