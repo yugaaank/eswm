@@ -100,6 +100,13 @@ No hardcoded keybinds; empty config = no keybinds. See `config.example.lua` for 
   set/unset maximized/minimized/fullscreen route through the same paths
   as keyboard input; requests on already-closed windows are ignored, and
   `set_rectangle` hints are accepted and ignored.
+- Idle + key grabs: `ext_idle_notifier_v1` (idle/resume per seat,
+  suppressed while any idle-inhibit holder exists) and
+  `zwp_keyboard_shortcuts_inhibit_manager_v1` are advertised. A focused
+  client holding a shortcuts inhibitor (fullscreen browser, VM, game)
+  receives every key except emergency quit (Super+Alt+Backspace) and VT
+  switch; binds return on unfocus. Pointer lock (e23) also focuses its
+  window, so a locking game gets the keyboard without a click first.
 
 ## Configuration
 
