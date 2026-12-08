@@ -81,3 +81,16 @@ blocker. Remaining suspects on the first-frames path:
 Diagnostics added: probe results cached (good and bad), slow-probe
 (>5 ms) warnings, pointer lock/unlock logs. Next freeze log tail
 pinpoints the blocking call.
+
+## Follow-up 2 (2026-12-08, froze again on the capture-fixed binary)
+
+Fresh build (18:55:27) froze at the same place: fullscreen map
+18:55:53, log stops; no lock line, no slow-probe line (both would
+print only on return from the blocking call — the block is IN the
+first import or before it), no kernel errors. Prime remaining
+suspect: implicit-sync deadlock importing Wine/Vulkan dmabuf on
+NVIDIA without `linux-drm-syncobj-v1` (Hyprland advertises it;
+eswm did not). Fix: wire smithay `DrmSyncobjState` +
+commit-time `DrmSyncPointBlocker` so a surface's buffer only
+becomes current after its acquire fence signals — the import
+path then never waits on an unsignaled implicit fence.

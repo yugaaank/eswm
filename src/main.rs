@@ -4402,6 +4402,66 @@ mod tests {
         }
     }
 
+    // BUG-2026-12-08-GAME-FREEZE: linux-drm-syncobj-v1 (explicit sync)
+    // must be advertised when the render device supports it — without
+    // it, Vulkan/Wine dmabuf imports on NVIDIA implicit-sync deadlock
+    // the main thread on the game's first fullscreen frames.
+    #[test]
+    fn drm_syncobj_global_advertised_after_init() {
+        use std::os::unix::io::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        let mut created = false;
+        if let Ok(entries) = std::fs::read_dir("/dev/dri") {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("renderD") {
+                    if let Ok(file) = std::fs::File::open(entry.path()) {
+                        // SAFETY: the file is owned here; its fd moves
+                        // into DeviceFd and lives as long as the state.
+                        let fd =
+                            unsafe { std::os::fd::OwnedFd::from_raw_fd(file.into_raw_fd()) };
+                        created = state.init_drm_syncobj(smithay::backend::drm::DrmDeviceFd::new(
+                            smithay::utils::DeviceFd::from(fd),
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+        let (server_end, client_end) = UnixStream::pair().expect("unix stream pair");
+        display
+            .handle()
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+        let conn = wayland_client::Connection::from_socket(client_end).expect("client socket");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let _ = conn.flush();
+        for _ in 0..8 {
+            let dispatched = display.dispatch_clients(&mut state).unwrap_or(0);
+            let _ = display.flush_clients();
+            if dispatched == 0 {
+                break;
+            }
+        }
+        if let Some(guard) = conn.prepare_read() {
+            let _ = guard.read();
+        }
+        let mut probe = RegistryProbe::default();
+        let _ = queue.dispatch_pending(&mut probe);
+        assert_eq!(
+            probe
+                .interfaces
+                .iter()
+                .any(|name| name == "linux_drm_syncobj_manager_v1"),
+            created,
+            "syncobj global iff init created the state (unsupported device = no global, no lie)"
+        );
+    }
+
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1 as ForeignHandleClient;
     use crate::foreign_toplevel::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1 as ForeignManagerClient;
 
