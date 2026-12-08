@@ -6952,6 +6952,28 @@ mod tests {
         assert_eq!(window_surface_alpha(1.0, false, 0.85, -0.5), 0.0, "opacity clamps at 0");
     }
 
+    // e19s03t3: the client alpha modifier composes multiplicatively
+    // with presence and focus opacity — it never replaces them.
+    #[test]
+    fn surface_alpha_composes_modifier_with_opacity() {
+        // Acceptance: inactive 0.7 × modifier 0.5 = 0.35.
+        assert!((window_surface_alpha(1.0, false, 0.85, 0.7, 0.5) - 0.35).abs() < 1e-6);
+        assert!((window_surface_alpha(1.0, true, 0.85, 0.7, 0.5) - 0.425).abs() < 1e-6);
+        assert!((window_surface_alpha(0.5, false, 0.85, 0.7, 0.5) - 0.175).abs() < 1e-6);
+        // Absent modifier (1.0) is exactly the pre-e19s03 behavior.
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, 1.0), 0.7);
+        assert_eq!(window_surface_alpha(0.5, false, 0.85, 0.7, 1.0), 0.35);
+        // The modifier clamps like every other factor in the chain.
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, 1.5), 0.7, "modifier clamps at 1");
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, -0.5), 0.0, "modifier clamps at 0");
+        assert_eq!(
+            window_surface_alpha(1.0, false, 0.85, 0.7, f32::NAN),
+            0.7,
+            "non-finite modifier counts as opaque"
+        );
+        assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, 0.0), 0.0, "zero modifier hides the surface");
+    }
+
     // e21s03 — axis scaling helpers: bad factors degrade to 1.0, never NaN.
     #[test]
     fn scaled_axis_amount_by_factor() {
