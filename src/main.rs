@@ -5735,6 +5735,128 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // e24s01t1: the watcher debounce — a change must sit quiet for
+    // 300 ms before it reloads, so editor mid-writes never reload
+    // half a file and then reload the other half a second later.
+    #[test]
+    fn config_watch_decision_truth_table() {
+        use std::time::{Duration, SystemTime};
+        let t0 = Instant::now();
+        let m0 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let m1 = m0 + Duration::from_secs(1);
+        assert_eq!(
+            config_watch_decision(Some(m0), Some(m0), None, t0),
+            ConfigWatch::NoChange
+        );
+        assert_eq!(
+            config_watch_decision(None, None, None, t0),
+            ConfigWatch::NoChange
+        );
+        assert_eq!(
+            config_watch_decision(Some(m0), Some(m1), None, t0),
+            ConfigWatch::Pending
+        );
+        assert_eq!(
+            config_watch_decision(
+                Some(m0),
+                Some(m1),
+                Some(t0),
+                t0 + Duration::from_millis(299)
+            ),
+            ConfigWatch::Pending
+        );
+        assert_eq!(
+            config_watch_decision(
+                Some(m0),
+                Some(m1),
+                Some(t0),
+                t0 + Duration::from_millis(300)
+            ),
+            ConfigWatch::Reload
+        );
+        // Deleted-while-present and created-while-missing are changes too.
+        assert_eq!(
+            config_watch_decision(
+                Some(m0),
+                None,
+                Some(t0),
+                t0 + Duration::from_millis(400)
+            ),
+            ConfigWatch::Reload
+        );
+        assert_eq!(
+            config_watch_decision(None, Some(m1), None, t0),
+            ConfigWatch::Pending
+        );
+    }
+
+    // e24s01t1: saving applies live; breaking the file rolls back and
+    // records config_error; fixing it applies and clears the error.
+    #[test]
+    fn config_watch_reloads_on_save_and_records_errors() {
+        let mut state = clean_state();
+        let dir = std::env::temp_dir().join(format!(
+            "eswm-cfg-watch-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp config dir");
+        let config_path = dir.join("config.lua");
+        std::fs::write(&config_path, "es.dsp.set_inner_gap(24)\n").expect("write config");
+        state.lua_config_path = Some(config_path.clone());
+        state.lua = Some(mlua::Lua::new());
+        state.commands = Some(crate::control::CommandChannel::new());
+        let lua = state.lua.clone().expect("lua state");
+        let cmd_tx = state.commands.as_ref().unwrap().tx.clone();
+        crate::lua_state::register_api(
+            &lua,
+            &cmd_tx,
+            state.lua_keybinds.clone(),
+            state.lua_hooks.clone(),
+            state.window_rules.clone(),
+            state.decoration.clone(),
+            state.dock_entries.clone(),
+            state.input_config.clone(),
+        )
+        .expect("register lua api");
+
+        let t0 = Instant::now();
+        // Baseline poll records the mtime; nothing applies yet.
+        state.poll_config_reload_at(t0);
+        assert_ne!(state.decoration.borrow().inner, 24, "baseline must not reload");
+
+        // Save a change: first sighting stays pending, quiet reloads.
+        std::fs::write(&config_path, "es.dsp.set_inner_gap(48)\n").expect("rewrite config");
+        state.poll_config_reload_at(t0 + Duration::from_millis(600));
+        assert_ne!(state.decoration.borrow().inner, 48, "pending must not reload early");
+        state.poll_config_reload_at(t0 + Duration::from_millis(1000));
+        assert_eq!(state.decoration.borrow().inner, 48, "quiet save must apply live");
+        assert!(state.config_error.is_none(), "clean reload leaves no error");
+
+        // Break the file: rollback keeps 48 and records the error.
+        std::fs::write(&config_path, "es.dsp.set_inner_gap(99)\n@@@broken@@@\n")
+            .expect("write broken config");
+        state.poll_config_reload_at(t0 + Duration::from_millis(1600));
+        state.poll_config_reload_at(t0 + Duration::from_millis(2000));
+        assert_eq!(
+            state.decoration.borrow().inner,
+            48,
+            "broken save must roll back to the running config"
+        );
+        assert!(
+            state.config_error.is_some(),
+            "broken save must record config_error for the banner"
+        );
+
+        // Fix the file: applies and clears.
+        std::fs::write(&config_path, "es.dsp.set_inner_gap(33)\n").expect("write fixed config");
+        state.poll_config_reload_at(t0 + Duration::from_millis(2600));
+        state.poll_config_reload_at(t0 + Duration::from_millis(3000));
+        assert_eq!(state.decoration.borrow().inner, 33, "fixed save must apply");
+        assert!(state.config_error.is_none(), "successful reload clears the error");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // e13s04t3: output.focus moves the focused output to a named output and
     // errors cleanly on unknown names.
     #[test]
