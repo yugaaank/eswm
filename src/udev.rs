@@ -2274,6 +2274,23 @@ fn builtin_shortcut(mods: &ModifiersState, raw_sym: u32) -> Option<lua_state::Ke
     None
 }
 
+/// e19s02t4: surface-scoped inhibit check, Hyprland-style — only the
+/// surface actually holding wl_keyboard focus gets to swallow binds.
+/// An inhibitor filed by some background surface changes nothing here.
+fn shortcuts_inhibited_for_focused_surface(state: &State) -> bool {
+    use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+    let Some(keyboard) = state.seat.get_keyboard() else {
+        return false;
+    };
+    let Some(focus) = keyboard.current_focus() else {
+        return false;
+    };
+    state
+        .seat
+        .keyboard_shortcuts_inhibitor_for_surface(&focus)
+        .is_some_and(|inhibitor| inhibitor.is_active())
+}
+
 // All keybinds are driven from Lua es.bind() calls in ~/.config/eswm/config.lua.
 // process_shortcut checks built-in always-on shortcuts first, then Lua keybinds;
 // anything not configured is forwarded to clients.
@@ -2295,6 +2312,13 @@ pub(crate) fn process_shortcut(state: &mut State, mods: &ModifiersState, keysym:
     // Always-on built-ins (emergency quit, VT switch) take precedence and cannot be removed.
     if let Some(kb) = builtin_shortcut(mods, raw) {
         return execute_keybind(state, &kb);
+    }
+
+    // e19s02t4: an inhibiting focused client (game, VM, fullscreen
+    // browser) owns every remaining key — the fire escape and VT switch
+    // already had their turn above, which is exactly the right order.
+    if shortcuts_inhibited_for_focused_surface(state) {
+        return FilterResult::Forward;
     }
 
     // e13s01: while locked, user Lua binds must not fire behind the lock
@@ -2959,6 +2983,18 @@ impl State {
         // waited, instead of guessing from "was there any input".
         if let Some(u) = self.udev.as_mut() {
             u.last_input_at = Some(Instant::now());
+        }
+        // e19s02t4: keys and pointer motion/buttons are seat activity —
+        // idle watchers resume on any of it. Touch counts too, when it
+        // lands; until then the pointer usually beat it there anyway.
+        if matches!(
+            event,
+            InputEvent::Keyboard { .. }
+                | InputEvent::PointerMotion { .. }
+                | InputEvent::PointerMotionAbsolute { .. }
+                | InputEvent::PointerButton { .. }
+        ) {
+            self.notify_idle_activity();
         }
         match event {
             InputEvent::Keyboard { event, .. } => {

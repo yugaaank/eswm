@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm shortcuts_inhibit_suppresses_binds_except_emergency
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e19-protocol-parity, shortcuts-inhibit, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo test --bin eswm shortcuts_inhibit_suppresses_binds_except_emergency && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: high
     categories: [e19-protocol-parity, shortcuts-inhibit, tdd-green]
