@@ -1684,6 +1684,39 @@ pub(crate) fn layer_glass_rect(
     out
 }
 
+/// BUG-2026-12-08-LAYER-GLASS-FULLSCREEN: layer glass paints an opaque
+/// snapshot quad the size of the glass rect. For a fullscreen
+/// transparent host panel (all-edge anchors, no exclusive zone — e.g.
+/// Ambxst's unified panel, whose visible content is only bar/notch/
+/// dock strips floating in a sea of transparency) that quad becomes a
+/// stale refracted lens over the whole output: every window underneath
+/// vanishes and the desktop looks frozen. Bars/docks with a reserved
+/// strip are fine; host panels are not — a panel that big draws its own
+/// backdrop or none at all.
+pub(crate) fn layer_glass_is_fullscreen(
+    anchor: smithay::wayland::shell::wlr_layer::Anchor,
+    exclusive_zone: u32,
+    glass_rect: wm::Rect,
+    output: wm::Rect,
+) -> bool {
+    use smithay::wayland::shell::wlr_layer::Anchor;
+    let all_edges = anchor.contains(Anchor::TOP)
+        && anchor.contains(Anchor::BOTTOM)
+        && anchor.contains(Anchor::LEFT)
+        && anchor.contains(Anchor::RIGHT);
+    if exclusive_zone == 0 && all_edges {
+        return true;
+    }
+    // Belt and braces: whatever the anchors claim, a rect that covers
+    // the whole output would frost over every window below the band.
+    glass_rect.x <= output.x
+        && glass_rect.y <= output.y
+        && glass_rect.x as i64 + glass_rect.width as i64
+            >= output.x as i64 + output.width as i64
+        && glass_rect.y as i64 + glass_rect.height as i64
+            >= output.y as i64 + output.height as i64
+}
+
 /// BUG-2026-12-07-GLASS-XRAY-LOOK: ids of windows *below* `target`
 /// in stack order (top-first slice) whose titlebar-expanded rects
 /// overlap the target's. Only those windows can show through its
@@ -4931,7 +4964,28 @@ impl State {
                 // below has not run yet — one frame of lag, same class
                 // as the titlebar clone). Pushed after the tree so it
                 // lands underneath it, above the shadow.
+                // BUG-2026-12-08-LAYER-GLASS-FULLSCREEN: a fullscreen
+                // transparent host panel gets no glass at all — its
+                // output-sized quad would lens over every window.
+                let layer_cached = layer.cached_state();
+                let layer_zone = i32::from(layer_cached.exclusive_zone).max(0) as u32;
+                let fullscreen_glass = layer_glass_is_fullscreen(
+                    layer_cached.anchor,
+                    layer_zone,
+                    layer_glass_rect(
+                        wm::Rect {
+                            x: global_loc.x,
+                            y: global_loc.y,
+                            width: geom.size.w.max(0) as u32,
+                            height: geom.size.h.max(0) as u32,
+                        },
+                        layer_cached.anchor,
+                        layer_zone,
+                    ),
+                    output_frame,
+                );
                 if backdrop_blur > 0.0
+                    && !fullscreen_glass
                     && let Some(layer_glass) = glass_layers_resolved.get(layer.namespace())
                     && let Some(snapshot_tex) = udev
                         .backdrop_blur_texture
@@ -6988,6 +7042,45 @@ mod tests {
             geom,
             "corner-anchored surfaces ignore the zone"
         );
+    }
+
+    // BUG-2026-12-08-LAYER-GLASS-FULLSCREEN: a fullscreen transparent
+    // host panel (all-edge anchors, no exclusive zone) must never get
+    // layer glass — the quad would cover the whole output.
+    #[test]
+    fn layer_glass_is_fullscreen_detects_host_panels() {
+        use smithay::wayland::shell::wlr_layer::Anchor;
+        let output = wm::Rect { x: 0, y: 0, width: 1920, height: 1200 };
+        let all = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT;
+        // Ambxst unified panel: all anchors, zone 0, rect == output.
+        assert!(layer_glass_is_fullscreen(all, 0, output, output));
+        // Any surface whose glass rect covers the output, whatever the
+        // anchors say, is a takeover waiting to happen.
+        assert!(layer_glass_is_fullscreen(Anchor::TOP, 0, output, output));
+        // Offset output (second monitor): cover is relative to it.
+        let out2 = wm::Rect { x: 1920, y: 0, width: 1920, height: 1200 };
+        assert!(layer_glass_is_fullscreen(all, 0, out2, out2));
+        // Top bar strip with a reserved zone: the rune-bar shape.
+        assert!(!layer_glass_is_fullscreen(
+            Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            36,
+            wm::Rect { x: 0, y: 0, width: 1920, height: 36 },
+            output
+        ));
+        // Bottom strip with no zone is still just a strip.
+        assert!(!layer_glass_is_fullscreen(
+            Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            0,
+            wm::Rect { x: 0, y: 1152, width: 1920, height: 48 },
+            output
+        ));
+        // All anchors but a real zone band: rect no longer covers output.
+        assert!(!layer_glass_is_fullscreen(
+            all,
+            48,
+            wm::Rect { x: 0, y: 1152, width: 1920, height: 48 },
+            output
+        ));
     }
 
     // BUG-2026-12-07-GLASS-XRAY-LOOK: per-window backdrops include

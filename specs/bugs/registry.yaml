@@ -1243,3 +1243,39 @@ bug-2026-12-08-dmabuf-retry-storm:
     clippy at 4-warning baseline. Operator UAT pending:
     relaunch same game, expect at most one import warn per bad
     buffer and no flip-stuck storms.
+
+bug-2026-12-08-layer-glass-fullscreen:
+  id: bug-2026-12-08-layer-glass-fullscreen
+  title: Layer glass on a fullscreen transparent panel covers the whole output (desktop frozen under stale snapshot)
+  severity: high
+  status: fixed
+  reported_by: operator
+  date: "2026-12-08"
+  fixed_in: local-branch main
+  file: specs/bugs/BUG-2026-12-08-LAYER-GLASS-FULLSCREEN.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-08-LAYER-GLASS-FULLSCREEN.md
+  description: |
+    Operator mapped Ambxst's unified panel namespace ("ambxst",
+    anchors all edges, exclusionMode Ignore, mostly transparent)
+    to the liquid glass preset. Layer glass paints an opaque
+    snapshot quad the size of the surface geometry; with no
+    exclusive zone that geometry is the whole output, in the
+    Overlay band above every window. The quad only appears once a
+    window exists (snapshot captured on first blur-eligible
+    window), then the desktop shows one stale refracted lens and
+    nothing underneath visibly changes. Same trap for
+    ambxst:overview / ambxst:presets (fullscreen transparent).
+  fix_plan: |
+    Guard layer glass with layer_glass_is_fullscreen: skip when
+    all-edge anchored with no exclusive zone, or when the glass
+    rect covers the whole output. Strip bars/docks (exclusive
+    zone band or strip geometry) unaffected. Operator config
+    also unmaps the fullscreen Ambxst namespaces; dock/OSD
+    strips keep glass.
+  verify: |
+    cargo test --bin eswm layer_glass (2 passed, RED first);
+    full suite 483 green, clippy at 4-warning baseline, cargo
+    build ok. Operator UAT pending: restart eswm, open a window,
+    desktop stays live under Ambxst panel.
