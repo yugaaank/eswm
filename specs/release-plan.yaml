@@ -297,3 +297,16 @@ epics:
       ext-image-copy-capture-source, window/workspace sources,
       rotated outputs. Research:
       specs/tech-architecture/SCREEN-CAPTURE-HYPRLAND-RESEARCH.md.
+
+  - id: e26
+    slug: ext-foreign-toplevel
+    title: "Ext Foreign Toplevel List (window enumeration for sharing pickers)"
+    wsjf_rank: 25
+    status: planned
+    stories: []
+    description: |
+      Advertise ext-foreign-toplevel-list-v1 (smithay state) synced
+      from the same per-tick snapshot as the wlr foreign-toplevel
+      manager, so portal-wlr and other ext-aware clients can
+      enumerate windows for per-window screen sharing. Deferred:
+      ext-image-capture-source window capture, native picker dialog.

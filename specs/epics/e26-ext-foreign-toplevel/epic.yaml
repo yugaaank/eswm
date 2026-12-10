@@ -1,0 +1,24 @@
+id: e26
+slug: ext-foreign-toplevel
+title: "Ext Foreign Toplevel List (window enumeration for sharing pickers)"
+status: planned
+wsjf_rank: 25
+bcps_total: 4
+core_value: |
+  Advertise ext-foreign-toplevel-list-v1 alongside the existing wlr
+  foreign toplevel manager, synced from the same per-tick window
+  snapshot. This is what portal-wlr (and Hyprland-parity tooling)
+  enumerates windows through, enabling per-window choices in
+  screen-share pickers and window lists in ext-aware panels.
+stories:
+  - id: e26s01
+    title: "Ext foreign toplevel list global + snapshot sync"
+    bcps: 4
+    delta: ADDED
+    status: in_progress
+    spec: e26s01-ext-foreign-toplevel-list.md
+    tasks: e26s01-tasks.yaml
+deferred: |
+  Window-level capture sources (ext-image-capture-source) and a
+  native thumbnail picker dialog (COSMIC-style own portal backend);
+  portal-wlr window capture on top of this list is verified at UAT.

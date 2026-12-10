@@ -1,0 +1,42 @@
+spec: specs/epics/e26-ext-foreign-toplevel/e26s01-ext-foreign-toplevel-list.md
+story_id: e26s01
+title: 'Ext foreign toplevel list global + snapshot sync'
+bcps: 4
+status: in_progress
+tasks:
+- id: e26s01t1
+  description: 'RED: ext_handle_updates suppression tests — title change sends title+done, app_id change sends app_id+done, state-only change sends nothing'
+  verify: cargo test --bin eswm ext_handle
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e26-ext-foreign-toplevel, ext-list, tdd-red]
+- id: e26s01t2
+  description: 'GREEN: ForeignToplevelListState global in State, ExtForeignToplevelSync driven by sync_diff in flush_events beside wlr sync (open/update/close, cleanup), ForeignToplevelListHandler impl + delegates'
+  verify: 'cargo test --bin eswm ext_handle && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e26-ext-foreign-toplevel, ext-list, tdd-green]
+- id: e26s01t3
+  description: 'OPERATOR UAT: wayland-info lists ext-foreign-toplevel-list-v1; lswt matches esctl windows live; share picker window entries where portal-wlr feeds them; wlr manager clients unaffected. Follow story section 18'
+  verify: 'verify-script: specs/epics/e26-ext-foreign-toplevel/e26s01-ext-foreign-toplevel-list.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e26-ext-foreign-toplevel, ext-list, uat]
+- id: e26s01t4
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e26-ext-foreign-toplevel, ext-list, preflight]
