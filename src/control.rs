@@ -1067,6 +1067,29 @@ mod tests {
         assert_eq!(timeout["code"], 6);
         assert_eq!(timeout["id"], 9);
     }
+
+    // e26s01: window.list exposes the ext-foreign-toplevel identifier
+    // so the portal chooser script can offer per-window choices.
+    #[test]
+    fn window_list_includes_ext_identifier_after_sync() {
+        let display = wayland_server::Display::<crate::State>::new().expect("display");
+        let dh = display.handle();
+        let mut state = crate::new_state("test", &dh, true);
+        let output_id = state.wm.focused_output_id().expect("test output");
+        let id = state.wm.add_window(output_id, "app", "App").expect("window");
+        let snapshot = crate::foreign_snapshot(&state);
+        state
+            .ext_toplevel_sync
+            .sync::<crate::State>(&mut state.ext_foreign_toplevel_list_state, &snapshot);
+        let windows = windows_json(&state);
+        assert_eq!(windows.len(), 1);
+        let ext = windows[0]
+            .get("ext_identifier")
+            .and_then(|v| v.as_str())
+            .expect("ext_identifier present after sync");
+        assert!(!ext.is_empty());
+        assert_eq!(state.ext_toplevel_sync.identifier_for(id).as_deref(), Some(ext));
+    }
 }
 
 /// e13s03 (re-scoped): in-process commands queued by Lua callbacks and dock
