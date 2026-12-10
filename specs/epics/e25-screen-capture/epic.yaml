@@ -31,7 +31,7 @@ stories:
     title: "Damage reporting + portal screen-share"
     bcps: 3
     delta: ADDED
-    status: planned
+    status: in_progress
     spec: e25s03-damage-and-portal-share.md
     tasks: e25s03-tasks.yaml
 deferred: |

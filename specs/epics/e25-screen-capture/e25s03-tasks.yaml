@@ -1,0 +1,42 @@
+spec: specs/epics/e25-screen-capture/e25s03-damage-and-portal-share.md
+story_id: e25s03
+title: 'Damage reporting + portal screen-share'
+bcps: 3
+status: in_progress
+tasks:
+- id: e25s03t1
+  description: 'RED: portals_conf test expects ScreenCast/Screenshot routed to wlr (default=wlr;gtk) and session_docs needles ScreenCast + xdg-desktop-portal-wlr'
+  verify: cargo test --bin eswm portals_conf
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, portal-share, tdd-red]
+- id: e25s03t2
+  description: 'GREEN: resources/eswm-portals.conf routes capture to wlr (header explains e25), docs/session.md Portal backends section documents wlr backend, packages, install and restart; damage stays full-frame (smithay 0.7 states carry no rects)'
+  verify: 'cargo test --bin eswm portals_conf session_docs && cargo clippy --all-targets'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, portal-share, tdd-green]
+- id: e25s03t3
+  description: 'OPERATOR UAT: install xdg-desktop-portal-wlr + shipped conf, restart portal services; Zen/Firefox share picker shows eswm screen right-way-up; active share usable and stops cleanly; grim regression intact. Follow story section 18'
+  verify: 'verify-script: specs/epics/e25-screen-capture/e25s03-damage-and-portal-share.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, portal-share, uat]
+- id: e25s03t4
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, portal-share, preflight]
