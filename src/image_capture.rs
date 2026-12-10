@@ -86,6 +86,28 @@ pub fn toplevel_phys_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
     )
 }
 
+/// What a toplevel capture should do about its announced size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToplevelCaptureDecision {
+    Proceed,
+    RefreshConstraints,
+    Stopped,
+}
+
+/// Compare the size announced to the client against the window's
+/// current size: unchanged captures proceed, a resize re-announces
+/// constraints and fails this frame, a closed window (`None`) stops.
+pub fn toplevel_capture_decision(
+    announced: (u32, u32),
+    current: Option<(u32, u32)>,
+) -> ToplevelCaptureDecision {
+    match current {
+        None => ToplevelCaptureDecision::Stopped,
+        Some(size) if size == announced => ToplevelCaptureDecision::Proceed,
+        Some(_) => ToplevelCaptureDecision::RefreshConstraints,
+    }
+}
+
 /// Validate client `damage_buffer` rects against the buffer size.
 pub fn damage_buffers_valid(rects: &[(i32, i32, i32, i32)], width: u32, height: u32) -> bool {
     rects.iter().all(|&(x, y, w, h)| {
@@ -156,9 +178,10 @@ struct SourceRecord {
     kind: SourceKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SessionRecord {
     source_id: u64,
+    resource: ExtImageCopyCaptureSessionV1,
     paint_cursors: bool,
     live_frame: Option<u64>,
 }
@@ -342,7 +365,7 @@ fn make_session<D: ImageCaptureHandler>(
     session: New<ExtImageCopyCaptureSessionV1>,
     source_id: u64,
     paint_cursors: bool,
-) -> ExtImageCopyCaptureSessionV1 {
+) -> (ExtImageCopyCaptureSessionV1, u64) {
     let ss = state.image_capture_state();
     let id = ss.alloc_id();
     let resource = data_init.init(session, SessionData { id });
@@ -351,6 +374,7 @@ fn make_session<D: ImageCaptureHandler>(
         id,
         SessionRecord {
             source_id,
+            resource: resource.clone(),
             paint_cursors,
             live_frame: None,
         },
@@ -362,7 +386,7 @@ fn make_session<D: ImageCaptureHandler>(
             ImageCaptureState::send_constraints(&resource, &empty);
         }
     }
-    resource
+    (resource, id)
 }
 
 impl<D: ImageCaptureHandler>
@@ -500,7 +524,7 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureManagerV1, (), D> for I
     fn request(
         state: &mut D,
         _client: &Client,
-        _manager: &ExtImageCopyCaptureManagerV1,
+        manager: &ExtImageCopyCaptureManagerV1,
         request: manager_proto::Request,
         _data: &(),
         _dh: &DisplayHandle,
@@ -512,11 +536,17 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureManagerV1, (), D> for I
                 source,
                 options,
             } => {
+                let paint = match options.into_result() {
+                    Ok(o) => o.contains(manager_proto::Options::PaintCursors),
+                    Err(_) => {
+                        manager.post_error(
+                            manager_proto::Error::InvalidOption,
+                            "unknown session options",
+                        );
+                        return;
+                    }
+                };
                 let source_id = source.data::<SourceData>().map(|d| d.id).unwrap_or(0);
-                let paint = options
-                    .into_result()
-                    .map(|o| o.contains(manager_proto::Options::PaintCursors))
-                    .unwrap_or(false);
                 let _ = make_session(state, data_init, session, source_id, paint);
             }
             manager_proto::Request::CreatePointerCursorSession {
@@ -623,6 +653,13 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureFrameV1, FrameData, D> 
                 }
             }
             frame_proto::Request::DamageBuffer { x, y, width, height } => {
+                if ss.frames.get(&data.id).is_some_and(|record| record.captured) {
+                    frame.post_error(
+                        frame_proto::Error::AlreadyCaptured,
+                        "damage_buffer after capture",
+                    );
+                    return;
+                }
                 let valid = ss.frames.get(&data.id).is_some_and(|record| {
                     let size = ss
                         .sessions
@@ -644,7 +681,7 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureFrameV1, FrameData, D> 
                 }
             }
             frame_proto::Request::Capture => {
-                capture_frame(ss, frame, data.id);
+                capture_frame(state, frame, data.id);
             }
             frame_proto::Request::Destroy => {
                 ss.remove_frame(data.id);
@@ -663,29 +700,40 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureFrameV1, FrameData, D> 
     }
 }
 
-fn capture_frame(ss: &mut ImageCaptureState, frame: &ExtImageCopyCaptureFrameV1, frame_id: u64) {
-    let Some(record) = ss.frames.get_mut(&frame_id) else {
-        return;
+fn capture_frame<D: ImageCaptureHandler>(
+    state: &mut D,
+    frame: &ExtImageCopyCaptureFrameV1,
+    frame_id: u64,
+) {
+    let (buffer, session_id) = {
+        let ss = state.image_capture_state();
+        let Some(record) = ss.frames.get_mut(&frame_id) else {
+            return;
+        };
+        if record.captured {
+            frame.post_error(frame_proto::Error::AlreadyCaptured, "capture sent twice");
+            return;
+        }
+        record.captured = true;
+        let Some(buffer) = record.buffer.clone() else {
+            frame.post_error(frame_proto::Error::NoBuffer, "capture without attach_buffer");
+            return;
+        };
+        (buffer, record.session_id)
     };
-    if record.captured {
-        frame.post_error(frame_proto::Error::AlreadyCaptured, "capture sent twice");
-        return;
-    }
-    record.captured = true;
-    let Some(buffer) = record.buffer.clone() else {
-        frame.post_error(frame_proto::Error::NoBuffer, "capture without attach_buffer");
-        return;
+    let (session, kind) = {
+        let ss = state.image_capture_state();
+        let Some(session) = ss.sessions.get(&session_id).cloned() else {
+            frame.failed(frame_proto::FailureReason::Stopped);
+            return;
+        };
+        let Some(source) = ss.sources.get(&session.source_id) else {
+            frame.failed(frame_proto::FailureReason::Stopped);
+            return;
+        };
+        (session, source.kind.clone())
     };
-    let session_id = record.session_id;
-    let Some(session) = ss.sessions.get(&session_id).copied() else {
-        frame.failed(frame_proto::FailureReason::Stopped);
-        return;
-    };
-    let Some(source) = ss.sources.get(&session.source_id) else {
-        frame.failed(frame_proto::FailureReason::Stopped);
-        return;
-    };
-    let kind = match &source.kind {
+    let pending_kind = match &kind {
         SourceKind::Output { info: Some(info) } => {
             if !info.transform_normal {
                 frame.failed(frame_proto::FailureReason::BufferConstraints);
@@ -702,24 +750,54 @@ fn capture_frame(ss: &mut ImageCaptureState, frame: &ExtImageCopyCaptureFrameV1,
             frame.failed(frame_proto::FailureReason::Stopped);
             return;
         }
-        SourceKind::Toplevel { window_id: Some(id), .. } => PendingKind::Toplevel { window_id: *id },
+        SourceKind::Toplevel { window_id: Some(id), phys_size } => {
+            let current = state.toplevel_capture_size(*id);
+            match toplevel_capture_decision(*phys_size, current) {
+                ToplevelCaptureDecision::Stopped => {
+                    frame.failed(frame_proto::FailureReason::Stopped);
+                    return;
+                }
+                ToplevelCaptureDecision::Proceed => {}
+                ToplevelCaptureDecision::RefreshConstraints => {
+                    // The window sneaked a resize past its announced buffer
+                    // size; re-announce constraints and fail this frame so
+                    // the client re-tailors its buffer — cropping the share
+                    // like a bad haircut photo helps no one.
+                    let size = current.unwrap_or(*phys_size);
+                    let ss = state.image_capture_state();
+                    if let Some(source) = ss.sources.get_mut(&session.source_id)
+                        && let SourceKind::Toplevel { phys_size: p, .. } = &mut source.kind
+                    {
+                        *p = size;
+                    }
+                    if let Some(source) = ss.sources.get(&session.source_id) {
+                        let refreshed = source.kind.clone();
+                        ImageCaptureState::send_constraints(&session.resource, &refreshed);
+                    }
+                    frame.failed(frame_proto::FailureReason::BufferConstraints);
+                    return;
+                }
+            }
+            PendingKind::Toplevel { window_id: *id }
+        }
         SourceKind::Toplevel { window_id: None, .. } => {
             frame.failed(frame_proto::FailureReason::Stopped);
             return;
         }
     };
-    if ss.pending.len() >= MAX_PENDING_IMAGE_CAPTURES {
+    let geometry = kind.geometry();
+    if geometry.width == 0 || geometry.height == 0 {
         frame.failed(frame_proto::FailureReason::BufferConstraints);
         return;
     }
-    let geometry = source.kind.geometry();
-    if geometry.width == 0 || geometry.height == 0 {
+    let ss = state.image_capture_state();
+    if ss.pending.len() >= MAX_PENDING_IMAGE_CAPTURES {
         frame.failed(frame_proto::FailureReason::BufferConstraints);
         return;
     }
     ss.pending.push(PendingImageCapture {
         frame: frame.clone(),
-        kind,
+        kind: pending_kind,
         geometry,
         buffer,
     });
@@ -739,25 +817,22 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureCursorSessionV1, Cursor
     ) {
         match request {
             cursor_session_proto::Request::GetCaptureSession { session } => {
-                let ss = state.image_capture_state();
-                let Some(record) = ss.cursor_sessions.get(&data.id) else {
-                    return;
+                let (source_id, already_created) = {
+                    let ss = state.image_capture_state();
+                    let Some(record) = ss.cursor_sessions.get(&data.id) else {
+                        return;
+                    };
+                    (record.source_id, record.session_id.is_some())
                 };
-                if record.session_id.is_some() {
+                if already_created {
                     cursor_session.post_error(
                         cursor_session_proto::Error::DuplicateSession,
                         "capture session already created for this cursor session",
                     );
                     return;
                 }
-                let source_id = record.source_id;
-                let _ = make_session(state, data_init, session, source_id, false);
-                // make_session allocated a fresh id; link it by finding the new record.
-                // (SessionData id of the just-created session is in its user data;
-                // recover it by scanning for the newest session with this source.)
-                let ss = state.image_capture_state();
-                let newest = ss.sessions.keys().max().copied();
-                if let (Some(record), Some(sid)) = (ss.cursor_sessions.get_mut(&data.id), newest) {
+                let (_, sid) = make_session(state, data_init, session, source_id, false);
+                if let Some(record) = state.image_capture_state().cursor_sessions.get_mut(&data.id) {
                     record.session_id = Some(sid);
                 }
             }
