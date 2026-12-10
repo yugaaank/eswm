@@ -42,7 +42,8 @@ use smithay::{
     delegate_layer_shell, delegate_security_context, delegate_single_pixel_buffer,
     delegate_output, delegate_primary_selection, delegate_seat,
     delegate_session_lock,
-    delegate_shm, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
+    delegate_shm, delegate_viewporter, delegate_virtual_keyboard_manager,
+    delegate_xdg_activation, delegate_xdg_decoration,
     delegate_xdg_shell,
     desktop::{layer_map_for_output, WindowSurfaceType},
     input::{Seat, SeatHandler, SeatState},
@@ -98,6 +99,7 @@ use smithay::{
         session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shm::{ShmHandler, ShmState},
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
@@ -2488,6 +2490,11 @@ pub(crate) struct State {
     idle_notifier_state: Option<IdleNotifierState<State>>,
     // e19s02: owns the zwp_keyboard_shortcuts_inhibit_manager_v1 global.
     keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    // e28s01: owns the zwp_virtual_keyboard_manager_v1 global (wtype/OSK
+    // typing); smithay keeps the client's keymap per seat and forwards
+    // key/modifier requests to the focused wl_keyboard itself.
+    #[allow(dead_code)] // global registration is the point, like idle_inhibit_state
+    virtual_keyboard_manager_state: VirtualKeyboardManagerState,
     // e19s03: wp_alpha_modifier_v1, single-pixel buffer and
     // security-context globals (smithay-owned dispatch, eswm policy thin).
     #[allow(dead_code)] // global registration is the point, like idle_inhibit_state
@@ -2693,6 +2700,11 @@ fn new_state(
     let session_lock_state = SessionLockManagerState::new::<State, _>(dh, |_| true);
     let idle_inhibit_state = IdleInhibitManagerState::new::<State>(dh);
     let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<State>(dh);
+    // e28s01: permissive filter matches our session-lock posture
+    // (single-user compositor) — wtype is a local tool, not a
+    // stranger with a skeleton key.
+    let virtual_keyboard_manager_state =
+        VirtualKeyboardManagerState::new::<State, _>(dh, |_| true);
     let alpha_modifier_state = AlphaModifierState::new::<State>(dh);
     let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(dh);
     // e19s03: permissive filter matches our session-lock posture
@@ -2778,6 +2790,7 @@ fn new_state(
         idle_inhibitors: Vec::new(),
         idle_notifier_state: None,
         keyboard_shortcuts_inhibit_state,
+        virtual_keyboard_manager_state,
         alpha_modifier_state,
         single_pixel_buffer_state,
         security_context_state,
@@ -3302,6 +3315,8 @@ delegate_session_lock!(State);
 delegate_idle_inhibit!(State);
 delegate_idle_notify!(State);
 delegate_keyboard_shortcuts_inhibit!(State);
+// e28s01: zwp_virtual_keyboard_v1 (wtype/OSK) — smithay drives dispatch.
+delegate_virtual_keyboard_manager!(State);
 delegate_drm_syncobj!(State);
 delegate_alpha_modifier!(State);
 delegate_single_pixel_buffer!(State);
