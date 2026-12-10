@@ -77,8 +77,10 @@ the session now says who is actually hosting.
 
 ## Portal backends
 
-The GTK backend is the conservative default because it covers file choosers,
-URI opening and settings without claiming interfaces eswm has not implemented.
+File choosers, URI opening and settings go to the GTK backend. Screen
+sharing (`ScreenCast`) and portal screenshots go to the wlr backend,
+which drives eswm's `zwlr_screencopy_manager_v1` (e25) into PipeWire —
+that is what makes browser screen-share pickers offer the eswm screen.
 
 Install the shipped config:
 
@@ -87,13 +89,24 @@ install -Dm644 resources/eswm-portals.conf \
   /usr/share/xdg-desktop-portal/eswm-portals.conf
 ```
 
-You need `xdg-desktop-portal` and `xdg-desktop-portal-gtk` installed. Qt
-applications normally use the Qt portal frontend, which talks to the same
-backend; availability varies by distribution.
+You need `xdg-desktop-portal`, `xdg-desktop-portal-gtk` and, for screen
+sharing, `xdg-desktop-portal-wlr` plus a running PipeWire session
+(`pipewire` + `wireplumber`). Qt applications normally use the Qt portal
+frontend, which talks to the same backends; availability varies by
+distribution.
 
-Capture interfaces are intentionally absent from the config. A screen-share
-request gets no backend from eswm until a capture protocol exists in a later
-phase. Packaging of the config is handled separately from the compositor.
+After installing or changing the config, restart the portal services so
+they re-read it (see the stale-broker section below):
+
+```sh
+systemctl --user restart xdg-desktop-portal.service \
+  xdg-desktop-portal-wlr.service
+```
+
+Capture damage is full-frame for now (smithay 0.7 exposes no per-element
+damage rects); sharing clients re-encode whole frames. Packaging of the
+config is handled separately from the compositor (install-assets stages
+it with the session entry).
 
 ## Stale portal brokers
 
