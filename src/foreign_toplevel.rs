@@ -278,6 +278,16 @@ impl ExtForeignToplevelSync {
     pub fn identifier_for(&self, id: WindowId) -> Option<String> {
         self.entries.get(&id).map(|(handle, _)| handle.identifier())
     }
+
+    /// Reverse lookup for capture sources: which wm window does
+    /// this ext handle belong to (matched by identifier).
+    pub fn window_for_handle(&self, handle: &ForeignToplevelHandle) -> Option<WindowId> {
+        let ident = handle.identifier();
+        self.entries
+            .iter()
+            .find(|(_, (h, _))| h.identifier() == ident)
+            .map(|(id, _)| *id)
+    }
 }
 
 /// Per-resource user data: which window this handle speaks for.

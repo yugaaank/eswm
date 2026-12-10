@@ -1286,6 +1286,87 @@ impl smithay::wayland::foreign_toplevel_list::ForeignToplevelListHandler for Sta
 
 smithay::delegate_foreign_toplevel_list!(State);
 
+impl image_capture::ImageCaptureHandler for State {
+    fn image_capture_state(&mut self) -> &mut image_capture::ImageCaptureState {
+        &mut self.image_capture_state
+    }
+
+    fn capture_output_info(
+        &self,
+        output: &wayland_server::protocol::wl_output::WlOutput,
+    ) -> Option<screen_capture::CaptureOutputInfo> {
+        <State as screen_capture::ScreencopyHandler>::screencopy_output_info(self, output)
+    }
+
+    fn toplevel_window_for_handle(
+        &self,
+        handle: &smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle,
+    ) -> Option<wm::WindowId> {
+        self.ext_toplevel_sync.window_for_handle(handle)
+    }
+
+    fn toplevel_capture_size(&self, id: wm::WindowId) -> Option<(u32, u32)> {
+        // Buffer size matches capture_window_texture (target rect dims);
+        // output scale only affects stretch inside it, not the bitmap size.
+        let rect = self.wm.window(id)?.target_rect;
+        Some((rect.width.max(1), rect.height.max(1)))
+    }
+}
+
+wayland_server::delegate_global_dispatch!(
+    State: [
+        wayland_protocols::ext::image_capture_source::v1::server::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1:
+            image_capture::ImageCaptureGlobalData
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_global_dispatch!(
+    State: [
+        wayland_protocols::ext::image_capture_source::v1::server::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1:
+            image_capture::ImageCaptureGlobalData
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_global_dispatch!(
+    State: [
+        wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1:
+            image_capture::ImageCaptureGlobalData
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols::ext::image_capture_source::v1::server::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1: ()
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols::ext::image_capture_source::v1::server::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1: ()
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols::ext::image_capture_source::v1::server::ext_image_capture_source_v1::ExtImageCaptureSourceV1: image_capture::SourceData
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1: ()
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1: image_capture::SessionData
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1: image_capture::FrameData
+    ] => image_capture::ImageCaptureState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1: image_capture::CursorSessionData
+    ] => image_capture::ImageCaptureState
+);
+
 impl screen_capture::ScreencopyHandler for State {
     fn screencopy_state(&mut self) -> &mut screen_capture::ScreencopyState {
         &mut self.screencopy_state
@@ -2384,6 +2465,8 @@ pub(crate) struct State {
         smithay::wayland::foreign_toplevel_list::ForeignToplevelListState,
     /// e26s01: ext handle sync bookkeeping (one handle per window).
     ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync,
+    /// e27s01: ext image copy capture (per-window/output sources).
+    image_capture_state: image_capture::ImageCaptureState,
     /// e25s01: wlr screencopy manager (grim screenshots; dmabuf in s02).
     screencopy_state: screen_capture::ScreencopyState,
     /// e19s01: fractional-scale manager (preferred-scale hints).
@@ -2654,6 +2737,7 @@ fn new_state(
     let ext_foreign_toplevel_list_state =
         smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<State>(dh);
     let screencopy_state = screen_capture::ScreencopyState::new::<State>(dh);
+    let image_capture_state = image_capture::ImageCaptureState::new::<State>(dh);
     let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
     let relative_pointer_state = RelativePointerManagerState::new::<State>(dh);
@@ -2708,6 +2792,7 @@ fn new_state(
         ext_foreign_toplevel_list_state,
         ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync::default(),
         screencopy_state,
+        image_capture_state,
         fractional_scale_state,
         cursor_shape_state,
         relative_pointer_state,

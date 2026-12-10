@@ -1459,16 +1459,48 @@ fn execute_capture_inner<'a>(
     elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
     capture: &crate::screen_capture::PendingCapture,
 ) -> Result<crate::screen_capture::CaptureFlags, String> {
-    let dmabuf = smithay::wayland::dmabuf::get_dmabuf(&capture.buffer).ok();
-    match (capture.dmabuf_format, dmabuf) {
-        (Some(_), Some(dmabuf)) => render_dmabuf_capture(renderer, elements, capture, dmabuf),
+    execute_buffer_capture(
+        renderer,
+        elements,
+        capture.mode_size,
+        capture.geometry,
+        capture.overlay_cursor,
+        capture.dmabuf_format,
+        &capture.buffer,
+    )
+}
+
+/// Shared shm/dmabuf execution for screencopy and ext-image-copy
+/// output captures: dmabuf direct-draw when offered and the
+/// client buffer is dmabuf, shm readback otherwise, dmabuf on a
+/// shm-only capture fails.
+fn execute_buffer_capture<'a>(
+    renderer: &mut UdevRenderer<'a>,
+    elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
+    mode_size: (u32, u32),
+    geometry: crate::screen_capture::CaptureGeometry,
+    overlay_cursor: bool,
+    dmabuf_format: Option<u32>,
+    buffer: &wayland_server::protocol::wl_buffer::WlBuffer,
+) -> Result<crate::screen_capture::CaptureFlags, String> {
+    let dmabuf = smithay::wayland::dmabuf::get_dmabuf(buffer).ok();
+    match (dmabuf_format, dmabuf) {
+        (Some(announced), Some(dmabuf)) => render_dmabuf_capture(
+            renderer,
+            elements,
+            mode_size,
+            geometry,
+            overlay_cursor,
+            dmabuf,
+            announced,
+        ),
         (Some(_), None) => {
-            render_shm_capture(renderer, elements, capture)?;
+            render_shm_capture(renderer, elements, mode_size, geometry, overlay_cursor, buffer)?;
             Ok(crate::screen_capture::capture_flags(false))
         }
         (None, Some(_)) => Err("dmabuf buffer on shm-only (region) capture".to_string()),
         (None, None) => {
-            render_shm_capture(renderer, elements, capture)?;
+            render_shm_capture(renderer, elements, mode_size, geometry, overlay_cursor, buffer)?;
             Ok(crate::screen_capture::capture_flags(false))
         }
     }
@@ -1493,14 +1525,14 @@ fn capture_elements<'a>(
 fn render_dmabuf_capture<'a>(
     renderer: &mut UdevRenderer<'a>,
     elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
-    capture: &crate::screen_capture::PendingCapture,
+    mode_size: (u32, u32),
+    geometry: crate::screen_capture::CaptureGeometry,
+    overlay_cursor: bool,
     dmabuf: &Dmabuf,
+    announced: u32,
 ) -> Result<crate::screen_capture::CaptureFlags, String> {
     use smithay::backend::allocator::Buffer as _;
     use smithay::backend::renderer::Renderer as _;
-    let announced = capture
-        .dmabuf_format
-        .expect("dmabuf path implies an offered format");
     let format = dmabuf.format();
     if format.code as u32 != announced {
         return Err(format!(
@@ -1509,12 +1541,10 @@ fn render_dmabuf_capture<'a>(
         ));
     }
     let size = dmabuf.size();
-    if size.w.max(0) as u32 != capture.geometry.width
-        || size.h.max(0) as u32 != capture.geometry.height
-    {
+    if size.w.max(0) as u32 != geometry.width || size.h.max(0) as u32 != geometry.height {
         return Err(format!(
             "dmabuf size mismatch: buffer {}x{}, announced {}x{}",
-            size.w, size.h, capture.geometry.width, capture.geometry.height
+            size.w, size.h, geometry.width, geometry.height
         ));
     }
     // Import on the inner GLES renderer (MultiTexture has no Bind
@@ -1524,11 +1554,8 @@ fn render_dmabuf_capture<'a>(
         gl.import_dmabuf(dmabuf, None)
     }
     .map_err(|e| format!("dmabuf import: {e:?}"))?;
-    let target_size = Size::<i32, Physical>::from((
-        capture.mode_size.0 as i32,
-        capture.mode_size.1 as i32,
-    ));
-    let filtered = capture_elements(elements, capture.overlay_cursor);
+    let target_size = Size::<i32, Physical>::from((mode_size.0 as i32, mode_size.1 as i32));
+    let filtered = capture_elements(elements, overlay_cursor);
     {
         let mut target = renderer
             .bind(&mut tex)
@@ -1552,10 +1579,13 @@ fn render_dmabuf_capture<'a>(
 fn render_shm_capture<'a>(
     renderer: &mut UdevRenderer<'a>,
     elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
-    capture: &crate::screen_capture::PendingCapture,
+    mode_size: (u32, u32),
+    geometry: crate::screen_capture::CaptureGeometry,
+    overlay_cursor: bool,
+    buffer: &wayland_server::protocol::wl_buffer::WlBuffer,
 ) -> Result<(), String> {
     use smithay::backend::renderer::Renderer as _;
-    let (mode_w, mode_h) = capture.mode_size;
+    let (mode_w, mode_h) = mode_size;
     let size = Size::<i32, Physical>::from((mode_w as i32, mode_h as i32));
     let mut tex = {
         let gl = renderer.gl_renderer();
@@ -1566,7 +1596,7 @@ fn render_shm_capture<'a>(
         )
     }
     .map_err(|e| format!("offscreen create: {e:?}"))?;
-    let filtered = capture_elements(elements, capture.overlay_cursor);
+    let filtered = capture_elements(elements, overlay_cursor);
     {
         let mut target = renderer
             .bind(&mut tex)
@@ -1584,14 +1614,23 @@ fn render_shm_capture<'a>(
             .finish()
             .map_err(|e| format!("capture finish: {e:?}"))?;
     }
-    let geom = capture.geometry;
     let gl = renderer.gl_renderer();
     let region = Rectangle::<i32, smithay::utils::Buffer>::new(
-        Point::from((geom.phys_x as i32, geom.phys_y as i32)),
-        Size::from((geom.width as i32, geom.height as i32)),
+        Point::from((geometry.phys_x as i32, geometry.phys_y as i32)),
+        Size::from((geometry.width as i32, geometry.height as i32)),
     );
+    write_shm_from_texture(gl, &tex, region, buffer, geometry)
+}
+
+fn write_shm_from_texture(
+    gl: &mut GlesRenderer,
+    tex: &GlesTexture,
+    region: Rectangle<i32, smithay::utils::Buffer>,
+    buffer: &wayland_server::protocol::wl_buffer::WlBuffer,
+    geom: crate::screen_capture::CaptureGeometry,
+) -> Result<(), String> {
     let mapping = gl
-        .copy_texture(&tex, region, Fourcc::Argb8888)
+        .copy_texture(tex, region, Fourcc::Argb8888)
         .map_err(|e| format!("capture readback: {e:?}"))?;
     // No row reversal: smithay renders FBO targets pre-flipped, so
     // readback rows are already top-down (grim UAT proved reversing
@@ -1600,7 +1639,7 @@ fn render_shm_capture<'a>(
         .map_texture(&mapping)
         .map_err(|e| format!("capture map: {e:?}"))?;
     use smithay::wayland::shm::with_buffer_contents_mut;
-    with_buffer_contents_mut(&capture.buffer, |ptr, len, data| {
+    with_buffer_contents_mut(buffer, |ptr, len, data| {
         if data.width as u32 != geom.width
             || data.height as u32 != geom.height
             || data.stride as u32 != geom.stride
@@ -1626,6 +1665,145 @@ fn render_shm_capture<'a>(
         )
     })
     .map_err(|e| format!("shm access: {e:?}"))?
+}
+
+/// e27s01: execute one ext-image-copy capture whose source is an
+/// output — same paths as screencopy, image-copy completion events.
+fn execute_image_output<'a>(
+    renderer: &mut UdevRenderer<'a>,
+    elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
+    capture: &crate::image_capture::PendingImageCapture,
+    mode_size: (u32, u32),
+    overlay_cursor: bool,
+    transform_normal: bool,
+    dmabuf_format: Option<u32>,
+) {
+    if !transform_normal {
+        crate::image_capture::fail_image_capture_constraints(capture);
+        return;
+    }
+    let timestamp = std::time::SystemTime::now();
+    match execute_buffer_capture(
+        renderer,
+        elements,
+        mode_size,
+        capture.geometry,
+        overlay_cursor,
+        dmabuf_format,
+        &capture.buffer,
+    ) {
+        Ok(_) => crate::image_capture::complete_image_capture(capture, timestamp),
+        Err(err) => {
+            warn!("image capture failed: {err}");
+            crate::image_capture::fail_image_capture_unknown(capture);
+        }
+    }
+}
+
+/// e27s01: execute one toplevel capture — render only that
+/// window's surface tree (content, no decorations) into the
+/// client buffer, dmabuf direct-draw or shm via the close-snapshot
+/// capture texture.
+fn execute_image_toplevel(
+    renderer: &mut UdevRenderer<'_>,
+    ws: &WlSurface,
+    target_rect: wm::Rect,
+    xdg_offset: (i32, i32),
+    fill_scale: (f64, f64),
+    capture: &crate::image_capture::PendingImageCapture,
+) {
+    let timestamp = std::time::SystemTime::now();
+    match render_toplevel_capture(renderer, ws, target_rect, xdg_offset, fill_scale, capture) {
+        Ok(()) => crate::image_capture::complete_image_capture(capture, timestamp),
+        Err(err) => {
+            warn!("image capture failed: {err}");
+            crate::image_capture::fail_image_capture_unknown(capture);
+        }
+    }
+}
+
+fn render_toplevel_capture(
+    renderer: &mut UdevRenderer<'_>,
+    ws: &WlSurface,
+    target_rect: wm::Rect,
+    xdg_offset: (i32, i32),
+    fill_scale: (f64, f64),
+    capture: &crate::image_capture::PendingImageCapture,
+) -> Result<(), String> {
+    use smithay::backend::allocator::Buffer as _;
+    use smithay::backend::renderer::Renderer as _;
+    use smithay::backend::renderer::Texture as _;
+    let geom = capture.geometry;
+    if let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(&capture.buffer) {
+        if dmabuf.format().code as u32 != crate::image_capture::DMABUF_FORMAT_XRGB8888 {
+            return Err(format!(
+                "dmabuf format mismatch: buffer {:?}, announced XR24",
+                dmabuf.format().code
+            ));
+        }
+        let size = dmabuf.size();
+        if size.w.max(0) as u32 != geom.width || size.h.max(0) as u32 != geom.height {
+            return Err(format!(
+                "dmabuf size mismatch: buffer {}x{}, announced {}x{}",
+                size.w, size.h, geom.width, geom.height
+            ));
+        }
+        let ox = -(xdg_offset.0 as f64 * fill_scale.0).round() as i32;
+        let oy = -(xdg_offset.1 as f64 * fill_scale.1).round() as i32;
+        let stretch = Scale { x: fill_scale.0, y: fill_scale.1 };
+        let gl = renderer.gl_renderer();
+        let tree_elements: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
+            gl,
+            ws,
+            (ox, oy),
+            stretch,
+            1.0,
+            Kind::Unspecified,
+        );
+        if tree_elements.is_empty() {
+            return Err("window has no surface elements".to_string());
+        }
+        let mut tex = gl
+            .import_dmabuf(dmabuf, None)
+            .map_err(|e| format!("dmabuf import: {e:?}"))?;
+        let target_size =
+            Size::<i32, Physical>::from((geom.width as i32, geom.height as i32));
+        {
+            let mut target = gl
+                .bind(&mut tex)
+                .map_err(|e| format!("dmabuf bind: {e:?}"))?;
+            let mut frame = gl
+                .render(&mut target, target_size, Transform::Normal)
+                .map_err(|e| format!("dmabuf render: {e:?}"))?;
+            let damage = [Rectangle::from_size(target_size)];
+            frame
+                .clear(Color32F::new(0.6, 0.6, 0.6, 1.0), &damage)
+                .map_err(|e| format!("dmabuf clear: {e:?}"))?;
+            draw_render_elements(&mut frame, 1.0, &tree_elements, &damage)
+                .map_err(|e| format!("dmabuf draw: {e:?}"))?;
+            let _sync_point = frame
+                .finish()
+                .map_err(|e| format!("dmabuf finish: {e:?}"))?;
+        }
+        return Ok(());
+    }
+    let tex = capture_window_texture(renderer, ws, target_rect, xdg_offset, fill_scale)
+        .ok_or_else(|| "window capture texture unavailable".to_string())?;
+    if tex.width() != geom.width || tex.height() != geom.height {
+        return Err(format!(
+            "capture texture size mismatch: {}x{}, announced {}x{}",
+            tex.width(),
+            tex.height(),
+            geom.width,
+            geom.height
+        ));
+    }
+    let gl = renderer.gl_renderer();
+    let region = Rectangle::<i32, smithay::utils::Buffer>::new(
+        Point::from((0, 0)),
+        Size::from((geom.width as i32, geom.height as i32)),
+    );
+    write_shm_from_texture(gl, &tex, region, &capture.buffer, geom)
 }
 
 fn capture_window_texture(
@@ -7055,6 +7233,52 @@ impl State {
             .take_ready_for_output(&output.name().to_string());
         for capture in ready_captures {
             execute_capture(&mut renderer, &elements, &capture);
+        }
+        // e27s01: ext-image-copy captures ride the same frame
+        // (output sources) or their window's own tree (toplevels).
+        let image_captures = self.image_capture_state.take_pending();
+        for capture in image_captures {
+            match capture.kind {
+                crate::image_capture::PendingKind::Output {
+                    mode_size,
+                    overlay_cursor,
+                    transform_normal,
+                    dmabuf_format,
+                } => execute_image_output(
+                    &mut renderer,
+                    &elements,
+                    &capture,
+                    mode_size,
+                    overlay_cursor,
+                    transform_normal,
+                    dmabuf_format,
+                ),
+                crate::image_capture::PendingKind::Toplevel { window_id } => {
+                    let resolved = (|| {
+                        let window = self.wm.window(window_id)?;
+                        let tl = self.toplevels.get(&window_id)?;
+                        Some((
+                            tl.wl_surface().clone(),
+                            window.target_rect,
+                            window.xdg_offset,
+                            window.fill_scale,
+                        ))
+                    })();
+                    match resolved {
+                        Some((ws, target_rect, xdg_offset, fill_scale)) => {
+                            execute_image_toplevel(
+                                &mut renderer,
+                                &ws,
+                                target_rect,
+                                xdg_offset,
+                                fill_scale,
+                                &capture,
+                            );
+                        }
+                        None => crate::image_capture::fail_image_capture_stopped(&capture),
+                    }
+                }
+            }
         }
 
         let device_backend = match udev.backends.get_mut(&node) {
