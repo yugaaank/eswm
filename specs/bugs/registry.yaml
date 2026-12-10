@@ -1427,3 +1427,33 @@ bug-2026-12-10-flip-stuck-on-switch:
     the e24 close-out batch: rapid switching incl. empty
     workspaces, worst switch paint ~200 ms, log shows flip-stuck
     clears at ~150-200 ms.
+bug-2026-12-10-helium-dmabuf-import:
+  id: bug-2026-12-10-helium-dmabuf-import
+  title: Helium video dmabufs fail EGLImage import per buffer — lag, log spam, 24 GB RSS
+  severity: high
+  status: open
+  reported_by: operator
+  date: "2026-12-10"
+  file: specs/bugs/BUG-2026-12-10-HELIUM-DMABUF-IMPORT.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-10-HELIUM-DMABUF-IMPORT.md
+  description: |
+    Helium (Chromium) on NVIDIA renderD129 plays video whose dmabufs
+    fail eglCreateImageKHR BAD_MATCH on import through eswm's
+    renderer: 34,320 failed imports (137k log lines) from 11:42Z,
+    frame spikes to 1706 ms, eswm VmRSS 24.3 GB. Probe cache is
+    per-(surface,buffer) and clears wholesale at 1024 entries, so
+    rotating video buffers re-probe forever; each failure skips
+    the surface for that buffer and stalls the frame.
+  fix_plan: |
+    Signature-keyed bad cache (surface, format, modifier),
+    per-surface probe backoff after consecutive failures, FIFO
+    eviction instead of wholesale clears, log format/modifier on
+    failure. Workaround to test: Helium on Intel iGPU so dmabufs
+    are same-device as eswm scanout.
+  verify: |
+    Unit tests for signature/backoff decisions; full preflight;
+    operator UAT: 5 min Helium video, no >100 ms frame spikes,
+    ~zero import-failure lines after first per signature, stable
+    eswm RSS.
