@@ -414,6 +414,29 @@ mod tests {
                 .is_none(),
             "a frame spanning the full height gets no vertical shadow band, whatever its namespace"
         );
+
+        // Drawer reservoirs: surface is sized to the tallest the
+        // panel can ever get (tacit sidebarRight: screen minus the
+        // bar band), anchored under the bar to the bottom edge,
+        // with the visible panel animating inside it. A shadow
+        // around the reservoir bands the whole vertical screen.
+        let drawer_reservoir = Rect { x: 1520, y: 40, width: 400, height: 1040 };
+        assert!(
+            layer_shadow_geometry(drawer_reservoir, output, "somedrawer", &[], true, 20, (0, 8))
+                .is_none(),
+            "a near-full-height drawer reservoir touching the bottom gets no shadow band"
+        );
+        let floating_tall_panel = Rect { x: 1400, y: 100, width: 400, height: 900 };
+        assert!(
+            layer_shadow_geometry(floating_tall_panel, output, "somedrawer", &[], true, 20, (0, 8))
+                .is_some(),
+            "a tall panel floating clear of both edges still earns its shadow"
+        );
+        let drawer_460 = Rect { x: 1400, y: 48, width: 340, height: 472 };
+        assert!(
+            layer_shadow_geometry(drawer_460, output, "somedrawer", &[], true, 20, (0, 8)).is_some(),
+            "a genuinely short drawer (460 px class) still earns its shadow"
+        );
         assert!(
             layer_shadow_geometry(bar, output, "somepanel", &[], true, 20, (0, 8)).is_some(),
             "a full-width short bar still earns its shadow"
