@@ -78,5 +78,7 @@ session shows zero flip-stuck lines and zero watch-reload failures.
    e24 in `epic.yaml`, `release-plan.yaml`, `execution-status.yaml`.
 3. [x] Close the registry bugs (game-freeze, glass-stacking,
    stack-order, reload-autostart, flip-stuck-on-switch).
-4. [ ] Fast-forward `main` to the branch tip; push only on separate
-   operator authorisation (CI is manual-trigger only).
+4. [x] Fast-forwarded `main` d6d859b..9066820 on 2026-12-10;
+   post-merge gates green. Push still pending separate operator
+   authorisation (CI is manual-trigger only); `/usr/bin/eswm`
+   install pending operator sudo (release binary built).
