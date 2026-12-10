@@ -103,6 +103,16 @@ systemctl --user restart xdg-desktop-portal.service \
   xdg-desktop-portal-wlr.service
 ```
 
+Login race: if the wlr backend starts before eswm's socket exists it
+crash-loops on `failed to connect to display` and hits systemd's start
+limit, after which share requests fail instantly ("shared connection
+ended before even starting" in Discord clients). Recover with:
+
+```sh
+systemctl --user reset-failed xdg-desktop-portal-wlr.service
+systemctl --user start xdg-desktop-portal-wlr.service
+```
+
 Capture damage is full-frame for now (smithay 0.7 exposes no per-element
 damage rects); sharing clients re-encode whole frames. Packaging of the
 config is handled separately from the compositor (install-assets stages
