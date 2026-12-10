@@ -48,8 +48,8 @@ use smithay::{
             gles::{GlesFrame, GlesRenderer, GlesTexture},
             multigpu::{gbm::GbmGlesBackend, GpuManager, MultiRenderer},
             utils::{draw_render_elements, CommitCounter, DamageSet, OpaqueRegions},
-            Bind, Color32F, Frame as _, ImportAll, ImportDma, ImportEgl, ImportMem, Offscreen,
-            Renderer,
+            Bind, Color32F, ExportMem, Frame as _, ImportAll, ImportDma, ImportEgl, ImportMem,
+            Offscreen, Renderer, TextureMapping,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
@@ -1434,6 +1434,114 @@ fn snapshot_shared_backdrop(
         let _sync_point = frame.finish().ok()?;
     }
     Some(tex)
+}
+
+/// e25s01: draw this frame's elements into one pending screencopy
+/// capture's shm buffer, then complete the protocol exchange. Any
+/// failure answers `failed` — a screenshot must never wedge the
+/// frame it rode in on. (No fence waits: same-context ordering,
+/// sync point kept alive to block end, like the snapshots above.)
+fn execute_shm_capture<'a>(
+    renderer: &mut UdevRenderer<'a>,
+    elements: &[EswmRenderElements<UdevRenderer<'a>>],
+    capture: &crate::screen_capture::PendingCapture,
+) {
+    let timestamp = std::time::SystemTime::now();
+    match render_shm_capture(renderer, elements, capture) {
+        Ok(()) => crate::screen_capture::complete_capture(capture, timestamp),
+        Err(err) => {
+            warn!("screencopy capture failed: {err}");
+            crate::screen_capture::fail_capture(capture);
+        }
+    }
+}
+
+fn render_shm_capture<'a>(
+    renderer: &mut UdevRenderer<'a>,
+    elements: &[EswmRenderElements<UdevRenderer<'a>>],
+    capture: &crate::screen_capture::PendingCapture,
+) -> Result<(), String> {
+    use smithay::backend::renderer::Renderer as _;
+    let (mode_w, mode_h) = capture.mode_size;
+    let size = Size::<i32, Physical>::from((mode_w as i32, mode_h as i32));
+    let mut tex = {
+        let gl = renderer.gl_renderer();
+        Offscreen::<GlesTexture>::create_buffer(
+            gl,
+            Fourcc::Abgr8888,
+            Size::<i32, smithay::utils::Buffer>::from((mode_w as i32, mode_h as i32)),
+        )
+    }
+    .map_err(|e| format!("offscreen create: {e:?}"))?;
+    // Cursor element joins the capture only when the client asked
+    // for overlay; otherwise the screenshot is what was behind it.
+    let filtered: Vec<&EswmRenderElements<UdevRenderer<'a>>> = elements
+        .iter()
+        .filter(|e| capture.overlay_cursor || !matches!(e, EswmRenderElements::Cursor(_)))
+        .collect();
+    {
+        let mut target = renderer
+            .bind(&mut tex)
+            .map_err(|e| format!("offscreen bind: {e:?}"))?;
+        let mut frame = renderer
+            .render(&mut target, size, Transform::Normal)
+            .map_err(|e| format!("offscreen render: {e:?}"))?;
+        let damage = [Rectangle::from_size(size)];
+        frame
+            .clear(Color32F::new(0.6, 0.6, 0.6, 1.0), &damage)
+            .map_err(|e| format!("capture clear: {e:?}"))?;
+        draw_render_elements(&mut frame, 1.0, &filtered, &damage)
+            .map_err(|e| format!("capture draw: {e:?}"))?;
+        let _sync_point = frame
+            .finish()
+            .map_err(|e| format!("capture finish: {e:?}"))?;
+    }
+    let geom = capture.geometry;
+    let gl = renderer.gl_renderer();
+    let region = Rectangle::<i32, smithay::utils::Buffer>::new(
+        Point::from((geom.phys_x as i32, geom.phys_y as i32)),
+        Size::from((geom.width as i32, geom.height as i32)),
+    );
+    let mapping = gl
+        .copy_texture(&tex, region, Fourcc::Argb8888)
+        .map_err(|e| format!("capture readback: {e:?}"))?;
+    let flipped = mapping.flipped();
+    let pixels = gl
+        .map_texture(&mapping)
+        .map_err(|e| format!("capture map: {e:?}"))?;
+    use smithay::wayland::shm::with_buffer_contents_mut;
+    with_buffer_contents_mut(&capture.buffer, |ptr, len, data| {
+        if data.width as u32 != geom.width
+            || data.height as u32 != geom.height
+            || data.stride as u32 != geom.stride
+            || data.format != wayland_server::protocol::wl_shm::Format::Argb8888
+        {
+            return Err(format!(
+                "shm buffer mismatch: {}x{} stride {} format {:?}, announced {}x{} stride {} argb8888",
+                data.width, data.height, data.stride, data.format, geom.width, geom.height,
+                geom.stride
+            ));
+        }
+        let row_bytes = geom.width as usize * 4;
+        let needed = data.offset as usize
+            + geom.stride as usize * (geom.height as usize - 1)
+            + row_bytes;
+        if needed > len {
+            return Err(format!("shm pool too small: need {needed}, have {len}"));
+        }
+        // SAFETY: bounds checked above; ptr/len valid for the
+        // callback duration per with_buffer_contents_mut contract.
+        unsafe {
+            for row in 0..geom.height as usize {
+                let src_row = if flipped { geom.height as usize - 1 - row } else { row };
+                let src = pixels.as_ptr().add(src_row * row_bytes);
+                let dst = ptr.add(data.offset as usize + row * geom.stride as usize);
+                std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+            }
+        }
+        Ok(())
+    })
+    .map_err(|e| format!("shm access: {e:?}"))?
 }
 
 fn capture_window_texture(
@@ -6696,6 +6804,17 @@ impl State {
             ) {
                 elements.push(EswmRenderElements::Cursor(primed));
             }
+        }
+
+        // e25s01: screencopy captures ride this frame's element list
+        // (drawn into client buffers before the scanout submit).
+        // Empty queue is one vec partition — the common case stays
+        // free; screenshots are rare, frames are not.
+        let ready_captures = self
+            .screencopy_state
+            .take_ready_for_output(&output.name().to_string());
+        for capture in ready_captures {
+            execute_shm_capture(&mut renderer, &elements, &capture);
         }
 
         let device_backend = match udev.backends.get_mut(&node) {

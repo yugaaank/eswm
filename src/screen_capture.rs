@@ -27,9 +27,6 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 /// negotiation in s01 finishes with `buffer_done`, dmabuf lands in s02).
 pub const SCREENCOPY_VERSION: u32 = 3;
 
-/// The one format s01 announces: argb8888 shm, tight stride
-/// (`wl_shm::Format::Argb8888` at the protocol boundary).
-
 /// Pending captures per output before new frames answer `failed`.
 /// A recording client holds one in flight; four leaves room for a
 /// screenshot on top without letting a stuck client queue forever.
@@ -143,7 +140,6 @@ struct FrameRecord {
 /// One capture handed to the render hook for execution.
 pub struct PendingCapture {
     pub frame: ZwlrScreencopyFrameV1,
-    pub output_name: String,
     /// Full output physical size (offscreen target size).
     pub mode_size: (u32, u32),
     pub geometry: CaptureGeometry,
@@ -213,7 +209,6 @@ impl ScreencopyState {
                 };
                 ready.push(PendingCapture {
                     frame: record.frame,
-                    output_name: record.output_name,
                     mode_size: record.mode_size,
                     geometry: record.geometry,
                     overlay_cursor: record.overlay_cursor,
