@@ -1457,3 +1457,31 @@ bug-2026-12-10-helium-dmabuf-import:
     operator UAT: 5 min Helium video, no >100 ms frame spikes,
     ~zero import-failure lines after first per signature, stable
     eswm RSS.
+bug-2026-12-10-cross-gpu-dmabuf:
+  id: bug-2026-12-10-cross-gpu-dmabuf
+  title: Cross-GPU dmabuf imports warn-stall per video frame (tearing, square corners)
+  severity: medium
+  status: open
+  reported_by: operator
+  date: "2026-12-10"
+  file: specs/bugs/BUG-2026-12-10-CROSS-GPU-DMABUF.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-10-CROSS-GPU-DMABUF.md
+  description: |
+    Helium (NVIDIA dmabufs) and GTK windows tear during video and
+    lose eswm's corner radius. Probe warns are zero post-fix, but
+    smithay draw-path imports keep failing BAD_MATCH (~3/s):
+    client dmabufs carry no node hint, so MultiRenderer tries the
+    Intel render node first (eglCreateImageKHR BAD_MATCH + stall),
+    then falls back to the NVIDIA source node plus a cross-GPU
+    texture copy — per fresh buffer, every frame.
+  fix_plan: |
+    Seed Dmabuf node hint in surface_buffer_import_bad from the
+    plane fd device (fstat dev_t matched to seat GPU nodes) via
+    Dmabuf::set_node before first import; leave unset if unknown.
+    Workaround: Helium on Intel iGPU (DRI_PRIME=0).
+  verify: |
+    Unit test fd->node matching; full preflight; operator UAT:
+    5 min Helium video, ~zero BAD_MATCH lines, no import spikes,
+    corners rounded at native res, stable RSS.
