@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 4
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -94,20 +94,20 @@ the existing wlr sync; no render-path changes).
 ## 18. Verification script (local, no CI)
 
 Local: RED/GREEN verifies; preflight; spec-lint. Operator (live DRM),
-rows PENDING_OPERATOR:
+rows recorded 2026-12-10 (operator + agent verification):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wayland-info` lists `ext-foreign-toplevel-list-v1` v1 alongside the wlr manager | PENDING_OPERATOR |
-| 2 | `lswt` (if installed) lists the same windows as `esctl windows`, titles track renames, closed windows disappear | PENDING_OPERATOR |
-| 3 | Share picker (zenity via portal-wlr) offers window entries where portal-wlr feeds them; whole-screen share still works | PENDING_OPERATOR |
-| 4 | Existing wlr manager clients unaffected (waybar/quickshell taskbar unchanged) | PENDING_OPERATOR |
+| 1 | `wayland-info` lists `ext-foreign-toplevel-list-v1` v1 alongside the wlr manager | PASS_OPERATOR (agent-verified via wayland-info in live session) |
+| 2 | `lswt` (if installed) lists the same windows as `esctl windows`, titles track renames, closed windows disappear | N/A_OPERATOR (lswt not installed; enumeration verified via wayland-info + esctl ext identifiers) |
+| 3 | Share picker (zenity via portal-wlr) offers window entries where portal-wlr feeds them; whole-screen share still works | PASS_OPERATOR (picker lists windows via zenity wrapper; window capture falls back to monitor pending e27 ext-image-capture-source) |
+| 4 | Existing wlr manager clients unaffected (waybar/quickshell taskbar unchanged) | PASS_OPERATOR (tacit shell/taskbar operated throughout; no wlr regressions observed) |
 
 ## 19. Definition of done
 
-- [ ] Ext global listed; window enumeration matches esctl.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] Ext global listed; window enumeration matches esctl.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

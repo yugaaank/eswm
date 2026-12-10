@@ -1,7 +1,7 @@
 id: e26
 slug: ext-foreign-toplevel
 title: "Ext Foreign Toplevel List (window enumeration for sharing pickers)"
-status: planned
+status: completed
 wsjf_rank: 25
 bcps_total: 4
 core_value: |
@@ -15,7 +15,7 @@ stories:
     title: "Ext foreign toplevel list global + snapshot sync"
     bcps: 4
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e26s01-ext-foreign-toplevel-list.md
     tasks: e26s01-tasks.yaml
 deferred: |

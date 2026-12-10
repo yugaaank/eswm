@@ -302,7 +302,7 @@ epics:
     slug: ext-foreign-toplevel
     title: "Ext Foreign Toplevel List (window enumeration for sharing pickers)"
     wsjf_rank: 25
-    status: planned
+    status: completed
     stories: []
     description: |
       Advertise ext-foreign-toplevel-list-v1 (smithay state) synced
