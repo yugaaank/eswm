@@ -30,6 +30,7 @@ Preflight verified 2026-12-10: clippy baseline warnings only,
 | A1 | Edit a simple value (e.g. inner_gap) in config.lua, save: applies within ~1 s, no restart, no reload bind | PENDING_OPERATOR |
 | A2 | Break the syntax, save: previous config keeps running (windows/binds unchanged) | PENDING_OPERATOR |
 | A3 | Fix the file, save: new config applies | PENDING_OPERATOR |
+| A4 | Repeat saves: tacit-shell autostarts exactly once per session (BUG-2026-12-10-RELOAD-AUTOSTART, fixed `dd6e856`; reloads must not re-run top-level autostart spawns) | PENDING_OPERATOR |
 
 ## B. e24s02t3 — error banner (spec §18)
 
