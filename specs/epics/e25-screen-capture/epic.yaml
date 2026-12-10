@@ -24,7 +24,7 @@ stories:
     title: "Dmabuf screencopy v3 (recording, zero-copy)"
     bcps: 5
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e25s02-dmabuf-screencopy.md
     tasks: e25s02-tasks.yaml
   - id: e25s03

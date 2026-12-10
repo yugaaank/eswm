@@ -2,14 +2,14 @@ spec: specs/epics/e25-screen-capture/e25s02-dmabuf-screencopy.md
 story_id: e25s02
 title: 'Dmabuf screencopy v3 (recording, zero-copy)'
 bcps: 5
-status: in_progress
+status: completed
 tasks:
 - id: e25s02t1
   description: 'RED: dmabuf_format_for truth table — full+normal+advertised yields XRGB8888, region yields None, rotated yields None, output without dmabuf yields None'
   verify: cargo test --bin eswm screen_capture
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e25-screen-capture, screencopy-dmabuf, tdd-red]
@@ -36,7 +36,7 @@ tasks:
   verify: 'verify-script: specs/epics/e25-screen-capture/e25s02-dmabuf-screencopy.md §18'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e25-screen-capture, screencopy-dmabuf, uat]
@@ -45,7 +45,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e25-screen-capture, screencopy-dmabuf, preflight]

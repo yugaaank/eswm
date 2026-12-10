@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -113,20 +113,20 @@ the pending-empty fast path and execution failure → `failed`.
 ## 18. Verification script (local, no CI)
 
 Local: RED/GREEN verifies; preflight; spec-lint. Operator (live DRM),
-rows PENDING_OPERATOR:
+rows PASS_OPERATOR (operator-confirmed 2026-12-10):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wf-recorder -f /tmp/rec.mp4` records several seconds while you interact; video plays right-way-up with correct content | PENDING_OPERATOR |
-| 2 | Session stays responsive during recording (no freeze, cursor/input normal) | PENDING_OPERATOR |
-| 3 | grim full + region screenshots still work (shm regression) | PENDING_OPERATOR |
-| 4 | Recording stops cleanly (Ctrl-C) and the file is playable; compositor log shows no capture failures beyond at most the first negotiation | PENDING_OPERATOR |
+| 1 | `wf-recorder -f /tmp/rec.mp4` records several seconds while you interact; video plays right-way-up with correct content | PASS_OPERATOR |
+| 2 | Session stays responsive during recording (no freeze, cursor/input normal) | PASS_OPERATOR |
+| 3 | grim full + region screenshots still work (shm regression) | PASS_OPERATOR |
+| 4 | Recording stops cleanly (Ctrl-C) and the file is playable; compositor log shows no capture failures beyond at most the first negotiation | PASS_OPERATOR |
 
 ## 19. Definition of done
 
-- [ ] wf-recorder video correct on live session.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] wf-recorder video correct on live session.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 
