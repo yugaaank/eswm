@@ -2,7 +2,7 @@ spec: specs/epics/e24-live-config-reload/e24s02-error-banner.md
 story_id: e24s02
 title: 'On-screen config error banner'
 bcps: 4
-status: pending
+status: in_progress
 tasks:
 - id: e24s02t1
   description: 'RED: banner_font tests — charset coverage, sanitize (uppercase, unknown -> ?), truncation to output width, pixel buffer dims with red corners and white glyph pixels'
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e24-live-config-reload, error-banner, preflight]

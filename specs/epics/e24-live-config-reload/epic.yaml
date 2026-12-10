@@ -23,6 +23,6 @@ stories:
     title: "On-screen config error banner"
     bcps: 4
     delta: ADDED
-    status: pending
+    status: in_progress
     spec: e24s02-error-banner.md
     tasks: e24s02-tasks.yaml
