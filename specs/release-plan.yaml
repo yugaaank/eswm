@@ -310,3 +310,17 @@ epics:
       manager, so portal-wlr and other ext-aware clients can
       enumerate windows for per-window screen sharing. Deferred:
       ext-image-capture-source window capture, native picker dialog.
+
+  - id: e27
+    slug: image-capture
+    title: "Ext Image Capture (per-window screen sharing)"
+    wsjf_rank: 26
+    status: planned
+    stories: []
+    description: |
+      Advertise ext-image-capture-source (output + foreign-toplevel
+      sources) and ext-image-copy-capture sessions over the e25
+      screencopy execution engine, so portal-wlr can capture a
+      single window (picker enumerates since e26) instead of
+      falling back to the whole monitor. Deferred: pointer cursor
+      metadata session (s02), own portal backend/dialog (COSMIC-style).

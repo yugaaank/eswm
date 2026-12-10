@@ -1,0 +1,31 @@
+id: e27
+slug: image-capture
+title: "Ext Image Capture (per-window screen sharing)"
+status: planned
+wsjf_rank: 26
+bcps_total: 8
+core_value: |
+  Window-level screen sharing: advertise ext-image-capture-source
+  (output + foreign-toplevel sources) and ext-image-copy-capture
+  sessions on top of the e25 screencopy execution engine, so
+  portal-wlr can capture a single window (picker shows windows
+  since e26) instead of falling back to the whole monitor.
+  COSMIC/Hyprland parity path.
+stories:
+  - id: e27s01
+    title: "Capture sources + sessions (output & toplevel, shm/dmabuf)"
+    bcps: 5
+    delta: ADDED
+    status: in_progress
+    spec: e27s01-image-capture-sources.md
+    tasks: e27s01-tasks.yaml
+  - id: e27s02
+    title: "Pointer cursor session (metadata cursor mode)"
+    bcps: 3
+    delta: ADDED
+    status: planned
+    spec: e27s02-cursor-session.md
+    tasks: e27s02-tasks.yaml
+deferred: |
+  Own portal backend + thumbnail dialog (COSMIC-style); restore
+  tokens are portal-wlr/frontend handled once sources exist.
