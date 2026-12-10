@@ -7747,6 +7747,24 @@ mod tests {
             < 0.01);
     }
 
+    // BUG-2026-12-10-FLIP-STUCK-ON-SWITCH: a flip whose vblank never
+    // arrives must be declared stuck past the threshold so the loop
+    // can clear the in-flight gate instead of sleeping until input.
+    #[test]
+    fn stuck_flip_only_after_threshold() {
+        let t0 = Instant::now();
+        assert!(!stuck_flip(None, t0), "no flip queued, nothing stuck");
+        assert!(!stuck_flip(Some(t0), t0), "just queued");
+        assert!(
+            !stuck_flip(Some(t0), t0 + Duration::from_millis(STUCK_FLIP_MS)),
+            "at the threshold the vblank still gets its chance"
+        );
+        assert!(
+            stuck_flip(Some(t0), t0 + Duration::from_millis(STUCK_FLIP_MS + 1)),
+            "past the threshold the vblank is lost"
+        );
+    }
+
     /// Smithay's EGL wl_drm reader is a process-wide singleton. A second bind
     /// warns and silently replaces the first — a compositor trying to wear two
     /// hats and getting a stern letter from smithay about it.
