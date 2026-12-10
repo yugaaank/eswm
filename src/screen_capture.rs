@@ -1,9 +1,425 @@
-//! Wlr screencopy (`zwlr_screencopy_manager_v1`) — capture negotiation.
+//! Wlr screencopy (`zwlr_screencopy_manager_v1`) — capture negotiation
+//! and frame lifecycle (e25s01, shm frames).
 //!
-//! Protocol state machine for e25s01 (shm frames). Capture execution
-//! (drawing the scanout element list into the client buffer) lives in
-//! the udev render hook; this module owns negotiation math, pending
-//! captures, and the frame lifecycle so both are testable without a GPU.
+//! smithay 0.7 ships no screencopy handler, so the protocol is
+//! implemented here from the `wayland-protocols-wlr` bindings,
+//! mirroring the e17 foreign-toplevel shape (manager global, one
+//! frame resource per capture, inert after destroy). Capture
+//! *execution* — drawing the scanout element list into the client
+//! buffer — lives in the udev render hook; this module owns
+//! negotiation math, the pending queue, and protocol events.
+//! Technique reference: Hyprland screenshare (research doc in
+//! specs/tech-architecture/SCREEN-CAPTURE-HYPRLAND-RESEARCH.md).
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use wayland_server::{
+    backend::{ClientId, GlobalId},
+    protocol::{wl_buffer::WlBuffer, wl_output::WlOutput},
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+};
+use wayland_protocols_wlr::screencopy::v1::server::{
+    zwlr_screencopy_frame_v1::{self as frame_proto, ZwlrScreencopyFrameV1},
+    zwlr_screencopy_manager_v1::{self as manager_proto, ZwlrScreencopyManagerV1},
+};
+
+/// Version advertised to clients (protocol is at v3; shm-only
+/// negotiation in s01 finishes with `buffer_done`, dmabuf lands in s02).
+pub const SCREENCOPY_VERSION: u32 = 3;
+
+/// The one format s01 announces: argb8888 shm, tight stride
+/// (`wl_shm::Format::Argb8888` at the protocol boundary).
+
+/// Pending captures per output before new frames answer `failed`.
+/// A recording client holds one in flight; four leaves room for a
+/// screenshot on top without letting a stuck client queue forever.
+pub const MAX_PENDING_PER_OUTPUT: usize = 4;
+
+pub fn pending_slot_available(pending_for_output: usize) -> bool {
+    pending_for_output < MAX_PENDING_PER_OUTPUT
+}
+
+/// Everything negotiation needs to know about an output, resolved
+/// by the handler (smithay `Output` in production, fixed in tests).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureOutputInfo {
+    pub name: String,
+    pub mode_size: (u32, u32),
+    pub scale: f64,
+    pub transform_normal: bool,
+}
+
+/// A `capture_output_region` request, in output logical coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreencopyRegion {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// The announced client buffer geometry for one capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    /// Physical origin inside the full output (readback crop).
+    pub phys_x: u32,
+    pub phys_y: u32,
+}
+
+/// Negotiate buffer geometry for a capture. `None` means the frame
+/// must answer `failed`: rotated output (v1 limitation), a
+/// zero/negative/out-of-bounds region, or a degenerate mode.
+pub fn capture_geometry(
+    info: &CaptureOutputInfo,
+    region: Option<ScreencopyRegion>,
+) -> Option<CaptureGeometry> {
+    if !info.transform_normal
+        || info.mode_size.0 == 0
+        || info.mode_size.1 == 0
+        || info.scale <= 0.0
+        || !info.scale.is_finite()
+    {
+        return None;
+    }
+    let (mode_w, mode_h) = info.mode_size;
+    let (phys_x, phys_y, width, height) = match region {
+        None => (0, 0, mode_w, mode_h),
+        Some(r) => {
+            if r.w == 0 || r.h == 0 || r.x < 0 || r.y < 0 {
+                return None;
+            }
+            let phys_x = (r.x as f64 * info.scale).round() as i64;
+            let phys_y = (r.y as f64 * info.scale).round() as i64;
+            let width = ((r.w as f64 * info.scale).round() as i64).max(1);
+            let height = ((r.h as f64 * info.scale).round() as i64).max(1);
+            if phys_x + width > mode_w as i64 || phys_y + height > mode_h as i64 {
+                return None;
+            }
+            (phys_x as u32, phys_y as u32, width as u32, height as u32)
+        }
+    };
+    Some(CaptureGeometry {
+        width,
+        height,
+        stride: width * 4,
+        phys_x,
+        phys_y,
+    })
+}
+
+/// The v1 damage set: the whole buffer. (Tracker-accurate damage
+/// is e25s03 polish; Hyprland ships the same approximation today.)
+pub fn full_frame_damage(width: u32, height: u32) -> (u32, u32, u32, u32) {
+    (0, 0, width, height)
+}
+
+/// Global user data marker (mirrors the foreign-toplevel pattern).
+pub struct ScreencopyGlobalData;
+
+/// Per-frame user data: which capture record this resource speaks for.
+pub struct FrameData {
+    pub id: u64,
+}
+
+#[derive(Debug)]
+enum FrameStatus {
+    AwaitingCopy,
+    Ready { buffer: WlBuffer, with_damage: bool },
+}
+
+struct FrameRecord {
+    id: u64,
+    frame: ZwlrScreencopyFrameV1,
+    output_name: String,
+    mode_size: (u32, u32),
+    geometry: CaptureGeometry,
+    overlay_cursor: bool,
+    status: FrameStatus,
+}
+
+/// One capture handed to the render hook for execution.
+pub struct PendingCapture {
+    pub frame: ZwlrScreencopyFrameV1,
+    pub output_name: String,
+    /// Full output physical size (offscreen target size).
+    pub mode_size: (u32, u32),
+    pub geometry: CaptureGeometry,
+    pub overlay_cursor: bool,
+    pub with_damage: bool,
+    pub buffer: WlBuffer,
+}
+
+/// Manager instances plus live frame records.
+pub struct ScreencopyState {
+    #[allow(dead_code)]
+    global: GlobalId,
+    #[allow(dead_code)]
+    dh: DisplayHandle,
+    instances: Vec<ZwlrScreencopyManagerV1>,
+    frames: Vec<FrameRecord>,
+    next_id: u64,
+}
+
+pub trait ScreencopyHandler:
+    GlobalDispatch<ZwlrScreencopyManagerV1, ScreencopyGlobalData>
+    + Dispatch<ZwlrScreencopyManagerV1, ()>
+    + Dispatch<ZwlrScreencopyFrameV1, FrameData>
+    + 'static
+{
+    fn screencopy_state(&mut self) -> &mut ScreencopyState;
+    fn screencopy_output_info(&self, output: &WlOutput) -> Option<CaptureOutputInfo>;
+}
+
+impl ScreencopyState {
+    pub fn new<D: ScreencopyHandler>(dh: &DisplayHandle) -> Self {
+        let global = dh.create_global::<D, ZwlrScreencopyManagerV1, _>(
+            SCREENCOPY_VERSION,
+            ScreencopyGlobalData,
+        );
+        Self {
+            global,
+            dh: dh.clone(),
+            instances: Vec::new(),
+            frames: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    fn pending_count(&self, output_name: &str) -> usize {
+        self.frames
+            .iter()
+            .filter(|f| f.output_name == output_name)
+            .count()
+    }
+
+    fn remove_frame(&mut self, id: u64) {
+        self.frames.retain(|f| f.id != id);
+    }
+
+    /// Take every copy-ready capture for `output_name` out of the
+    /// queue (called from the render hook when this output draws).
+    pub fn take_ready_for_output(&mut self, output_name: &str) -> Vec<PendingCapture> {
+        let mut ready = Vec::new();
+        let mut keep = Vec::with_capacity(self.frames.len());
+        for record in self.frames.drain(..) {
+            let matches = record.output_name == output_name
+                && matches!(record.status, FrameStatus::Ready { .. });
+            if matches {
+                let FrameStatus::Ready { buffer, with_damage } = record.status else {
+                    unreachable!();
+                };
+                ready.push(PendingCapture {
+                    frame: record.frame,
+                    output_name: record.output_name,
+                    mode_size: record.mode_size,
+                    geometry: record.geometry,
+                    overlay_cursor: record.overlay_cursor,
+                    with_damage,
+                    buffer,
+                });
+            } else {
+                keep.push(record);
+            }
+        }
+        self.frames = keep;
+        ready
+    }
+}
+
+/// `flags` + optional full-frame `damage` + `ready` for an executed
+/// capture. Caller guarantees the pixels are in the buffer.
+pub fn complete_capture(capture: &PendingCapture, timestamp: SystemTime) {
+    capture.frame.flags(frame_proto::Flags::empty());
+    if capture.with_damage {
+        let (x, y, w, h) = full_frame_damage(capture.geometry.width, capture.geometry.height);
+        capture.frame.damage(x, y, w, h);
+    }
+    let dur = timestamp
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let sec = dur.as_secs();
+    capture
+        .frame
+        .ready((sec >> 32) as u32, sec as u32, dur.subsec_nanos());
+}
+
+/// Answer `failed` on a capture the render hook could not execute.
+pub fn fail_capture(capture: &PendingCapture) {
+    capture.frame.failed();
+}
+
+fn handle_capture<D: ScreencopyHandler>(
+    state: &mut D,
+    data_init: &mut DataInit<'_, D>,
+    frame: New<ZwlrScreencopyFrameV1>,
+    output: &WlOutput,
+    region: Option<ScreencopyRegion>,
+    overlay_cursor: bool,
+) {
+    let info = state.screencopy_output_info(output);
+    let geometry = info.as_ref().and_then(|i| capture_geometry(i, region));
+    let ss = state.screencopy_state();
+    let id = ss.next_id;
+    ss.next_id += 1;
+    let frame_res = data_init.init(frame, FrameData { id });
+    let refused = match (&info, &geometry) {
+        (Some(i), Some(_)) => !pending_slot_available(ss.pending_count(&i.name)),
+        _ => true,
+    };
+    if refused {
+        frame_res.failed();
+        return;
+    }
+    let info = info.expect("geometry resolved");
+    let geometry = geometry.expect("geometry resolved");
+    frame_res.buffer(
+        wayland_server::protocol::wl_shm::Format::Argb8888,
+        geometry.width,
+        geometry.height,
+        geometry.stride,
+    );
+    if frame_res.version() >= 3 {
+        frame_res.buffer_done();
+    }
+    ss.frames.push(FrameRecord {
+        id,
+        frame: frame_res,
+        output_name: info.name,
+        mode_size: info.mode_size,
+        geometry,
+        overlay_cursor,
+        status: FrameStatus::AwaitingCopy,
+    });
+}
+
+impl<D: ScreencopyHandler>
+    GlobalDispatch<ZwlrScreencopyManagerV1, ScreencopyGlobalData, D> for ScreencopyState
+{
+    fn bind(
+        state: &mut D,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<ZwlrScreencopyManagerV1>,
+        _global_data: &ScreencopyGlobalData,
+        data_init: &mut DataInit<'_, D>,
+    ) {
+        let instance = data_init.init(resource, ());
+        let ss = state.screencopy_state();
+        ss.instances.retain(|held| held.is_alive());
+        ss.instances.push(instance);
+    }
+}
+
+impl<D: ScreencopyHandler> Dispatch<ZwlrScreencopyManagerV1, (), D> for ScreencopyState {
+    fn request(
+        state: &mut D,
+        _client: &Client,
+        _manager: &ZwlrScreencopyManagerV1,
+        request: manager_proto::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, D>,
+    ) {
+        match request {
+            manager_proto::Request::CaptureOutput {
+                overlay_cursor,
+                output,
+                frame,
+            } => handle_capture(state, data_init, frame, &output, None, overlay_cursor != 0),
+            manager_proto::Request::CaptureOutputRegion {
+                overlay_cursor,
+                output,
+                x,
+                y,
+                width,
+                height,
+                frame,
+            } => handle_capture(
+                state,
+                data_init,
+                frame,
+                &output,
+                Some(ScreencopyRegion {
+                    x,
+                    y,
+                    w: width.max(0) as u32,
+                    h: height.max(0) as u32,
+                }),
+                overlay_cursor != 0,
+            ),
+            manager_proto::Request::Destroy => {}
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        state: &mut D,
+        _client: ClientId,
+        resource: &ZwlrScreencopyManagerV1,
+        _data: &(),
+    ) {
+        state
+            .screencopy_state()
+            .instances
+            .retain(|instance| instance != resource);
+    }
+}
+
+impl<D: ScreencopyHandler> Dispatch<ZwlrScreencopyFrameV1, FrameData, D> for ScreencopyState {
+    fn request(
+        state: &mut D,
+        _client: &Client,
+        frame: &ZwlrScreencopyFrameV1,
+        request: frame_proto::Request,
+        data: &FrameData,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, D>,
+    ) {
+        let ss = state.screencopy_state();
+        match request {
+            frame_proto::Request::Copy { buffer } => {
+                attach_buffer(ss, frame, data.id, buffer, false);
+            }
+            frame_proto::Request::CopyWithDamage { buffer, .. } => {
+                attach_buffer(ss, frame, data.id, buffer, true);
+            }
+            frame_proto::Request::Destroy => {
+                ss.remove_frame(data.id);
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        state: &mut D,
+        _client: ClientId,
+        _resource: &ZwlrScreencopyFrameV1,
+        data: &FrameData,
+    ) {
+        state.screencopy_state().remove_frame(data.id);
+    }
+}
+
+fn attach_buffer(
+    ss: &mut ScreencopyState,
+    frame: &ZwlrScreencopyFrameV1,
+    id: u64,
+    buffer: WlBuffer,
+    with_damage: bool,
+) {
+    match ss.frames.iter_mut().find(|f| f.id == id) {
+        Some(record) if matches!(record.status, FrameStatus::AwaitingCopy) => {
+            record.status = FrameStatus::Ready {
+                buffer,
+                with_damage,
+            };
+        }
+        _ => frame.failed(),
+    }
+}
 
 #[cfg(test)]
 mod tests {

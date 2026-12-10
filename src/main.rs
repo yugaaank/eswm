@@ -1270,6 +1270,26 @@ impl foreign_toplevel::ForeignToplevelHandler for State {
     }
 }
 
+impl screen_capture::ScreencopyHandler for State {
+    fn screencopy_state(&mut self) -> &mut screen_capture::ScreencopyState {
+        &mut self.screencopy_state
+    }
+
+    fn screencopy_output_info(
+        &self,
+        output: &wayland_server::protocol::wl_output::WlOutput,
+    ) -> Option<screen_capture::CaptureOutputInfo> {
+        let output = Output::from_resource(output)?;
+        let mode = output.current_mode()?;
+        Some(screen_capture::CaptureOutputInfo {
+            name: output.name().to_string(),
+            mode_size: (mode.size.w.max(0) as u32, mode.size.h.max(0) as u32),
+            scale: output.current_scale().fractional_scale(),
+            transform_normal: output.current_transform() == smithay::utils::Transform::Normal,
+        })
+    }
+}
+
 wayland_server::delegate_global_dispatch!(
     State: [
         foreign_toplevel::protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1:
@@ -1280,6 +1300,22 @@ wayland_server::delegate_dispatch!(
     State: [
         foreign_toplevel::protocol::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1: ()
     ] => foreign_toplevel::ForeignToplevelState
+);
+wayland_server::delegate_global_dispatch!(
+    State: [
+        wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1:
+            screen_capture::ScreencopyGlobalData
+    ] => screen_capture::ScreencopyState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1: ()
+    ] => screen_capture::ScreencopyState
+);
+wayland_server::delegate_dispatch!(
+    State: [
+        wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1: screen_capture::FrameData
+    ] => screen_capture::ScreencopyState
 );
 
 /// e23s01: bounding box of a constraint region's Add rects (the
@@ -2325,6 +2361,8 @@ pub(crate) struct State {
     layer_shell_state: WlrLayerShellState,
     /// e17s01: wlr foreign toplevel manager (taskbar window lists).
     foreign_toplevel_state: foreign_toplevel::ForeignToplevelState,
+    /// e25s01: wlr screencopy manager (grim screenshots; dmabuf in s02).
+    screencopy_state: screen_capture::ScreencopyState,
     /// e19s01: fractional-scale manager (preferred-scale hints).
     #[allow(dead_code)] // global registration only; smithay drives events
     fractional_scale_state: FractionalScaleManagerState,
@@ -2590,6 +2628,7 @@ fn new_state(
     // (single-user compositor); sandboxed clients are ordinary clients.
     let security_context_state = SecurityContextState::new::<State, _>(dh, |_| true);
     let foreign_toplevel_state = foreign_toplevel::ForeignToplevelState::new::<State>(dh);
+    let screencopy_state = screen_capture::ScreencopyState::new::<State>(dh);
     let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
     let relative_pointer_state = RelativePointerManagerState::new::<State>(dh);
@@ -2641,6 +2680,7 @@ fn new_state(
         xdg_shell_state: XdgShellState::new::<State>(dh),
         layer_shell_state,
         foreign_toplevel_state,
+        screencopy_state,
         fractional_scale_state,
         cursor_shape_state,
         relative_pointer_state,
