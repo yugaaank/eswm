@@ -266,12 +266,10 @@ pub struct UdevData {
     /// BUG-2026-12-08: last snapshot refresh times (throttle).
     backdrop_last_refresh: Option<Instant>,
     backdrop_xray_last_refresh: Option<Instant>,
-    /// (surface, buffer) pairs whose dmabuf import already failed
-    /// once (BUG-2026-12-08 retry storm guard).
-    dmabuf_bad_buffers: Vec<(ObjectId, ObjectId)>,
-    // BUG-2026-12-08-GAME-FREEZE follow-up: buffers that probed good
-    // once are never re-imported by the probe again.
-    dmabuf_good_buffers: Vec<(ObjectId, ObjectId)>,
+    /// BUG-2026-12-10-HELIUM-DMABUF-IMPORT: signature-keyed dmabuf
+    /// probe cache + per-surface failure backoff (replaces the
+    /// per-buffer lists whose wholesale clear re-armed storms).
+    dmabuf_probe: DmabufProbeState,
     /// BUG-2026-12-07: private backdrops for windows overlapping
     /// another window (below-stack excluding self), keyed per window.
     per_window_backdrops: HashMap<wm::WindowId, PerWindowBackdrop>,
@@ -654,8 +652,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_xray_blurred_key: crate::backdrop::BackdropKey::default(),
         backdrop_last_refresh: None,
         backdrop_xray_last_refresh: None,
-        dmabuf_bad_buffers: Vec::new(),
-        dmabuf_good_buffers: Vec::new(),
+        dmabuf_probe: DmabufProbeState::default(),
         per_window_backdrops: HashMap::new(),
         input_devices: Vec::new(),
     };
@@ -1936,8 +1933,8 @@ pub(crate) enum DmabufProbe {
     SkipBad,
 }
 
-pub(crate) fn dmabuf_probe_decision(good: bool, bad: bool) -> DmabufProbe {
-    if bad {
+pub(crate) fn dmabuf_probe_decision(good: bool, bad: bool, backoff_active: bool) -> DmabufProbe {
+    if bad || backoff_active {
         DmabufProbe::SkipBad
     } else if good {
         DmabufProbe::SkipGood
@@ -1946,10 +1943,78 @@ pub(crate) fn dmabuf_probe_decision(good: bool, bad: bool) -> DmabufProbe {
     }
 }
 
+/// BUG-2026-12-10-HELIUM-DMABUF-IMPORT: consecutive import failures
+/// before a surface's probes back off, and how long the cooldown
+/// lasts. Bounded attempts beat per-buffer retry storms.
+const BACKOFF_FAILURE_THRESHOLD: u32 = 3;
+const BACKOFF_COOLDOWN: Duration = Duration::from_secs(5);
+const DMABUF_SIGNATURE_CAP: usize = 256;
+
+fn probe_backoff_until(failures: u32, now: Instant) -> Option<Instant> {
+    if failures >= BACKOFF_FAILURE_THRESHOLD {
+        Some(now + BACKOFF_COOLDOWN)
+    } else {
+        None
+    }
+}
+
+/// FIFO-bounded push: evict only the oldest entries past the cap.
+/// (Wholesale clears re-arm probe storms — that was the Helium bug.)
+fn push_bounded<T>(deque: &mut std::collections::VecDeque<T>, item: T, cap: usize) {
+    deque.push_back(item);
+    while deque.len() > cap {
+        deque.pop_front();
+    }
+}
+
+/// Identity of a dmabuf import attempt that matters: surface +
+/// format/modifier/size. Buffer ObjectIds rotate every frame on
+/// video clients; signatures do not, so one verdict per signature
+/// ends the re-probe churn.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DmabufSignature {
+    pub surface: ObjectId,
+    pub code: u32,
+    pub modifier: u64,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl DmabufSignature {
+    fn from_dmabuf(surface: ObjectId, dmabuf: &Dmabuf) -> Self {
+        use smithay::backend::allocator::Buffer as _;
+        let format = dmabuf.format();
+        let size = dmabuf.size();
+        Self {
+            surface,
+            code: format.code as u32,
+            modifier: u64::from(format.modifier),
+            width: size.w,
+            height: size.h,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DmabufProbeState {
+    good_signatures: std::collections::VecDeque<DmabufSignature>,
+    bad_signatures: std::collections::VecDeque<DmabufSignature>,
+    surface_failures: std::collections::HashMap<ObjectId, u32>,
+    backoff_until: std::collections::HashMap<ObjectId, Instant>,
+}
+
+impl DmabufProbeState {
+    fn retain_live(&mut self, live: &[ObjectId]) {
+        self.good_signatures.retain(|s| live.contains(&s.surface));
+        self.bad_signatures.retain(|s| live.contains(&s.surface));
+        self.surface_failures.retain(|id, _| live.contains(id));
+        self.backoff_until.retain(|id, _| live.contains(id));
+    }
+}
+
 fn surface_buffer_import_bad(
     renderer: &mut UdevRenderer<'_>,
-    good_buffers: &mut Vec<(ObjectId, ObjectId)>,
-    bad_buffers: &mut Vec<(ObjectId, ObjectId)>,
+    probe: &mut DmabufProbeState,
     surface: &WlSurface,
 ) -> bool {
     let Some(Some(buffer)) = smithay::backend::renderer::utils::with_renderer_surface_state(
@@ -1958,15 +2023,25 @@ fn surface_buffer_import_bad(
     ) else {
         return false;
     };
-    let key = (surface.id(), buffer.id());
-    match dmabuf_probe_decision(good_buffers.contains(&key), bad_buffers.contains(&key)) {
+    // SHM buffers never probe-fail here; only dmabuf buffers probe.
+    let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(&buffer) else {
+        return false;
+    };
+    let signature = DmabufSignature::from_dmabuf(surface.id(), dmabuf);
+    let now = Instant::now();
+    let backoff_active = probe
+        .backoff_until
+        .get(&surface.id())
+        .is_some_and(|until| now < *until);
+    match dmabuf_probe_decision(
+        probe.good_signatures.contains(&signature),
+        probe.bad_signatures.contains(&signature),
+        backoff_active,
+    ) {
         DmabufProbe::SkipBad => return true,
         DmabufProbe::SkipGood => return false,
         DmabufProbe::Probe => {}
     }
-    let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(&buffer) else {
-        return false;
-    };
     let started = Instant::now();
     match renderer.import_dmabuf(dmabuf, None) {
         Ok(_) => {
@@ -1974,25 +2049,39 @@ fn surface_buffer_import_bad(
             if ms > 5 {
                 tracing::warn!(
                     "slow dmabuf probe: {ms} ms surface={:?} buffer={:?}",
-                    key.0,
-                    key.1
+                    surface.id(),
+                    buffer.id()
                 );
             }
-            // Buffers rotate (games keep a small pool); a stale entry
-            // costs one re-probe, a full vec costs nothing. Cap anyway.
-            if good_buffers.len() > 1024 {
-                good_buffers.clear();
-            }
-            good_buffers.push(key);
+            push_bounded(
+                &mut probe.good_signatures,
+                signature,
+                DMABUF_SIGNATURE_CAP,
+            );
+            probe.surface_failures.remove(&surface.id());
+            probe.backoff_until.remove(&surface.id());
             false
         }
         Err(_) => {
             tracing::warn!(
-                "dmabuf import failed for surface {:?} buffer {:?}; skipping surface until buffer changes",
+                "dmabuf import failed for surface {:?} buffer {:?} format {:#010x} modifier {:#x} {}x{}; skipping surface",
                 surface.id(),
-                buffer.id()
+                buffer.id(),
+                signature.code,
+                signature.modifier,
+                signature.width,
+                signature.height
             );
-            bad_buffers.push(key);
+            push_bounded(
+                &mut probe.bad_signatures,
+                signature,
+                DMABUF_SIGNATURE_CAP,
+            );
+            let failures = probe.surface_failures.entry(surface.id()).or_insert(0);
+            *failures += 1;
+            if let Some(until) = probe_backoff_until(*failures, now) {
+                probe.backoff_until.insert(surface.id(), until);
+            }
             true
         }
     }
@@ -5164,8 +5253,7 @@ impl State {
         // BUG-2026-12-08: forget import failures for gone surfaces.
         if let Some(udev) = self.udev.as_mut() {
             let live: Vec<ObjectId> = drawn_surfaces.iter().map(|s| s.id()).collect();
-            udev.dmabuf_bad_buffers.retain(|(surf, _)| live.contains(surf));
-            udev.dmabuf_good_buffers.retain(|(surf, _)| live.contains(surf));
+            udev.dmabuf_probe.retain_live(&live);
         }
         tracing::debug!("render frame: {} window(s) placed", placed.len());
         tracing::debug!("render debug MARKER: debug block compiled in, placed.len()={}", placed.len());
@@ -6116,8 +6204,7 @@ impl State {
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     if surface_buffer_import_bad(
                         &mut renderer,
-                        &mut udev.dmabuf_good_buffers,
-                        &mut udev.dmabuf_bad_buffers,
+                        &mut udev.dmabuf_probe,
                         ws,
                     ) {
                         Vec::new()
@@ -6495,8 +6582,7 @@ impl State {
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     if surface_buffer_import_bad(
                         &mut renderer,
-                        &mut udev.dmabuf_good_buffers,
-                        &mut udev.dmabuf_bad_buffers,
+                        &mut udev.dmabuf_probe,
                         ws,
                     ) {
                         Vec::new()

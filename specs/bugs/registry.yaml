@@ -1431,7 +1431,7 @@ bug-2026-12-10-helium-dmabuf-import:
   id: bug-2026-12-10-helium-dmabuf-import
   title: Helium video dmabufs fail EGLImage import per buffer — lag, log spam, 24 GB RSS
   severity: high
-  status: open
+  status: fixed (pending operator UAT)
   reported_by: operator
   date: "2026-12-10"
   file: specs/bugs/BUG-2026-12-10-HELIUM-DMABUF-IMPORT.md

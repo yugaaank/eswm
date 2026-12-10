@@ -1,7 +1,7 @@
 # BUG-2026-12-10-HELIUM-DMABUF-IMPORT: Helium video dmabufs fail import every buffer — lag, log spam, 24 GB RSS
 
 title: Chromium/Helium video dmabuf imports fail BAD_MATCH per buffer; surface skipped frame-to-frame, eswm RSS balloons
-status: open
+status: fixed (pending operator UAT)
 severity: high
 risk: medium
 scope: dmabuf probe / texture import path (src/udev.rs surface_buffer_import_bad)
@@ -95,6 +95,17 @@ scans out on), e.g. `DRI_PRIME=0 helium` or a
 `--disable-gpu` as an isolation test. If lag + log spam vanish,
 the eswm-side backoff remains as defense for any client with
 unimportable buffers (gamescope-nested titles hit similar paths).
+
+## Fix landed (2026-12-10)
+
+RED `a23dc9e`, GREEN: probe verdicts keyed by `DmabufSignature`
+(surface, format code, modifier, size) in bounded FIFO caches
+(256 entries, oldest evicted — no more wholesale clears);
+per-surface consecutive-failure counter backs probing off for
+5 s after 3 failures (`probe_backoff_until`); success clears the
+surface's failures/backoff. Failure log now carries format/
+modifier/size. Rotating video buffers with one bad signature now
+cost one failed import total, not one per buffer.
 
 ## 5. Verify
 
