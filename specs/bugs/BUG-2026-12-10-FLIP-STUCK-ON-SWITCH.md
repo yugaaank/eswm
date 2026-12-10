@@ -1,7 +1,7 @@
 # BUG-2026-12-10-FLIP-STUCK-ON-SWITCH: workspace switch can freeze input ~2 s (lost vblank, watchdog starved)
 
 title: Flip queued on workspace switch never gets its vblank; loop sleeps until next input
-status: open
+status: fixed (pending operator UAT)
 severity: medium
 risk: low
 scope: main loop / DRM flip gate (src/udev.rs)
@@ -78,6 +78,17 @@ Security impact: NONE — local compositor loop only.
   tests: fresh flip not stuck, stale flip stuck, no flip not stuck.
 - Keep the deferred-path timer drop semantics (one bounded timer per
   failed iteration; no self-rescheduling pile).
+
+## Fix landed (2026-12-10)
+
+RED `9bf31cf` (stuck_flip truth table), GREEN: `stuck_flip` +
+`STUCK_FLIP_MS` extracted near `loop_stall`; `clear_stuck_flips`
+scan shared by both paths; idle wake (no redraw pending) now runs
+the watchdog and re-arms the 50 ms timer while a flip waits;
+painted path arms the timer when a flip is in flight. A lost
+vblank now costs ~150-200 ms of deferral, bounded, instead of a
+sleep until the next input event. (The keypress was never the
+watchdog's employee.)
 
 ## 5. Verify
 

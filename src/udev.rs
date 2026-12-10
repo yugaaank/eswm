@@ -1162,7 +1162,23 @@ crate::flush_events(&mut state);
                 // e05s04t1: skip idle page-flips — only render when something
                 // changed since the last frame (commit, cursor motion, layout).
                 if !state.redraw_needed {
-                    continue;
+                    // BUG-2026-12-10-FLIP-STUCK-ON-SWITCH: this wake
+                    // came from the flip wake timer or an unrelated
+                    // event. Run the watchdog here too — a lost
+                    // vblank must clear at ~150 ms, not at the next
+                    // keypress (which used to do the watchdog's job).
+                    let (cleared, waiting) = match state.udev.as_mut() {
+                        Some(udev) => clear_stuck_flips(udev, Instant::now()),
+                        None => (false, false),
+                    };
+                    if cleared {
+                        state.redraw_needed = true;
+                    } else {
+                        if waiting {
+                            arm_flip_wake_timer(&mut state);
+                        }
+                        continue;
+                    }
                 }
                 let nodes: Vec<DrmNode> = state
                     .udev
@@ -1187,6 +1203,13 @@ crate::flush_events(&mut state);
                 // redraw_needed and drives the next paint naturally.
                 if painted_all {
                     state.redraw_needed = false;
+                    // The flip just queued is in flight: if its
+                    // vblank is lost, dispatch(None) would sleep
+                    // until the next input. Arm the wake timer so
+                    // the watchdog above gets its say at ~150 ms.
+                    if flip_in_flight(&state) {
+                        arm_flip_wake_timer(&mut state);
+                    }
                 } else {
                     // Watchdog: a queued flip whose vblank never arrived
                     // (lost pageflip event, kernel stall) holds
@@ -1197,27 +1220,11 @@ crate::flush_events(&mut state);
                     // refresh period (measured max 17 ms here); anything
                     // older than 150 ms is lost. Clear the gate so the retry
                     // below can queue a fresh frame.
-                    const STUCK_FLIP_MS: u128 = 150;
-                    let mut unstuck = false;
                     let check_started = Instant::now();
-                    if let Some(udev) = state.udev.as_mut() {
-                        for backend in udev.backends.values_mut() {
-                            for surface in backend.surfaces.values_mut() {
-                                if surface.frame_in_flight
-                                    && let Some(queued) = surface.queued_at
-                                    && check_started.duration_since(queued).as_millis()
-                                        > STUCK_FLIP_MS
-                                {
-                                    tracing::warn!(
-                                        "flip stuck {} ms without a vblank; clearing in-flight gate",
-                                        check_started.duration_since(queued).as_millis()
-                                    );
-                                    surface.frame_in_flight = false;
-                                    unstuck = true;
-                                }
-                            }
-                        }
-                    }
+                    let (unstuck, _waiting) = match state.udev.as_mut() {
+                        Some(udev) => clear_stuck_flips(udev, check_started),
+                        None => (false, false),
+                    };
                     if unstuck {
                         let t = now(&state);
                         let mut repainted = true;
@@ -1231,21 +1238,9 @@ crate::flush_events(&mut state);
                     // One-shot wake timer: a deferred render with a callback-
                     // gated client means no commits, no vblanks, no input —
                     // dispatch(None) would block and the watchdog above would
-                    // never run. This timer only wakes the loop; the main
-                    // body re-runs the render and the watchdog. It returns
-                    // Drop, so each failed iteration adds exactly one bounded
-                    // timer instead of a self-rescheduling pile.
-                    let wake = Timer::from_duration(Duration::from_millis(50));
-                    state
-                        .handle
-                        .as_ref()
-                        .unwrap()
-                        .clone()
-                        .insert_source(
-                            wake,
-                            |_, _, _data: &mut State| TimeoutAction::Drop,
-                        )
-                        .expect("failed to schedule deferred-render wake timer");
+                    // never run. The timer only wakes the loop; the main
+                    // body re-runs the render and the watchdog.
+                    arm_flip_wake_timer(&mut state);
                 }
             }
             Err(e) => {
@@ -1300,6 +1295,66 @@ const LOOP_STALL_MS: f64 = 30.0;
 
 fn loop_stall(pending: bool, blocked_ms: f64) -> bool {
     pending && blocked_ms >= LOOP_STALL_MS
+}
+
+/// A queued flip older than this has lost its vblank: a healthy flip
+/// completes within one refresh period (measured max 17 ms here).
+/// Anything past the threshold is gone; waiting longer just rents
+/// the user's input back to the kernel one keypress at a time.
+const STUCK_FLIP_MS: u128 = 150;
+
+fn stuck_flip(queued_at: Option<Instant>, now: Instant) -> bool {
+    queued_at.is_some_and(|queued| now.duration_since(queued).as_millis() > STUCK_FLIP_MS)
+}
+
+/// Clear the in-flight gate on every surface whose flip lost its
+/// vblank. Returns `(cleared_any, still_waiting)`: `still_waiting`
+/// means a live flip remains, so the caller should re-arm the wake
+/// timer and check again instead of sleeping until input.
+fn clear_stuck_flips(udev: &mut UdevData, now: Instant) -> (bool, bool) {
+    let mut cleared = false;
+    let mut still_waiting = false;
+    for backend in udev.backends.values_mut() {
+        for surface in backend.surfaces.values_mut() {
+            if !surface.frame_in_flight {
+                continue;
+            }
+            if stuck_flip(surface.queued_at, now) {
+                let stuck_ms = surface
+                    .queued_at
+                    .map(|queued| now.duration_since(queued).as_millis())
+                    .unwrap_or_default();
+                warn!("flip stuck {stuck_ms} ms without a vblank; clearing in-flight gate");
+                surface.frame_in_flight = false;
+                cleared = true;
+            } else {
+                still_waiting = true;
+            }
+        }
+    }
+    (cleared, still_waiting)
+}
+
+fn flip_in_flight(state: &State) -> bool {
+    state.udev.as_ref().is_some_and(|udev| {
+        udev.backends
+            .values()
+            .any(|backend| backend.surfaces.values().any(|surface| surface.frame_in_flight))
+    })
+}
+
+/// One-shot wake timer: it only wakes the loop so the body can
+/// re-run the watchdog. It returns Drop, so each arm adds exactly
+/// one bounded timer instead of a self-rescheduling pile.
+fn arm_flip_wake_timer(state: &mut State) {
+    let wake = Timer::from_duration(Duration::from_millis(50));
+    state
+        .handle
+        .as_ref()
+        .unwrap()
+        .clone()
+        .insert_source(wake, |_, _, _data: &mut State| TimeoutAction::Drop)
+        .expect("failed to schedule flip wake timer");
 }
 
 /// Only live toplevel windows receive server-side border/titlebar. A closing
@@ -7756,11 +7811,11 @@ mod tests {
         assert!(!stuck_flip(None, t0), "no flip queued, nothing stuck");
         assert!(!stuck_flip(Some(t0), t0), "just queued");
         assert!(
-            !stuck_flip(Some(t0), t0 + Duration::from_millis(STUCK_FLIP_MS)),
+            !stuck_flip(Some(t0), t0 + Duration::from_millis(STUCK_FLIP_MS as u64)),
             "at the threshold the vblank still gets its chance"
         );
         assert!(
-            stuck_flip(Some(t0), t0 + Duration::from_millis(STUCK_FLIP_MS + 1)),
+            stuck_flip(Some(t0), t0 + Duration::from_millis(STUCK_FLIP_MS as u64 + 1)),
             "past the threshold the vblank is lost"
         );
     }

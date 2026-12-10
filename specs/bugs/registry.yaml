@@ -1401,7 +1401,7 @@ bug-2026-12-10-flip-stuck-on-switch:
   id: bug-2026-12-10-flip-stuck-on-switch
   title: Workspace switch can freeze input ~2 s (lost vblank, watchdog starved)
   severity: medium
-  status: open
+  status: fixed (pending operator UAT)
   reported_by: operator
   date: "2026-12-10"
   file: specs/bugs/BUG-2026-12-10-FLIP-STUCK-ON-SWITCH.md

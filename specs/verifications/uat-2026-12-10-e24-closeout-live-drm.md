@@ -59,6 +59,12 @@ Preflight verified 2026-12-10: clippy baseline warnings only,
 |---|---|---|
 | E1 | Abruptly kill a running app (e.g. `kill -9` a terminal) mid-session: compositor survives, log shows the teardown error caught instead of aborting | PENDING_OPERATOR |
 
+## F. Flip-stuck on switch (`dd6e856` follow-up, BUG-2026-12-10-FLIP-STUCK-ON-SWITCH)
+
+| # | Check | Result |
+|---|---|---|
+| F1 | Rapid Super+1/2/3 switching incl. empty workspaces: no ~2 s input freeze; worst switch paint ~200 ms and any `flip stuck` log line clears at ~150-200 ms (not at the next keypress) | PENDING_OPERATOR |
+
 ## Close-out sequence after the operator report
 
 1. Record each row PASS_OPERATOR (or explicit N/A for C2) in this

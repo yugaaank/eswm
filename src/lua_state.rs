@@ -4790,16 +4790,23 @@ mod tests {
     fn config_reload_does_not_rerun_autostart_spawns() {
         let ((lua, keybinds, input_config, decoration, _cmd_rx), hooks, rules, cmd_tx) =
             test_api_with_reload();
-        let marker = reload_config_path("autostart-marker");
-        let _ = std::fs::remove_file(&marker);
-        let marker_lua = marker.to_string_lossy().replace('\\', "\\\\");
+        // One marker per spawn API: waiting for both makes startup
+        // completion deterministic (a shared marker races the slower
+        // of the two async spawns). Left as an exercise for the
+        // reader: the slower twin always shows up fashionably late.
+        let marker_shell = reload_config_path("autostart-marker-shell");
+        let marker_argv = reload_config_path("autostart-marker-argv");
+        let _ = std::fs::remove_file(&marker_shell);
+        let _ = std::fs::remove_file(&marker_argv);
+        let shell_lua = marker_shell.to_string_lossy().replace('\\', "\\\\");
+        let argv_lua = marker_argv.to_string_lossy().replace('\\', "\\\\");
         let path = reload_config_path("autostart");
         std::fs::write(
             &path,
             format!(
                 r#"
-                es.dsp.exec_cmd("touch {marker_lua}")
-                es.exec({{ "touch", "{marker_lua}" }})
+                es.dsp.exec_cmd("touch {shell_lua}")
+                es.exec({{ "touch", "{argv_lua}" }})
                 "#
             ),
         )
@@ -4807,11 +4814,17 @@ mod tests {
         // Startup load (the udev.rs path) runs autostart spawns.
         _do_file(&lua, path.to_str().unwrap()).expect("startup load");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !marker.exists() && std::time::Instant::now() < deadline {
+        while !(marker_shell.exists() && marker_argv.exists())
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(marker.exists(), "startup load ran the autostart spawns");
-        std::fs::remove_file(&marker).unwrap();
+        assert!(
+            marker_shell.exists() && marker_argv.exists(),
+            "startup load ran both autostart spawns"
+        );
+        std::fs::remove_file(&marker_shell).unwrap();
+        std::fs::remove_file(&marker_argv).unwrap();
         // Reload (watcher / IPC path) re-executes the file but must
         // not re-run the spawns.
         reload_lua_config(
@@ -4821,7 +4834,12 @@ mod tests {
         )
         .expect("reload");
         std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!marker.exists(), "reload re-ran autostart spawns");
+        assert!(
+            !marker_shell.exists() && !marker_argv.exists(),
+            "reload re-ran autostart spawns"
+        );
+        std::fs::remove_file(&marker_shell).ok();
+        std::fs::remove_file(&marker_argv).ok();
         std::fs::remove_file(&path).ok();
     }
 
