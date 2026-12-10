@@ -27,6 +27,10 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 /// negotiation in s01 finishes with `buffer_done`, dmabuf lands in s02).
 pub const SCREENCOPY_VERSION: u32 = 3;
 
+/// The dmabuf format announced for full-output captures
+/// (DRM_FORMAT_XRGB8888, "XR24"): universally importable by GLES clients.
+pub const DMABUF_FORMAT_XRGB8888: u32 = 0x3432_5258;
+
 /// Pending captures per output before new frames answer `failed`.
 /// A recording client holds one in flight; four leaves room for a
 /// screenshot on top without letting a stuck client queue forever.
@@ -44,6 +48,21 @@ pub struct CaptureOutputInfo {
     pub mode_size: (u32, u32),
     pub scale: f64,
     pub transform_normal: bool,
+    /// Dmabuf format this output can announce, if any.
+    pub dmabuf_format: Option<u32>,
+}
+
+/// The dmabuf format to advertise for this capture, if any:
+/// full-output captures on normal-transform outputs only —
+/// region captures stay shm in s02.
+pub fn dmabuf_format_for(
+    info: &CaptureOutputInfo,
+    region: Option<ScreencopyRegion>,
+) -> Option<u32> {
+    if region.is_some() || !info.transform_normal {
+        return None;
+    }
+    info.dmabuf_format
 }
 
 /// A `capture_output_region` request, in output logical coordinates.
@@ -133,6 +152,7 @@ struct FrameRecord {
     output_name: String,
     mode_size: (u32, u32),
     geometry: CaptureGeometry,
+    dmabuf_format: Option<u32>,
     overlay_cursor: bool,
     status: FrameStatus,
 }
@@ -143,6 +163,8 @@ pub struct PendingCapture {
     /// Full output physical size (offscreen target size).
     pub mode_size: (u32, u32),
     pub geometry: CaptureGeometry,
+    /// Announced dmabuf format (drm fourcc), if one was offered.
+    pub dmabuf_format: Option<u32>,
     pub overlay_cursor: bool,
     pub with_damage: bool,
     pub buffer: WlBuffer,
@@ -211,6 +233,7 @@ impl ScreencopyState {
                     frame: record.frame,
                     mode_size: record.mode_size,
                     geometry: record.geometry,
+                    dmabuf_format: record.dmabuf_format,
                     overlay_cursor: record.overlay_cursor,
                     with_damage,
                     buffer,
@@ -224,10 +247,27 @@ impl ScreencopyState {
     }
 }
 
+/// Protocol flags type re-exported for the render hook.
+pub type CaptureFlags = frame_proto::Flags;
+
+/// Protocol `flags` for an executed capture: Y-invert only when
+/// the target buffer's memory is y-inverted (dmabuf path).
+pub fn capture_flags(y_inverted: bool) -> frame_proto::Flags {
+    if y_inverted {
+        frame_proto::Flags::from_bits_truncate(1)
+    } else {
+        frame_proto::Flags::empty()
+    }
+}
+
 /// `flags` + optional full-frame `damage` + `ready` for an executed
 /// capture. Caller guarantees the pixels are in the buffer.
-pub fn complete_capture(capture: &PendingCapture, timestamp: SystemTime) {
-    capture.frame.flags(frame_proto::Flags::empty());
+pub fn complete_capture(
+    capture: &PendingCapture,
+    timestamp: SystemTime,
+    flags: frame_proto::Flags,
+) {
+    capture.frame.flags(flags);
     if capture.with_damage {
         let (x, y, w, h) = full_frame_damage(capture.geometry.width, capture.geometry.height);
         capture.frame.damage(x, y, w, h);
@@ -256,6 +296,7 @@ fn handle_capture<D: ScreencopyHandler>(
 ) {
     let info = state.screencopy_output_info(output);
     let geometry = info.as_ref().and_then(|i| capture_geometry(i, region));
+    let dmabuf_offer = info.as_ref().and_then(|i| dmabuf_format_for(i, region));
     let ss = state.screencopy_state();
     let id = ss.next_id;
     ss.next_id += 1;
@@ -277,6 +318,9 @@ fn handle_capture<D: ScreencopyHandler>(
         geometry.stride,
     );
     if frame_res.version() >= 3 {
+        if let Some(format) = dmabuf_offer {
+            frame_res.linux_dmabuf(format, geometry.width, geometry.height);
+        }
         frame_res.buffer_done();
     }
     ss.frames.push(FrameRecord {
@@ -285,6 +329,7 @@ fn handle_capture<D: ScreencopyHandler>(
         output_name: info.name,
         mode_size: info.mode_size,
         geometry,
+        dmabuf_format: dmabuf_offer,
         overlay_cursor,
         status: FrameStatus::AwaitingCopy,
     });

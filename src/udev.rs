@@ -1441,14 +1441,15 @@ fn snapshot_shared_backdrop(
 /// failure answers `failed` — a screenshot must never wedge the
 /// frame it rode in on. (No fence waits: same-context ordering,
 /// sync point kept alive to block end, like the snapshots above.)
-fn execute_shm_capture<'a>(
+fn execute_capture<'a>(
     renderer: &mut UdevRenderer<'a>,
-    elements: &[EswmRenderElements<UdevRenderer<'a>>],
+    elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
     capture: &crate::screen_capture::PendingCapture,
 ) {
     let timestamp = std::time::SystemTime::now();
-    match render_shm_capture(renderer, elements, capture) {
-        Ok(()) => crate::screen_capture::complete_capture(capture, timestamp),
+    let result = execute_capture_inner(renderer, elements, capture);
+    match result {
+        Ok(flags) => crate::screen_capture::complete_capture(capture, timestamp, flags),
         Err(err) => {
             warn!("screencopy capture failed: {err}");
             crate::screen_capture::fail_capture(capture);
@@ -1456,9 +1457,104 @@ fn execute_shm_capture<'a>(
     }
 }
 
+fn execute_capture_inner<'a>(
+    renderer: &mut UdevRenderer<'a>,
+    elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
+    capture: &crate::screen_capture::PendingCapture,
+) -> Result<crate::screen_capture::CaptureFlags, String> {
+    let dmabuf = smithay::wayland::dmabuf::get_dmabuf(&capture.buffer).ok();
+    match (capture.dmabuf_format, dmabuf) {
+        (Some(_), Some(dmabuf)) => render_dmabuf_capture(renderer, elements, capture, dmabuf),
+        (Some(_), None) => {
+            render_shm_capture(renderer, elements, capture)?;
+            Ok(crate::screen_capture::capture_flags(false))
+        }
+        (None, Some(_)) => Err("dmabuf buffer on shm-only (region) capture".to_string()),
+        (None, None) => {
+            render_shm_capture(renderer, elements, capture)?;
+            Ok(crate::screen_capture::capture_flags(false))
+        }
+    }
+}
+
+/// Elements drawn into a capture: everything, minus the cursor
+/// element unless the client requested overlay.
+fn capture_elements<'a>(
+    elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
+    overlay_cursor: bool,
+) -> Vec<&'a EswmRenderElements<UdevRenderer<'a>>> {
+    elements
+        .iter()
+        .filter(|e| overlay_cursor || !matches!(e, EswmRenderElements::Cursor(_)))
+        .collect()
+}
+
+/// e25s02: draw the frame directly into the client's dmabuf
+/// (zero-copy: no readback). Format/size validated against the
+/// negotiation; completion is fence-safe via the kept-alive sync
+/// point, never an unbounded wait.
+fn render_dmabuf_capture<'a>(
+    renderer: &mut UdevRenderer<'a>,
+    elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
+    capture: &crate::screen_capture::PendingCapture,
+    dmabuf: &Dmabuf,
+) -> Result<crate::screen_capture::CaptureFlags, String> {
+    use smithay::backend::allocator::Buffer as _;
+    use smithay::backend::renderer::Renderer as _;
+    let announced = capture
+        .dmabuf_format
+        .expect("dmabuf path implies an offered format");
+    let format = dmabuf.format();
+    if format.code as u32 != announced {
+        return Err(format!(
+            "dmabuf format mismatch: buffer {:?}, announced {announced:#x}",
+            format.code
+        ));
+    }
+    let size = dmabuf.size();
+    if size.w.max(0) as u32 != capture.geometry.width
+        || size.h.max(0) as u32 != capture.geometry.height
+    {
+        return Err(format!(
+            "dmabuf size mismatch: buffer {}x{}, announced {}x{}",
+            size.w, size.h, capture.geometry.width, capture.geometry.height
+        ));
+    }
+    // Import on the inner GLES renderer (MultiTexture has no Bind
+    // impl in smithay's multigpu wrapper; GlesTexture binds fine).
+    let mut tex = {
+        let gl = renderer.gl_renderer();
+        gl.import_dmabuf(dmabuf, None)
+    }
+    .map_err(|e| format!("dmabuf import: {e:?}"))?;
+    let target_size = Size::<i32, Physical>::from((
+        capture.mode_size.0 as i32,
+        capture.mode_size.1 as i32,
+    ));
+    let filtered = capture_elements(elements, capture.overlay_cursor);
+    {
+        let mut target = renderer
+            .bind(&mut tex)
+            .map_err(|e| format!("dmabuf bind: {e:?}"))?;
+        let mut frame = renderer
+            .render(&mut target, target_size, Transform::Normal)
+            .map_err(|e| format!("dmabuf render: {e:?}"))?;
+        let damage = [Rectangle::from_size(target_size)];
+        frame
+            .clear(Color32F::new(0.6, 0.6, 0.6, 1.0), &damage)
+            .map_err(|e| format!("dmabuf clear: {e:?}"))?;
+        draw_render_elements(&mut frame, 1.0, &filtered, &damage)
+            .map_err(|e| format!("dmabuf draw: {e:?}"))?;
+        let _sync_point = frame
+            .finish()
+            .map_err(|e| format!("dmabuf finish: {e:?}"))?;
+    }
+    Ok(crate::screen_capture::capture_flags(dmabuf.y_inverted()))
+}
+
 fn render_shm_capture<'a>(
     renderer: &mut UdevRenderer<'a>,
-    elements: &[EswmRenderElements<UdevRenderer<'a>>],
+    elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
     capture: &crate::screen_capture::PendingCapture,
 ) -> Result<(), String> {
     use smithay::backend::renderer::Renderer as _;
@@ -1473,12 +1569,7 @@ fn render_shm_capture<'a>(
         )
     }
     .map_err(|e| format!("offscreen create: {e:?}"))?;
-    // Cursor element joins the capture only when the client asked
-    // for overlay; otherwise the screenshot is what was behind it.
-    let filtered: Vec<&EswmRenderElements<UdevRenderer<'a>>> = elements
-        .iter()
-        .filter(|e| capture.overlay_cursor || !matches!(e, EswmRenderElements::Cursor(_)))
-        .collect();
+    let filtered = capture_elements(elements, capture.overlay_cursor);
     {
         let mut target = renderer
             .bind(&mut tex)
@@ -6810,7 +6901,7 @@ impl State {
             .screencopy_state
             .take_ready_for_output(&output.name().to_string());
         for capture in ready_captures {
-            execute_shm_capture(&mut renderer, &elements, &capture);
+            execute_capture(&mut renderer, &elements, &capture);
         }
 
         let device_backend = match udev.backends.get_mut(&node) {

@@ -1286,6 +1286,7 @@ impl screen_capture::ScreencopyHandler for State {
             mode_size: (mode.size.w.max(0) as u32, mode.size.h.max(0) as u32),
             scale: output.current_scale().fractional_scale(),
             transform_normal: output.current_transform() == smithay::utils::Transform::Normal,
+            dmabuf_format: Some(screen_capture::DMABUF_FORMAT_XRGB8888),
         })
     }
 }

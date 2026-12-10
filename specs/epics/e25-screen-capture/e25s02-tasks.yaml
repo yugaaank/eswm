@@ -18,7 +18,7 @@ tasks:
   verify: 'cargo test --bin eswm screen_capture && cargo clippy --all-targets'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e25-screen-capture, screencopy-dmabuf, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: 'cargo test && cargo clippy --all-targets && cargo build'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e25-screen-capture, screencopy-dmabuf, render-hook]
