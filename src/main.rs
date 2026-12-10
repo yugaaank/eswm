@@ -7333,10 +7333,13 @@ mod tests {
     }
 
     #[test]
-    fn portals_conf_defaults_to_gtk() {
+    fn portals_conf_routes_capture_to_wlr() {
         let conf = include_str!("../resources/eswm-portals.conf");
         assert!(conf.contains("[preferred]"), "missing preferred section: {conf}");
-        assert!(conf.contains("default=gtk"), "default backend is not gtk: {conf}");
+        assert!(
+            conf.lines().any(|line| line == "default=wlr;gtk"),
+            "default backend is not wlr;gtk: {conf}"
+        );
         for portal in [
             "org.freedesktop.portal.FileChooser",
             "org.freedesktop.portal.OpenURI",
@@ -7347,9 +7350,16 @@ mod tests {
                 "{portal} is not routed to gtk: {conf}"
             );
         }
-        // Capture is a later phase; claiming it here would lie to clients.
-        assert!(!conf.contains("ScreenCast"), "ScreenCast must stay unclaimed: {conf}");
-        assert!(!conf.contains("Screenshot"), "Screenshot must stay unclaimed: {conf}");
+        // e25s03: screencopy exists, so capture goes to portal-wlr.
+        for portal in [
+            "org.freedesktop.portal.ScreenCast",
+            "org.freedesktop.portal.Screenshot",
+        ] {
+            assert!(
+                conf.lines().any(|line| line == format!("{portal}=wlr")),
+                "{portal} is not routed to wlr: {conf}"
+            );
+        }
     }
 
     #[test]
@@ -7364,6 +7374,8 @@ mod tests {
             "ESWM_NO_SD_VARS",
             "eswm-portals.conf",
             "systemctl --user",
+            "ScreenCast",
+            "xdg-desktop-portal-wlr",
         ] {
             assert!(docs.contains(needle), "session docs missing {needle}");
         }
