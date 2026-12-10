@@ -1,7 +1,8 @@
 -- eswm Lua configuration (~/.config/eswm/config.lua)
 -- Loaded on startup; defines keybinds and autostart via the `es` Lua API.
 
--- Autostart (spawned on session start)
+-- Autostart (spawned on session start only; live config reloads do
+-- not re-run spawns — restart eswm for a newly added autostart line)
 es.dsp.exec_cmd("awww-daemon")
 es.dsp.exec_cmd("fuzzel")
 es.dsp.exec_cmd("awww img /home/user/Pictures/Wallpapers/wall.jpg")

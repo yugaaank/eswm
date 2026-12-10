@@ -135,6 +135,11 @@ es.dsp.exec_cmd("awww img /home/user/Pictures/Wallpapers/wall.jpg")
 Each command is whitespace-split into program + args and spawned on eswm's
 Wayland socket (detached, `TERMINAL=kitty`, logs to `/tmp/<name>-spawn.log`).
 
+Autostart spawns run at session start only. Live config reloads (file
+watcher, `config.reload`) re-apply binds/decoration but do not re-run
+top-level `es.dsp.exec_cmd` / `es.exec` lines — restart eswm to run a
+newly added autostart command.
+
 ### Keybinds
 
 Define keybinds with `es.bind("modifiers+key", "action", [arg])`:
