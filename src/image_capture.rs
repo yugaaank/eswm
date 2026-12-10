@@ -41,14 +41,6 @@ use crate::wm::WindowId;
 /// The dmabuf format announced for offered captures (shared with screencopy).
 pub const DMABUF_FORMAT_XRGB8888: u32 = crate::screen_capture::DMABUF_FORMAT_XRGB8888;
 
-/// Modifiers advertised in `dmabuf_format` events: LINEAR only.
-/// (INVALID is a sentinel, not a queryable modifier — advertising
-/// it segfaults portal-wlr's GBM probe; see
-/// BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV.)
-pub fn advertised_dmabuf_modifiers() -> Vec<u64> {
-    vec![0]
-}
-
 /// Pending image captures across all sessions before new frames fail.
 pub const MAX_PENDING_IMAGE_CAPTURES: usize = 16;
 
@@ -57,20 +49,14 @@ pub const MAX_PENDING_IMAGE_CAPTURES: usize = 16;
 pub struct SessionConstraints {
     pub width: u32,
     pub height: u32,
-    pub dmabuf_format: Option<u32>,
 }
 
-/// Constraints for a source of physical size `phys_size`: dmabuf is
-/// offered only on normal-transform sources with an advertised format.
-pub fn session_constraints(
-    phys_size: (u32, u32),
-    transform_normal: bool,
-    dmabuf_format: Option<u32>,
-) -> SessionConstraints {
+/// Constraints for a source of physical size `phys_size`. shm only —
+/// see `send_constraints` for why dmabuf is never offered.
+pub fn session_constraints(phys_size: (u32, u32)) -> SessionConstraints {
     SessionConstraints {
         width: phys_size.0,
         height: phys_size.1,
-        dmabuf_format: if transform_normal { dmabuf_format } else { None },
     }
 }
 
@@ -152,13 +138,9 @@ pub enum SourceKind {
 impl SourceKind {
     fn constraints(&self) -> SessionConstraints {
         match self {
-            SourceKind::Output { info: Some(info) } => {
-                session_constraints(info.mode_size, info.transform_normal, info.dmabuf_format)
-            }
-            SourceKind::Output { info: None } => session_constraints((0, 0), false, None),
-            SourceKind::Toplevel { phys_size, .. } => {
-                session_constraints(*phys_size, true, Some(DMABUF_FORMAT_XRGB8888))
-            }
+            SourceKind::Output { info: Some(info) } => session_constraints(info.mode_size),
+            SourceKind::Output { info: None } => session_constraints((0, 0)),
+            SourceKind::Toplevel { phys_size, .. } => session_constraints(*phys_size),
         }
     }
 
@@ -291,13 +273,11 @@ impl ImageCaptureState {
         session.buffer_size(c.width, c.height);
         session.shm_format(wayland_server::protocol::wl_shm::Format::Argb8888);
         session.shm_format(wayland_server::protocol::wl_shm::Format::Xrgb8888);
-        if let Some(format) = c.dmabuf_format {
-            let modifiers: Vec<u8> = advertised_dmabuf_modifiers()
-                .iter()
-                .flat_map(|m| m.to_le_bytes())
-                .collect();
-            session.dmabuf_format(format, modifiers);
-        }
+        // No dmabuf_format event, ever: the moment one arrives,
+        // portal-wlr probes modifiers on a GBM device it failed to
+        // create (NULL on the Intel node here) and faceplants inside
+        // libgbm. shm readback always works — a working share beats
+        // a fast crash. See BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV.
         session.done();
     }
 
@@ -666,7 +646,7 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureFrameV1, FrameData, D> 
                         .get(&record.session_id)
                         .and_then(|s| ss.sources.get(&s.source_id))
                         .map(|src| src.kind.constraints())
-                        .unwrap_or(SessionConstraints { width: 0, height: 0, dmabuf_format: None });
+                        .unwrap_or(SessionConstraints { width: 0, height: 0 });
                     damage_buffers_valid(&[(x, y, width, height)], size.width, size.height)
                 });
                 if valid {
@@ -867,19 +847,13 @@ mod tests {
     // offer shm only.
     #[test]
     fn session_constraints_offer_shm_only() {
-        let offered = session_constraints((1920, 1200), true, Some(DMABUF_FORMAT_XRGB8888));
+        // SessionConstraints carries no dmabuf format at all: the
+        // type makes the shm-only offer unrepresentable otherwise.
+        let offered = session_constraints((1920, 1200));
         assert_eq!((offered.width, offered.height), (1920, 1200));
-        assert_eq!(
-            offered.dmabuf_format, None,
-            "ext sessions must not advertise dmabuf (portal-wlr GBM probe crashes)"
-        );
 
-        let rotated = session_constraints((1920, 1200), false, Some(DMABUF_FORMAT_XRGB8888));
-        assert_eq!(rotated.dmabuf_format, None, "rotated outputs stay shm-only");
-
-        let none = session_constraints((800, 600), true, None);
-        assert_eq!(none.dmabuf_format, None, "no advertised format, no offer");
-        assert_eq!((none.width, none.height), (800, 600));
+        let small = session_constraints((800, 600));
+        assert_eq!((small.width, small.height), (800, 600));
     }
 
     #[test]
