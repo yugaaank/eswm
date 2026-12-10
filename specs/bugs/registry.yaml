@@ -1489,7 +1489,7 @@ bug-2026-12-11-portal-wlr-modifier-segv:
   id: bug-2026-12-11-portal-wlr-modifier-segv
   title: portal-wlr segfaults probing advertised INVALID dmabuf modifier (ext-image-copy share dies)
   severity: medium
-  status: fixed (pending operator UAT)
+  status: closed (operator UAT PASS 2026-12-11)
   reported_by: operator
   date: "2026-12-11"
   file: specs/bugs/BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV.md

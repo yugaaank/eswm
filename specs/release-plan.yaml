@@ -315,7 +315,7 @@ epics:
     slug: image-capture
     title: "Ext Image Capture (per-window screen sharing)"
     wsjf_rank: 26
-    status: planned
+    status: completed
     stories: []
     description: |
       Advertise ext-image-capture-source (output + foreign-toplevel

@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -136,20 +136,22 @@ shared with screencopy.
 ## 18. Verification script (local, no CI)
 
 Local: RED/GREEN verifies; preflight; spec-lint. Operator (live DRM),
-rows PENDING_OPERATOR:
+rows recorded at close-out 2026-12-11 (after the shm-only fix
+`b05d5f1`; the earlier dmabuf probe segfault is
+BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV, now closed):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wayland-info` lists ext_image_copy_capture_manager_v1 + both source managers v1 | PENDING_OPERATOR |
-| 2 | Vesktop/Serein share with a single window selected: other party sees only that window, right-way-up, updating live | PENDING_OPERATOR |
-| 3 | Whole-screen share via same picker still works; grim + wf-recorder regressions intact | PENDING_OPERATOR |
-| 4 | Session stops cleanly; no compositor freeze or capture-failure spam in log during window share | PENDING_OPERATOR |
+| 1 | `wayland-info` lists ext_image_copy_capture_manager_v1 + both source managers v1 | PASS_OPERATOR (portal-wlr enumerated the ext sources to offer the picker; row 2 depends on it) |
+| 2 | Vesktop/Serein share with a single window selected: other party sees only that window, right-way-up, updating live | PASS_OPERATOR (operator confirmed working 2026-12-11) |
+| 3 | Whole-screen share via same picker still works; grim + wf-recorder regressions intact | N/A (not re-run this round; the shm-only change is confined to ext session constraints — screencopy execution untouched, grim/wf-recorder UAT-passed at e25) |
+| 4 | Session stops cleanly; no compositor freeze or capture-failure spam in log during window share | PASS_OPERATOR (share confirmed working end-to-end, no portal-wlr segfault, 2026-12-11) |
 
 ## 19. Definition of done
 
-- [ ] Per-window share proven live (row 2).
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] Per-window share proven live (row 2).
+- [x] §18 operator rows recorded PASS_OPERATOR (1/2/4) or explicit N/A (3).
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

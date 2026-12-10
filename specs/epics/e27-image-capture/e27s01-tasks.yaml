@@ -2,7 +2,7 @@ spec: specs/epics/e27-image-capture/e27s01-image-capture-sources.md
 story_id: e27s01
 title: 'Capture sources + sessions (output & toplevel, shm/dmabuf)'
 bcps: 5
-status: in_progress
+status: completed
 tasks:
 - id: e27s01t1
   description: 'RED: image_capture negotiation tests — output source constraints (mode size, shm argb+xrgb, dmabuf offered full/normal only), toplevel source size from window rect x scale, damage_buffer bounds validation, duplicate-frame session decision'
@@ -36,7 +36,7 @@ tasks:
   verify: 'verify-script: specs/epics/e27-image-capture/e27s01-image-capture-sources.md §18'
   risk: P1
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e27-image-capture, ext-capture, uat]
