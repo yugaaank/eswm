@@ -4748,6 +4748,48 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    // BUG-2026-12-10-RELOAD-AUTOSTART: a reload re-executes the whole
+    // config file, so top-level autostart spawns must not run again —
+    // every save used to adopt another copy of the user's shell.
+    #[test]
+    fn config_reload_does_not_rerun_autostart_spawns() {
+        let ((lua, keybinds, input_config, decoration, _cmd_rx), hooks, rules, cmd_tx) =
+            test_api_with_reload();
+        let marker = reload_config_path("autostart-marker");
+        let _ = std::fs::remove_file(&marker);
+        let marker_lua = marker.to_string_lossy().replace('\\', "\\\\");
+        let path = reload_config_path("autostart");
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+                es.dsp.exec_cmd("touch {marker_lua}")
+                es.exec({{ "touch", "{marker_lua}" }})
+                "#
+            ),
+        )
+        .expect("write autostart config");
+        // Startup load (the udev.rs path) runs autostart spawns.
+        _do_file(&lua, path.to_str().unwrap()).expect("startup load");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(marker.exists(), "startup load ran the autostart spawns");
+        std::fs::remove_file(&marker).unwrap();
+        // Reload (watcher / IPC path) re-executes the file but must
+        // not re-run the spawns.
+        reload_lua_config(
+            &lua, &path,
+            &cmd_tx,
+            &keybinds, &hooks, &rules, &decoration, &input_config,
+        )
+        .expect("reload");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!marker.exists(), "reload re-ran autostart spawns");
+        std::fs::remove_file(&path).ok();
+    }
+
     #[test]
     fn config_reload_lua_command_queues_reload() {
         let ((lua, _keybinds, _input_config, _decoration, cmd_rx), _hooks, _rules, _cmd_tx) = test_api_with_reload();
