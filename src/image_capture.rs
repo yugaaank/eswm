@@ -796,6 +796,14 @@ mod tests {
         assert_eq!(toplevel_phys_size(0, 100, 1.0), (1, 100));
     }
 
+    // BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV: INVALID is a sentinel,
+    // not a queryable modifier — advertising it crashes portal-wlr's
+    // GBM plane-count probe. Advertise real modifiers only.
+    #[test]
+    fn advertised_dmabuf_modifiers_are_real_only() {
+        assert_eq!(advertised_dmabuf_modifiers(), vec![0u64], "LINEAR only");
+    }
+
     #[test]
     fn damage_buffers_valid_checks_bounds() {
         assert!(damage_buffers_valid(&[], 100, 100), "no damage is valid");
