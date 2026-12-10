@@ -279,3 +279,21 @@ epics:
       Rollback on failure already exists; this makes it automatic
       and visible. Deferred: inotify, multi-line banners, real font
       rendering.
+
+  - id: e25
+    slug: screen-capture
+    title: "Screen Capture (Screencopy: Screenshot, Recording, Sharing)"
+    wsjf_rank: 24
+    status: planned
+    stories: []
+    description: |
+      Proper-DE Phase 2 capture: implement zwlr_screencopy_manager_v1
+      (v3) hand-rolled in eswm (smithay 0.7 ships no handler;
+      bindings from wayland-protocols-wlr). s01 shm frames for grim
+      screenshots (full + region, cursor overlay), s02 dmabuf frames
+      for wf-recorder/OBS zero-copy recording, s03 damage reporting
+      plus xdg-desktop-portal-wlr config for browser screen share.
+      Capture draws reuse the scanout element list. Deferred:
+      ext-image-copy-capture-source, window/workspace sources,
+      rotated outputs. Research:
+      specs/tech-architecture/SCREEN-CAPTURE-HYPRLAND-RESEARCH.md.

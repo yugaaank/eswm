@@ -1,0 +1,35 @@
+id: e25-screen-capture
+date: "2026-12-10"
+status: planned
+summary: |
+  Proper-DE Phase 2 (capture): implement zwlr_screencopy_manager_v1
+  (v3) in eswm so screenshots (grim), recording (wf-recorder/OBS)
+  and screen sharing (xdg-desktop-portal-wlr -> PipeWire -> browser)
+  work under the eswm session. Research:
+  specs/tech-architecture/SCREEN-CAPTURE-HYPRLAND-RESEARCH.md.
+
+context:
+  - "eswm advertises no screencopy global today: grim is disabled in the operator config (Print binds commented out) and tacit-shell live window previews stay off for the same reason."
+  - "smithay 0.7 ships no screencopy handler state; wayland-protocols-wlr 0.3.12 (already locked transitively) generates the server bindings. Hand-roll the handler in eswm, following the e17 foreign-toplevel pattern."
+  - "Hyprland (the parity reference) registers zwlr_screencopy_manager_v1 v3 plus ext-image-copy-capture v1; its frame execution renders the scene into the client buffer (dmabuf direct, shm via framebuffer readback) hooked into output commits."
+  - "eswm already has both copy primitives: offscreen element draws (backdrop snapshot) and ExportMem/ImportDmabuf renderer APIs; the capture draw must reuse the scanout element list so screenshots cannot diverge from the screen."
+
+in_scope:
+  - "zwlr_screencopy_manager_v1 global (v3) with capture_output and capture_output_region, overlay-cursor honoured, buffer negotiation via buffer + buffer_done (+ linux_dmabuf from s02)."
+  - "s01 shm frames: full-output and region captures into wl_shm buffers via offscreen render + pixel readback; flags/ready with present timestamp; grim screenshot UAT."
+  - "s02 dmabuf frames: zero-copy renders into client dmabuf textures (import + bind + sync-point keep-alive, never an unbounded fence wait); wf-recorder recording UAT."
+  - "s03 finish: copy_with_damage damage reporting beyond full-frame where cheap, pending-capture caps and failure paths hardened, xdg-desktop-portal-wlr portals config shipped in the install layout, browser screen-share UAT."
+
+out_of_scope:
+  - "ext-image-copy-capture-source-v1 / ext-image-capture-source-v1 (Hyprland has both; follow-up epic after wlr-screencopy proves out)."
+  - "Window/workspace capture sources (no wlr-screencopy equivalent)."
+  - "Rotated-output captures in v1 (Normal transform only; others answer failed)."
+  - "PipeWire/portal daemons themselves (session software, not eswm); eswm ships only the portals config selection."
+  - "Recording polish beyond protocol correctness (encoder choice stays with clients: wf-recorder, OBS, browser)."
+
+plan:
+  - "e25s01: shm screencopy end-to-end (manager, frame lifecycle, render hook drawing elements into offscreen target, readback into wl_shm, ready/failed semantics). UAT: grim full + region screenshots, cursor overlay on/off."
+  - "e25s02: dmabuf screencopy v3 (linux_dmabuf advertisement, import+bind render target, fence-safe completion). UAT: wf-recorder recording, shm fallback when dmabuf refused."
+  - "e25s03: damage reporting, caps/failure hardening, portals config + install layout, docs. UAT: Firefox screen share via xdg-desktop-portal-wlr."
+
+skip_list_exceptions: []

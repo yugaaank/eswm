@@ -1,0 +1,40 @@
+id: e25
+slug: screen-capture
+title: "Screen Capture (Screencopy: Screenshot, Recording, Sharing)"
+status: planned
+wsjf_rank: 24
+bcps_total: 13
+core_value: |
+  Clients can capture eswm's output: grim screenshots into wl_shm
+  buffers, wf-recorder/OBS recording zero-copy into dmabuf, and
+  browser screen sharing via xdg-desktop-portal-wlr/PipeWire on top
+  of the same screencopy frames. The capture draw reuses the exact
+  element list submitted to scanout, so a screenshot cannot diverge
+  from what was on screen. Research:
+  specs/tech-architecture/SCREEN-CAPTURE-HYPRLAND-RESEARCH.md.
+stories:
+  - id: e25s01
+    title: "Screencopy manager + shm frames (grim screenshots)"
+    bcps: 5
+    delta: ADDED
+    status: planned
+    spec: e25s01-shm-screencopy.md
+    tasks: e25s01-tasks.yaml
+  - id: e25s02
+    title: "Dmabuf screencopy v3 (recording, zero-copy)"
+    bcps: 5
+    delta: ADDED
+    status: planned
+    spec: e25s02-dmabuf-screencopy.md
+    tasks: e25s02-tasks.yaml
+  - id: e25s03
+    title: "Damage reporting + portal screen-share"
+    bcps: 3
+    delta: ADDED
+    status: planned
+    spec: e25s03-damage-and-portal-share.md
+    tasks: e25s03-tasks.yaml
+deferred: |
+  ext-image-copy-capture-source-v1 and ext-image-capture-source-v1
+  (Hyprland parity follow-up epic), window/workspace capture
+  sources, rotated-output captures, per-client session reuse.
