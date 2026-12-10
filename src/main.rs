@@ -877,8 +877,10 @@ pub(crate) fn queue_keyboard_layout_changed(state: &mut State) {
         return;
     };
     let name = keyboard.with_xkb_state(state, |context| {
-        let xkb = context.xkb().lock().unwrap();
-        xkb.layout_name(xkb.active_layout()).to_owned()
+        match context.xkb().lock() {
+            Ok(xkb) => xkb.layout_name(xkb.active_layout()).to_owned(),
+            Err(_) => String::new(),
+        }
     });
     state
         .wm
@@ -1135,11 +1137,15 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
         return false;
     };
     let (app_id, title) = with_states(surface, |states| {
-        let data = states
-            .data_map
-            .get::<XdgToplevelSurfaceData>()
-            .expect("xdg toplevel data on committed toplevel");
-        let data = data.lock().unwrap();
+        // A committed toplevel without its data is a client that raced its
+        // own creation (or is dying during teardown dispatch): register it
+        // nameless instead of panicking across the FFI boundary.
+        let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
+            return (String::new(), String::new());
+        };
+        let Ok(data) = data.lock() else {
+            return (String::new(), String::new());
+        };
         (
             data.app_id.clone().unwrap_or_default(),
             data.title.clone().unwrap_or_default(),
@@ -1217,7 +1223,14 @@ fn sync_window_meta(state: &mut State, surface: &ToplevelSurface) {
     let mut app_id = String::new();
     let mut title = String::new();
     with_states(surface.wl_surface(), |states| {
-        let data = states.data_map.get::<XdgToplevelSurfaceData>().unwrap().lock().unwrap();
+        // Dying/racing clients may not have the data installed; skip the
+        // mirror instead of panicking in dispatch (2026-12-10 hardening).
+        let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
+            return;
+        };
+        let Ok(data) = data.lock() else {
+            return;
+        };
         app_id = data.app_id.clone().unwrap_or_default();
         title = data.title.clone().unwrap_or_default();
     });
@@ -2069,6 +2082,14 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        guard_teardown("commit", || {
+            self.commit_inner(surface);
+        });
+    }
+}
+
+impl State {
+    fn commit_inner(&mut self, surface: &WlSurface) {
         // BUG-2026-12-08-GAME-FREEZE: explicit-sync blocker first, so a
         // not-yet-signalled buffer never becomes current (and never
         // reaches dmabuf import) on this commit.

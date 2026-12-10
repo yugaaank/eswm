@@ -2990,7 +2990,13 @@ pub fn keyboard_focus_set(state: &mut State, id: Option<wm::WindowId>) {
     if id.is_some() && surface.is_none() {
         tracing::warn!("keyboard focus id={id:?} resolved to no surface");
     }
-    let keyboard = state.seat.get_keyboard().unwrap();
+    // No keyboard on the seat (teardown removed the devices): nothing to
+    // focus. Runs inside layer-commit dispatch during shutdown drain,
+    // where an unwrap here used to abort the compositor (2026-12-10).
+    let Some(keyboard) = state.seat.get_keyboard() else {
+        tracing::warn!("keyboard focus id={id:?} requested with no seat keyboard");
+        return;
+    };
     keyboard.set_focus(state, surface, SCOUNTER.next_serial());
     if let Some(udev) = state.udev.as_mut() {
         udev.keyboard_focus = id;
