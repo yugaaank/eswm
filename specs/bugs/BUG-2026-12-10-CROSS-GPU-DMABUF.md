@@ -1,7 +1,7 @@
 # BUG-2026-12-10-CROSS-GPU-DMABUF: cross-GPU dmabuf imports warn-stall every video frame (tearing, square corners)
 
 title: NVIDIA-client dmabufs import via doomed Intel attempt + cross-GPU copy per frame; Helium/GTK windows tear and lose corner radius
-status: fixed (pending operator UAT)
+status: closed (operator UAT PASS 2026-12-10)
 severity: medium
 risk: medium
 scope: dmabuf probe / MultiRenderer import path (src/udev.rs surface_buffer_import_bad)
@@ -113,3 +113,13 @@ render ticks back to 300 frames/5 s at ~1 ms, BAD_MATCH stopped.
   corners rounded (bottom corners at native res), RSS stable.
   Repeat with the workaround launch to confirm same-device
   behaviour matches.
+
+## Operator UAT (2026-12-10)
+
+PASS. Helium tearing gone after the node-hint fix on a normal
+launch (operator-confirmed); BAD_MATCH lines dropped from
+thousands/session to 11 in the first minute and none after.
+GTK corner wedge (titlebar strip vs app arc showing wallpaper)
+fixed separately by the frame-background fill (`a523633`,
+radius 12 config), verified by agent grim crops of Nautilus
+corners: bottom arcs clean, top wedge filled with frame colour.

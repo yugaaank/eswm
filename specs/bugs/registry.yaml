@@ -1431,7 +1431,7 @@ bug-2026-12-10-helium-dmabuf-import:
   id: bug-2026-12-10-helium-dmabuf-import
   title: Helium video dmabufs fail EGLImage import per buffer — lag, log spam, 24 GB RSS
   severity: high
-  status: fixed (pending operator UAT)
+  status: closed (operator UAT PASS 2026-12-10)
   reported_by: operator
   date: "2026-12-10"
   file: specs/bugs/BUG-2026-12-10-HELIUM-DMABUF-IMPORT.md
@@ -1461,7 +1461,7 @@ bug-2026-12-10-cross-gpu-dmabuf:
   id: bug-2026-12-10-cross-gpu-dmabuf
   title: Cross-GPU dmabuf imports warn-stall per video frame (tearing, square corners)
   severity: medium
-  status: fixed (pending operator UAT)
+  status: closed (operator UAT PASS 2026-12-10)
   reported_by: operator
   date: "2026-12-10"
   file: specs/bugs/BUG-2026-12-10-CROSS-GPU-DMABUF.md

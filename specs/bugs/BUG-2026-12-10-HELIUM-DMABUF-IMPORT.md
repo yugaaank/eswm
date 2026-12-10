@@ -1,7 +1,7 @@
 # BUG-2026-12-10-HELIUM-DMABUF-IMPORT: Helium video dmabufs fail import every buffer — lag, log spam, 24 GB RSS
 
 title: Chromium/Helium video dmabuf imports fail BAD_MATCH per buffer; surface skipped frame-to-frame, eswm RSS balloons
-status: fixed (pending operator UAT)
+status: closed (operator UAT PASS 2026-12-10)
 severity: high
 risk: medium
 scope: dmabuf probe / texture import path (src/udev.rs surface_buffer_import_bad)
@@ -115,3 +115,11 @@ cost one failed import total, not one per buffer.
 - Operator UAT: Helium video 5 min — no frame spikes >100 ms in
   render stats, import-failure log lines ≈ 0 after first probe per
   signature, eswm RSS stable (no multi-GB growth).
+
+## Operator UAT (2026-12-10)
+
+PASS. Signature cache + backoff (`5e33695` and earlier): new
+session log shows 0 probe-failure warns, 11 BAD_MATCH lines total
+(all in the first minute, none after), eswm RSS 417 MB stable
+(was 24.3 GB during the storm). Helium video confirmed working
+by the operator after relaunch on the fixed binary.
