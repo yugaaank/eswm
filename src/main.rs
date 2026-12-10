@@ -1101,6 +1101,11 @@ pub(crate) fn flush_events(state: &mut State) {
     // must run even on ticks with no IPC events to broadcast.
     let snapshot = foreign_snapshot(state);
     state.foreign_toplevel_state.sync::<State>(&snapshot);
+    // e26s01: ext list rides the same snapshot (window enumeration
+    // for portal-wlr sharing pickers; titles/app_ids only).
+    state
+        .ext_toplevel_sync
+        .sync::<State>(&mut state.ext_foreign_toplevel_list_state, &snapshot);
     let events = state.wm.events.flush();
     if events.is_empty() {
         return;
@@ -1269,6 +1274,16 @@ impl foreign_toplevel::ForeignToplevelHandler for State {
         &mut self.foreign_toplevel_state
     }
 }
+
+impl smithay::wayland::foreign_toplevel_list::ForeignToplevelListHandler for State {
+    fn foreign_toplevel_list_state(
+        &mut self,
+    ) -> &mut smithay::wayland::foreign_toplevel_list::ForeignToplevelListState {
+        &mut self.ext_foreign_toplevel_list_state
+    }
+}
+
+smithay::delegate_foreign_toplevel_list!(State);
 
 impl screen_capture::ScreencopyHandler for State {
     fn screencopy_state(&mut self) -> &mut screen_capture::ScreencopyState {
@@ -2362,6 +2377,12 @@ pub(crate) struct State {
     layer_shell_state: WlrLayerShellState,
     /// e17s01: wlr foreign toplevel manager (taskbar window lists).
     foreign_toplevel_state: foreign_toplevel::ForeignToplevelState,
+    /// e26s01: ext foreign toplevel list (window enumeration for
+    /// portal-wlr window sharing pickers).
+    ext_foreign_toplevel_list_state:
+        smithay::wayland::foreign_toplevel_list::ForeignToplevelListState,
+    /// e26s01: ext handle sync bookkeeping (one handle per window).
+    ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync,
     /// e25s01: wlr screencopy manager (grim screenshots; dmabuf in s02).
     screencopy_state: screen_capture::ScreencopyState,
     /// e19s01: fractional-scale manager (preferred-scale hints).
@@ -2629,6 +2650,8 @@ fn new_state(
     // (single-user compositor); sandboxed clients are ordinary clients.
     let security_context_state = SecurityContextState::new::<State, _>(dh, |_| true);
     let foreign_toplevel_state = foreign_toplevel::ForeignToplevelState::new::<State>(dh);
+    let ext_foreign_toplevel_list_state =
+        smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<State>(dh);
     let screencopy_state = screen_capture::ScreencopyState::new::<State>(dh);
     let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
@@ -2681,6 +2704,8 @@ fn new_state(
         xdg_shell_state: XdgShellState::new::<State>(dh),
         layer_shell_state,
         foreign_toplevel_state,
+        ext_foreign_toplevel_list_state,
+        ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync::default(),
         screencopy_state,
         fractional_scale_state,
         cursor_shape_state,

@@ -15,6 +15,8 @@ use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 
+use smithay::wayland::foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListState};
+
 use crate::wm::{ClientMode, Presentation, WindowId};
 
 /// Generated server bindings for the vendored wlr protocol XML.
@@ -200,6 +202,77 @@ pub fn mode_for_request(mode: ClientMode, request: PresentationRequest) -> Clien
 /// what the client just minimized.
 pub fn should_toggle_minimize(currently_minimized: bool, want_minimized: bool) -> bool {
     currently_minimized != want_minimized
+}
+
+/// e26s01: which ext-handle updates a snapshot change needs.
+/// Ext handles carry no state event, so state-only changes
+/// (maximize flip) correctly send nothing — no spurious done.
+pub fn ext_handle_updates(sent: &EntrySnapshot, snap: &ForeignSnapshot) -> (bool, bool) {
+    (sent.title != snap.title, sent.app_id != snap.app_id)
+}
+
+/// Live ext-foreign-toplevel handles synced from the same
+/// snapshot stream as the wlr manager (e26s01). One handle per
+/// window; smithay assigns each a stable random identifier.
+#[derive(Default)]
+pub struct ExtForeignToplevelSync {
+    entries: BTreeMap<WindowId, (ForeignToplevelHandle, EntrySnapshot)>,
+}
+
+impl ExtForeignToplevelSync {
+    pub fn sync<D: smithay::wayland::foreign_toplevel_list::ForeignToplevelListHandler>(
+        &mut self,
+        list_state: &mut ForeignToplevelListState,
+        snapshot: &[ForeignSnapshot],
+    ) {
+        list_state.cleanup_closed_handles();
+        for snap in snapshot {
+            match self.entries.get_mut(&snap.id) {
+                None => {
+                    let handle =
+                        list_state.new_toplevel::<D>(snap.title.clone(), snap.app_id.clone());
+                    self.entries.insert(
+                        snap.id,
+                        (
+                            handle,
+                            EntrySnapshot {
+                                title: snap.title.clone(),
+                                app_id: snap.app_id.clone(),
+                                state: state_mask(snap),
+                            },
+                        ),
+                    );
+                }
+                Some((handle, sent)) => {
+                    let (send_title, send_app_id) = ext_handle_updates(sent, snap);
+                    if send_title {
+                        handle.send_title(&snap.title);
+                    }
+                    if send_app_id {
+                        handle.send_app_id(&snap.app_id);
+                    }
+                    if send_title || send_app_id {
+                        handle.send_done();
+                    }
+                    sent.title = snap.title.clone();
+                    sent.app_id = snap.app_id.clone();
+                    sent.state = state_mask(snap);
+                }
+            }
+        }
+        let live: BTreeSet<WindowId> = snapshot.iter().map(|s| s.id).collect();
+        let closed: Vec<WindowId> = self
+            .entries
+            .keys()
+            .filter(|id| !live.contains(id))
+            .copied()
+            .collect();
+        for id in closed {
+            if let Some((handle, _)) = self.entries.remove(&id) {
+                list_state.remove_toplevel(&handle);
+            }
+        }
+    }
 }
 
 /// Per-resource user data: which window this handle speaks for.
