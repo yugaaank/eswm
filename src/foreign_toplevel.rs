@@ -626,6 +626,33 @@ mod tests {
         );
     }
 
+    // e26s01: ext handles carry title/app_id only (no state event),
+    // so state-only changes must stay silent on the ext list.
+    #[test]
+    fn ext_handle_updates_only_on_title_or_app_id_change() {
+        let sent = entry("A", "a", 0);
+        assert_eq!(
+            ext_handle_updates(&sent, &plain(1, "A", "a")),
+            (false, false),
+            "unchanged snapshot sends nothing"
+        );
+        assert_eq!(
+            ext_handle_updates(&sent, &plain(1, "B", "a")),
+            (true, false),
+            "rename sends title"
+        );
+        assert_eq!(
+            ext_handle_updates(&sent, &plain(1, "A", "b")),
+            (false, true),
+            "app_id change sends app_id"
+        );
+        assert_eq!(
+            ext_handle_updates(&sent, &snap(1, "A", "a", true, false, false, false)),
+            (false, false),
+            "maximize-only change is silent on ext (no state event)"
+        );
+    }
+
     #[test]
     fn foreign_minimize_guard_toggles_only_on_change() {
         assert!(should_toggle_minimize(false, true));
