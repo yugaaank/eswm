@@ -7680,6 +7680,36 @@ mod tests {
         );
     }
 
+    // BUG-2026-12-10-CROSS-GPU-DMABUF: seed the dmabuf node hint
+    // from the plane fd so smithay imports on the source GPU first
+    // instead of failing on the render GPU (BAD_MATCH + stall).
+    #[test]
+    fn drm_node_from_fd_resolves_dri_paths_only() {
+        use std::os::fd::AsFd;
+        assert_eq!(
+            drm_node_from_fd_path(std::path::Path::new("/nonexistent/renderD128")),
+            None,
+            "missing path yields no hint"
+        );
+        assert_eq!(
+            drm_node_from_fd_path(std::path::Path::new("/etc/hostname")),
+            None,
+            "non-DRM path yields no hint"
+        );
+        if let Ok(file) = std::fs::File::open("/dev/dri/renderD128") {
+            let node = drm_node_for_fd(file.as_fd())
+                .expect("render node fd resolves to its DrmNode");
+            assert_eq!(node.minor(), 128);
+        }
+        if let Ok(file) = std::fs::File::open("/etc/hostname") {
+            assert_eq!(
+                drm_node_for_fd(file.as_fd()),
+                None,
+                "regular file fd yields no hint"
+            );
+        }
+    }
+
     #[test]
     fn dmabuf_probe_cache_evicts_oldest_not_everything() {
         // Wholesale clears re-arm probe storms (the Helium bug):
