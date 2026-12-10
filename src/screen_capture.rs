@@ -416,6 +416,21 @@ fn attach_buffer(
     }
 }
 
+/// Copy captured rows into a client shm buffer slice, top-down:
+/// readback row 0 lands in destination row 0 (grim-proven against
+/// the pre-flipped FBO render; reversing here double-flips).
+pub fn copy_capture_rows(
+    dst: &mut [u8],
+    dst_offset: usize,
+    dst_stride: usize,
+    src: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let _ = (dst, dst_offset, dst_stride, src, width, height);
+    Err("not implemented".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,6 +496,33 @@ mod tests {
         assert!(
             !pending_slot_available(MAX_PENDING_PER_OUTPUT),
             "a sixth pending capture gets a failed frame, not a queue"
+        );
+    }
+
+    #[test]
+    fn capture_rows_copy_top_down_with_stride_and_offset() {
+        // Two rows of 2px (8 bytes), dst stride padded to 12, offset 4.
+        let src: Vec<u8> = vec![1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2];
+        let mut dst = vec![0u8; 4 + 12 * 2];
+        copy_capture_rows(&mut dst, 4, 12, &src, 2, 2).expect("rows copy");
+        assert_eq!(&dst[4..12], &src[0..8], "first source row stays first");
+        assert_eq!(&dst[16..24], &src[8..16], "second source row stays second");
+        assert_eq!(&dst[0..4], &[0, 0, 0, 0], "offset padding untouched");
+        assert_eq!(&dst[12..16], &[0, 0, 0, 0], "stride padding untouched");
+    }
+
+    #[test]
+    fn capture_rows_reject_short_buffers() {
+        let src = vec![0u8; 16];
+        let mut dst = vec![0u8; 8];
+        assert!(
+            copy_capture_rows(&mut dst, 0, 8, &src, 2, 2).is_err(),
+            "destination too small"
+        );
+        let mut big = vec![0u8; 64];
+        assert!(
+            copy_capture_rows(&mut big, 0, 8, &src[..8], 2, 2).is_err(),
+            "source too small"
         );
     }
 
