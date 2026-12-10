@@ -1,0 +1,51 @@
+spec: specs/epics/e25-screen-capture/e25s01-shm-screencopy.md
+story_id: e25s01
+title: 'Screencopy manager + shm frames (grim screenshots)'
+bcps: 5
+status: in_progress
+tasks:
+- id: e25s01t1
+  description: 'RED: screen_capture negotiation tests — full/region geometry (logical x scale rounding), out-of-bounds region and rotated output yield no capture, tight shm stride, pending-cap decision (5th capture refused), full-frame damage rect'
+  verify: cargo test --bin eswm screen_capture
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, screencopy-shm, tdd-red]
+- id: e25s01t2
+  description: 'GREEN: src/screen_capture.rs protocol handler (manager global v3, frame lifecycle, buffer+buffer_done negotiation, failed paths, destroyed cleanup), ScreencopyHandler trait + State wiring, wl_output resolution via Output::from_resource'
+  verify: 'cargo test --bin eswm screen_capture && cargo clippy --all-targets'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, screencopy-shm, tdd-green]
+- id: e25s01t3
+  description: 'GREEN: udev render hook — pending captures drawn from the scanout element list into an offscreen target (cursor filtered unless overlay), ExportMem readback (region crop, flip-aware rows) into the client shm buffer, flags/damage/ready sent; no fence waits'
+  verify: 'cargo test && cargo clippy --all-targets && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, screencopy-shm, render-hook]
+- id: e25s01t4
+  description: 'OPERATOR UAT: wayland-info lists the global; grim full screenshot matches screen; grim region crop correct; cursor overlay behaviour matches request; repeated captures never freeze the session. Follow story section 18'
+  verify: 'verify-script: specs/epics/e25-screen-capture/e25s01-shm-screencopy.md §18'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, screencopy-shm, uat]
+- id: e25s01t5
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P1
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e25-screen-capture, screencopy-shm, preflight]

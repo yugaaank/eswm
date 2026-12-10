@@ -17,7 +17,7 @@ stories:
     title: "Screencopy manager + shm frames (grim screenshots)"
     bcps: 5
     delta: ADDED
-    status: planned
+    status: in_progress
     spec: e25s01-shm-screencopy.md
     tasks: e25s01-tasks.yaml
   - id: e25s02
