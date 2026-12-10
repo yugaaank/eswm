@@ -1076,6 +1076,34 @@ pub(crate) fn drain_window_rules(wm: &mut WindowManager, rules: &WindowRules) {
     }
 }
 
+thread_local! {
+    /// Depth of config reload executions on this thread. While a
+    /// reload re-executes config.lua, top-level autostart spawns
+    /// (es.dsp.exec_cmd / es.exec) are suppressed: saving the config
+    /// must apply the edit, not adopt twins of the user's shell.
+    /// (Yes, every save used to spawn another shell session.)
+    static CONFIG_RELOAD_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct ReloadSpawnGuard;
+
+impl ReloadSpawnGuard {
+    fn new() -> Self {
+        CONFIG_RELOAD_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for ReloadSpawnGuard {
+    fn drop(&mut self) {
+        CONFIG_RELOAD_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn config_reloading() -> bool {
+    CONFIG_RELOAD_DEPTH.with(|depth| depth.get() > 0)
+}
+
 /// Re-execute one config file, replacing binds/hooks/rules only on success.
 /// Rollback is a seatbelt: boring until the config drives into a tree.
 #[allow(clippy::too_many_arguments)]
@@ -1089,6 +1117,7 @@ pub(crate) fn reload_lua_config(
     decoration: &Rc<RefCell<DecorationConfig>>,
     input: &Arc<Mutex<InputConfig>>,
 ) -> Result<(), String> {
+    let _spawn_guard = ReloadSpawnGuard::new();
     let old_keybinds = keybinds.lock().unwrap().clone();
     let old_hooks = hooks.lock().unwrap().clone();
     let old_rules = rules.lock().unwrap().clone();
@@ -2391,6 +2420,9 @@ pub fn register_api(
     }
     // es.dsp.exec_cmd("...") -> spawns a shell-interpreted command string (sh -c)
     let dsp_exec_cmd = lua.create_function(move |_, cmd: String| -> Result<(), mlua::Error> {
+        if config_reloading() {
+            return Ok(());
+        }
         if cmd.trim().is_empty() {
             return Ok(());
         }
@@ -2403,6 +2435,9 @@ pub fn register_api(
 
     // es.exec({"prog", "arg", ...}) -> spawns an argv vector without shell parsing
     let es_exec = lua.create_function(move |_, argv: Vec<String>| -> Result<(), mlua::Error> {
+        if config_reloading() {
+            return Ok(());
+        }
         if argv.is_empty() {
             return Err(mlua::Error::RuntimeError("exec requires non-empty argv".into()));
         }

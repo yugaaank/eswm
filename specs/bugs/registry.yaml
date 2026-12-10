@@ -1371,3 +1371,29 @@ bug-2026-12-09-layer-stack-order:
   verify: |
     Full preflight green; operator UAT: rebuilt binary, desktop
     icons visible over wallpaper, bar content intact.
+bug-2026-12-10-reload-autostart:
+  id: bug-2026-12-10-reload-autostart
+  title: Config reload re-runs autostart spawns (second shell session per save)
+  severity: medium
+  status: fixed (pending operator UAT)
+  reported_by: operator
+  date: "2026-12-10"
+  file: specs/bugs/BUG-2026-12-10-RELOAD-AUTOSTART.md
+  files:
+    - src/lua_state.rs
+    - specs/bugs/BUG-2026-12-10-RELOAD-AUTOSTART.md
+  description: |
+    e24 watcher UAT: every save of config.lua re-executes the file,
+    including the top-level es.dsp.exec_cmd autostart line, so each
+    reload spawned another tacit-shell session. Operator: "the
+    reload starts my shell sessions twice". Reload rolled back
+    declarative state on failure but never the spawns.
+  fix_plan: |
+    ReloadSpawnGuard (thread-local depth) armed during
+    reload_lua_config's _do_file; es.dsp.exec_cmd and es.exec
+    no-op while armed. Startup load and runtime calls unaffected.
+    Autostart semantics documented in README/config.example.
+  verify: |
+    RED/GREEN fixture config_reload_does_not_rerun_autostart_spawns
+    (startup spawns, reload does not); full preflight; operator
+    UAT folded into e24s01t3: repeated saves, shell starts once.
