@@ -4466,6 +4466,59 @@ mod tests {
         }
     }
 
+    // e28s01: wtype (Kit's on-screen keyboard) types through
+    // zwp_virtual_keyboard_v1. Without the manager global it has
+    // nowhere to type and every key vanishes like socks in a dryer.
+    #[test]
+    fn virtual_keyboard_types_into_focused_window() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::os::fd::AsFd;
+        use std::os::unix::io::FromRawFd;
+
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+
+        let (conn, mut queue, mut fixture) = fixture_toplevel_client(&mut display, &mut state);
+        fixture_commit_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture, "vk-target", "VkTarget");
+        let id = wm_id_for_app_id(&state, "vk-target");
+        crate::udev::keyboard_focus_set(&mut state, Some(id));
+
+        let qh = queue.handle();
+        let manager = fixture
+            .vk_manager
+            .clone()
+            .expect("compositor must advertise zwp_virtual_keyboard_manager_v1 so wtype can type");
+        let seat = fixture.seat.clone().expect("fixture must bind wl_seat");
+        let vk = manager.create_virtual_keyboard(&seat, &qh, ());
+
+        const KEYMAP: &str = "xkb_keymap {\n\txkb_keycodes { minimum = 8; maximum = 255; <AE01> = 10; };\n\txkb_types { include \"complete\" };\n\txkb_compat { include \"complete\" };\n\txkb_symbols { include \"us\" };\n};\n";
+        // SAFETY: memfd_create returns an owned fd or -1; we own it from here.
+        let raw = unsafe { libc::memfd_create(c"eswm-vk-keymap".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(raw >= 0, "memfd_create failed");
+        let mut file = unsafe { std::fs::File::from_raw_fd(raw) };
+        file.write_all(KEYMAP.as_bytes()).expect("write keymap");
+        file.seek(SeekFrom::Start(0)).expect("rewind keymap");
+        // format 1 = wl_keyboard.keymap_format::xkb_v1, the only format smithay accepts.
+        vk.keymap(1, file.as_fd(), KEYMAP.len() as u32);
+        vk.key(0, 30, 1); // evdev KEY_A press
+        vk.key(0, 30, 0); // evdev KEY_A release
+        let _ = conn.flush();
+        fixture_pump_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture);
+
+        assert!(
+            fixture.keys.contains(&(30, true)),
+            "virtual KEY_A press must reach the focused wl_keyboard (saw {:?})",
+            fixture.keys
+        );
+        assert!(
+            fixture.keys.contains(&(30, false)),
+            "virtual KEY_A release must reach the focused wl_keyboard (saw {:?})",
+            fixture.keys
+        );
+    }
+
     // e19s02t3/t4: while the focused surface holds a shortcuts inhibitor,
     // compositor Lua binds must not fire — keys belong to the client (the
     // game). Emergency quit (Super+Alt+Backspace) still fires: it is the
@@ -5515,6 +5568,9 @@ mod tests {
     // e19s02t3: client-side shortcuts-inhibit types for the fixture.
     type KsiManagerClient = wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
     type KsiInhibitorClient = wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1;
+    // e28s01: client-side virtual-keyboard types (wtype/OSK typing).
+    type VkManagerClient = smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
+    type VkClient = smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 
     #[derive(Default)]
     struct ToplevelFixture {
@@ -5530,6 +5586,10 @@ mod tests {
         keyboard: Option<wayland_client::protocol::wl_keyboard::WlKeyboard>,
         ksi_manager: Option<KsiManagerClient>,
         inhibitor: Option<KsiInhibitorClient>,
+        vk_manager: Option<VkManagerClient>,
+        // (keycode, pressed) pairs seen on wl_keyboard — e28s01 asserts
+        // virtual keys land here; other tests ignore the record.
+        keys: Vec<(u32, bool)>,
     }
 
     impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
@@ -5561,6 +5621,8 @@ mod tests {
                     state.seat = Some(registry.bind::<wayland_client::protocol::wl_seat::WlSeat, (), Self>(name, version.min(6), qh, ()));
                 } else if interface == "zwp_keyboard_shortcuts_inhibit_manager_v1" {
                     state.ksi_manager = Some(registry.bind::<KsiManagerClient, (), Self>(name, version, qh, ()));
+                } else if interface == "zwp_virtual_keyboard_manager_v1" {
+                    state.vk_manager = Some(registry.bind::<VkManagerClient, (), Self>(name, version, qh, ()));
                 }
             }
         }
@@ -5656,13 +5718,26 @@ mod tests {
         for ToplevelFixture
     {
         fn event(
-            _: &mut Self,
+            state: &mut Self,
             _: &wayland_client::protocol::wl_keyboard::WlKeyboard,
-            _: wayland_client::protocol::wl_keyboard::Event,
+            event: wayland_client::protocol::wl_keyboard::Event,
             _: &(),
             _: &wayland_client::Connection,
             _: &wayland_client::QueueHandle<Self>,
         ) {
+            // e28s01: record key press/release; everything else
+            // (keymap, enter, leave, modifiers, repeat_info) is noise here.
+            if let wayland_client::protocol::wl_keyboard::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } = event
+            {
+                state.keys.push((
+                    key,
+                    matches!(key_state, wayland_server::WEnum::Value(wayland_client::protocol::wl_keyboard::KeyState::Pressed)),
+                ));
+            }
         }
     }
 
@@ -5683,6 +5758,32 @@ mod tests {
             _: &mut Self,
             _: &KsiInhibitorClient,
             _: wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    // e28s01: no-op dispatch for the virtual-keyboard objects the
+    // fixture binds — the test asserts on wl_keyboard events, not here.
+    impl wayland_client::Dispatch<VkManagerClient, ()> for ToplevelFixture {
+        fn event(
+            _: &mut Self,
+            _: &VkManagerClient,
+            _: smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<VkClient, ()> for ToplevelFixture {
+        fn event(
+            _: &mut Self,
+            _: &VkClient,
+            _: smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::Event,
             _: &(),
             _: &wayland_client::Connection,
             _: &wayland_client::QueueHandle<Self>,
