@@ -1397,3 +1397,33 @@ bug-2026-12-10-reload-autostart:
     RED/GREEN fixture config_reload_does_not_rerun_autostart_spawns
     (startup spawns, reload does not); full preflight; operator
     UAT folded into e24s01t3: repeated saves, shell starts once.
+bug-2026-12-10-flip-stuck-on-switch:
+  id: bug-2026-12-10-flip-stuck-on-switch
+  title: Workspace switch can freeze input ~2 s (lost vblank, watchdog starved)
+  severity: medium
+  status: open
+  reported_by: operator
+  date: "2026-12-10"
+  file: specs/bugs/BUG-2026-12-10-FLIP-STUCK-ON-SWITCH.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-10-FLIP-STUCK-ON-SWITCH.md
+  description: |
+    Log check of the 09:12Z session: steady state healthy (60 fps,
+    ~0.9 ms avg, 0 queue errors), but rapid workspace switches —
+    worst to empty workspaces — stall 1.8-2.0 s ("loop blocked",
+    "flip stuck ... without a vblank", switch paint 1966 ms after
+    keypress). queue_frame sets the in-flight gate; the 50 ms wake
+    timer is only armed on the deferred path and the watchdog only
+    runs in that branch, so a lost vblank sleeps until the next
+    input event instead of the 150 ms watchdog threshold.
+  fix_plan: |
+    Arm the wake timer whenever a flip is in flight (painted path
+    too); run the stuck-flip watchdog on wake regardless of
+    redraw_needed; extract a pure stuck_flip(queued_at, now)
+    helper with unit tests.
+  verify: |
+    Unit truth table + full preflight; operator UAT folded into
+    the e24 close-out batch: rapid switching incl. empty
+    workspaces, worst switch paint ~200 ms, log shows flip-stuck
+    clears at ~150-200 ms.
