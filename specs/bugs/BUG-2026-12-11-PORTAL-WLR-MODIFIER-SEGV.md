@@ -25,28 +25,44 @@ portal-wlr 0.8.4, Serein (cz.viceverse.serein) screen share:
 Whole-screen shares via screencopy (e25s02, wf-recorder/Zen) are
 unaffected — only the ext-image-copy path advertises modifiers.
 
-## 2. Root cause
+## 2. Root cause (revised 2026-12-11 01:33, second reproduction)
 
-`send_constraints` advertises `dmabuf_format(XRGB8888,
-modifiers=[LINEAR, INVALID])`. `DRM_FORMAT_MOD_INVALID`
-(0x00ff_ffffffffffff) is the "no modifier specified" sentinel,
-not a real modifier: portal-wlr passes each advertised modifier
-to `gbm_device_get_format_modifier_plane_count`, which crashes
-(libgbm on this stack) for the INVALID entry. COSMIC's portal
-filters implicit/invalid modifiers out for exactly this class of
-multi-GPU trouble; wlroots compositors advertise only real
-modifiers from their renderer.
+First theory (INVALID sentinel crashes the probe) was wrong or
+incomplete: with LINEAR-only modifiers live, portal-wlr segfaulted
+again at 01:33:46 in the identical stack. Evidence gathered:
+
+- Fault PC is `gbm_device_get_format_modifier_plane_count+0x2424`
+  — the symbol starts at libgbm+0x2420, so the crash is four bytes
+  in, on the wrapper's first dereference of its `device` argument.
+  Portal-wlr passes a NULL GBM device.
+- The device is NULL because portal-wlr's `gbm_create_device`
+  fails on this box's Intel node (renderD128 = feedback main
+  device): mesa iris `gbm_create_device` segfaults there on
+  `O_RDONLY` fds (C probe), and in portal-wlr's process the create
+  evidently returns NULL instead, which it never checks.
+- Not the modifier values: a C probe calling
+  `gbm_device_get_format_modifier_plane_count` for all 261 unique
+  format/modifier pairs in eswm's dmabuf feedback returned sane
+  results (1 or -1) on both renderD128 and renderD129 with valid
+  devices. No advertised pair crashes.
+- Any `dmabuf_format` event in an ext session makes portal-wlr's
+  `build_formats` run the probe on the NULL device. Screencopy
+  mode survives because eswm advertises no dmabuf there (shm
+  fallback), so the probe never runs.
 
 ## 3. Fix
 
-Advertise LINEAR only (`[0u64]`) in `dmabuf_format`. Portal-wlr
-then probes a real modifier on its GBM device and proceeds;
-clients that need tiled modifiers can still fall back to shm
-formats we also advertise.
+Two steps:
+
+1. `b70f32c`: advertise LINEAR only (insufficient — see above).
+2. `b05d5f1`: ext-image-copy sessions offer **shm only**. No
+   `dmabuf_format` event is ever sent (`SessionConstraints` loses
+   the field), so portal-wlr never probes. Execution still
+   accepts a dmabuf buffer if a client attaches one anyway.
 
 ## 4. Verify
 
-- Unit: advertised modifier bytes are exactly LINEAR.
-- Full preflight.
+- Unit: `session_constraints_offer_shm_only` (no dmabuf field).
+- Full preflight green (517 tests).
 - Operator UAT: Serein/Vesktop window share — no portal-wlr
   segfault in journal, share shows only the picked window.
