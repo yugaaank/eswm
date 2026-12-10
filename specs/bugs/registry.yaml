@@ -1485,3 +1485,25 @@ bug-2026-12-10-cross-gpu-dmabuf:
     Unit test fd->node matching; full preflight; operator UAT:
     5 min Helium video, ~zero BAD_MATCH lines, no import spikes,
     corners rounded at native res, stable RSS.
+bug-2026-12-11-portal-wlr-modifier-segv:
+  id: bug-2026-12-11-portal-wlr-modifier-segv
+  title: portal-wlr segfaults probing advertised INVALID dmabuf modifier (ext-image-copy share dies)
+  severity: medium
+  status: open
+  reported_by: operator
+  date: "2026-12-11"
+  file: specs/bugs/BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV.md
+  files:
+    - src/image_capture.rs
+    - specs/bugs/BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV.md
+  description: |
+    Serein screen share dies seconds in: xdg-desktop-portal-wlr
+    segfaults in gbm_device_get_format_modifier_plane_count while
+    probing our dmabuf_format modifiers [LINEAR, INVALID]; the
+    INVALID sentinel is not a real modifier to query. Service
+    core-dumps and restarts; frontend reports backend call failed.
+  fix_plan: |
+    Advertise LINEAR only in dmabuf_format modifiers.
+  verify: |
+    Unit test on advertised modifier bytes; full preflight;
+    operator UAT: Serein window share without portal-wlr crash.
