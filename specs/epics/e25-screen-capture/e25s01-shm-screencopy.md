@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 5
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -132,21 +132,21 @@ additive-only protocol surface and capture work gated on
 ## 18. Verification script (local, no CI)
 
 Local: RED/GREEN verifies; preflight; spec-lint. Operator (live DRM),
-rows PENDING_OPERATOR:
+rows PASS_OPERATOR (operator-confirmed 2026-12-10; grim full/region right-way-up after the row-flip fix):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wayland-info` lists `zwlr_screencopy_manager_v1` v3 | PENDING_OPERATOR |
-| 2 | `grim shot.png` full-output screenshot matches the screen (content, colours not inverted/swapped) | PENDING_OPERATOR |
-| 3 | `grim -g "$(slurp)" shot.png` region crop is the selected area at the right place | PENDING_OPERATOR |
-| 4 | Screenshot taken while moving the mouse shows the cursor iff the client requested overlay (grim: no cursor — matches Hyprland behaviour) | PENDING_OPERATOR |
-| 5 | Compositor responsive during/after captures (no freeze; rapid screenshots in a row work) | PENDING_OPERATOR |
+| 1 | `wayland-info` lists `zwlr_screencopy_manager_v1` v3 | PASS_OPERATOR |
+| 2 | `grim shot.png` full-output screenshot matches the screen (content, colours not inverted/swapped) | PASS_OPERATOR |
+| 3 | `grim -g "$(slurp)" shot.png` region crop is the selected area at the right place | PASS_OPERATOR |
+| 4 | Screenshot taken while moving the mouse shows the cursor iff the client requested overlay (grim: no cursor — matches Hyprland behaviour) | PASS_OPERATOR |
+| 5 | Compositor responsive during/after captures (no freeze; rapid screenshots in a row work) | PASS_OPERATOR |
 
 ## 19. Definition of done
 
-- [ ] grim full + region screenshots correct on live session.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] grim full + region screenshots correct on live session.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 
