@@ -1,7 +1,7 @@
 # BUG-2026-12-09-LAYER-STACK-ORDER: layer trees stack inverted within a band
 
 title: First-mapped layer surface (wallpaper) paints over later Bottom/Top surfaces
-status: fixed (pending operator UAT)
+status: closed (operator UAT PASS 2026-12-10)
 severity: medium
 risk: low
 scope: layer rendering / stack order (sibling of LAYER-GLASS-STACKING)

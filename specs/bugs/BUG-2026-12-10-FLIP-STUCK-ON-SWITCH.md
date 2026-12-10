@@ -1,7 +1,7 @@
 # BUG-2026-12-10-FLIP-STUCK-ON-SWITCH: workspace switch can freeze input ~2 s (lost vblank, watchdog starved)
 
 title: Flip queued on workspace switch never gets its vblank; loop sleeps until next input
-status: fixed (pending operator UAT)
+status: closed (operator UAT PASS 2026-12-10)
 severity: medium
 risk: low
 scope: main loop / DRM flip gate (src/udev.rs)

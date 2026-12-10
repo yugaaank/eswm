@@ -1,7 +1,7 @@
 id: e24
 slug: live-config-reload
 title: "Live Config Reload + On-Screen Error Banner"
-status: in_progress
+status: completed
 wsjf_rank: 23
 bcps_total: 9
 core_value: |
@@ -16,13 +16,13 @@ stories:
     title: "Config file watcher + error capture"
     bcps: 5
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e24s01-config-watch.md
     tasks: e24s01-tasks.yaml
   - id: e24s02
     title: "On-screen config error banner"
     bcps: 4
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e24s02-error-banner.md
     tasks: e24s02-tasks.yaml

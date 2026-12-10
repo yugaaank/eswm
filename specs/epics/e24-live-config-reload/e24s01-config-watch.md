@@ -89,15 +89,15 @@ rows PENDING_OPERATOR:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Edit a simple value (e.g. inner_gap) in config.lua, save: applies within ~1 s, no restart, no reload bind | PENDING_OPERATOR |
-| 2 | Break the syntax, save: previous config keeps running (windows/binds unchanged) | PENDING_OPERATOR |
-| 3 | Fix the file, save: new config applies | PENDING_OPERATOR |
+| 1 | Edit a simple value (e.g. inner_gap) in config.lua, save: applies within ~1 s, no restart, no reload bind | PASS_OPERATOR |
+| 2 | Break the syntax, save: previous config keeps running (windows/binds unchanged) | PASS_OPERATOR |
+| 3 | Fix the file, save: new config applies | PASS_OPERATOR |
 
 ## 19. Definition of done
 
-- [ ] Watcher reloads on save; broken saves roll back + record error.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] Watcher reloads on save; broken saves roll back + record error.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

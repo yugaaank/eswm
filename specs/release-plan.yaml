@@ -270,7 +270,7 @@ epics:
     slug: live-config-reload
     title: "Live Config Reload + On-Screen Error Banner"
     wsjf_rank: 23
-    status: in_progress
+    status: completed
     stories: []
     description: |
       Watching config.lua reloads simple edits live (debounced mtime

@@ -2,7 +2,7 @@ spec: specs/epics/e24-live-config-reload/e24s01-config-watch.md
 story_id: e24s01
 title: 'Config file watcher + error capture'
 bcps: 5
-status: in_progress
+status: completed
 tasks:
 - id: e24s01t1
   description: 'RED: config_watch tests — decision truth table (no-change / pending / quiet-reload) and poll behavior over a temp file (valid edit applies, invalid edit rolls back + records config_error, next valid edit clears it)'
@@ -27,7 +27,7 @@ tasks:
   verify: 'verify-script: specs/epics/e24-live-config-reload/e24s01-config-watch.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e24-live-config-reload, config-watch, uat]

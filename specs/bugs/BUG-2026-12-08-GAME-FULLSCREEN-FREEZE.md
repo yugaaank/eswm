@@ -1,5 +1,7 @@
 # BUG-2026-12-08-GAME-FULLSCREEN-FREEZE: starting a fullscreen game hard-freezes the compositor
 
+status: closed (operator UAT PASS 2026-12-10)
+
 ## Report (operator, live sessions 2026-12-08 18:46 and 18:47 IST)
 
 "As soon as I start a game, it lags my system and I have to restart
@@ -105,3 +107,10 @@ buffer only becomes current after its acquire fence signals.
 Global advertised test + full suite green (497). Operator UAT:
 rebuild, relaunch the same game from TTY — expect no freeze;
 slow-probe/lock logs from the previous round remain as tripwires.
+
+## Operator UAT (2026-12-10)
+
+Operator relaunched the game on the fixed build from the TTY
+session and reported everything working; the freeze did not
+recur. Recorded PASS_OPERATOR in the e24 close-out batch
+(specs/verifications/uat-2026-12-10-e24-closeout-live-drm.md row D1).

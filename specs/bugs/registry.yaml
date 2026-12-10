@@ -1284,7 +1284,7 @@ bug-2026-12-08-game-fullscreen-freeze:
   id: bug-2026-12-08-game-fullscreen-freeze
   title: Starting a fullscreen game hard-freezes the compositor (unbounded fence wait in close-snapshot capture)
   severity: high
-  status: open
+  status: closed (operator UAT PASS 2026-12-10)
   reported_by: operator
   date: "2026-12-08"
   fixed_in: local-branch e24-live-reload
@@ -1321,7 +1321,7 @@ bug-2026-12-09-layer-glass-stacking:
   id: bug-2026-12-09-layer-glass-stacking
   title: Layer glass quad paints over higher surfaces in the same band
   severity: medium
-  status: fixed (pending operator UAT)
+  status: closed (operator UAT PASS 2026-12-10)
   reported_by: operator
   date: "2026-12-09"
   file: specs/bugs/BUG-2026-12-09-LAYER-GLASS-STACKING.md
@@ -1351,7 +1351,7 @@ bug-2026-12-09-layer-stack-order:
   id: bug-2026-12-09-layer-stack-order
   title: Layer trees stack inverted within a band (wallpaper over desktop icons)
   severity: medium
-  status: fixed (pending operator UAT)
+  status: closed (operator UAT PASS 2026-12-10)
   reported_by: operator
   date: "2026-12-09"
   file: specs/bugs/BUG-2026-12-09-LAYER-STACK-ORDER.md
@@ -1375,7 +1375,7 @@ bug-2026-12-10-reload-autostart:
   id: bug-2026-12-10-reload-autostart
   title: Config reload re-runs autostart spawns (second shell session per save)
   severity: medium
-  status: fixed (pending operator UAT)
+  status: closed (operator UAT PASS 2026-12-10)
   reported_by: operator
   date: "2026-12-10"
   file: specs/bugs/BUG-2026-12-10-RELOAD-AUTOSTART.md
@@ -1401,7 +1401,7 @@ bug-2026-12-10-flip-stuck-on-switch:
   id: bug-2026-12-10-flip-stuck-on-switch
   title: Workspace switch can freeze input ~2 s (lost vblank, watchdog starved)
   severity: medium
-  status: fixed (pending operator UAT)
+  status: closed (operator UAT PASS 2026-12-10)
   reported_by: operator
   date: "2026-12-10"
   file: specs/bugs/BUG-2026-12-10-FLIP-STUCK-ON-SWITCH.md

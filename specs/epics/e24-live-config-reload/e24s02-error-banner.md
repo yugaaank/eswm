@@ -79,15 +79,15 @@ rows PENDING_OPERATOR:
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Break config syntax, save: red banner top-center shows the error | PENDING_OPERATOR |
-| 2 | Fix the file, save: banner clears on auto-reload | PENDING_OPERATOR |
-| 3 | Leave it broken: banner auto-hides after ~15 s | PENDING_OPERATOR |
+| 1 | Break config syntax, save: red banner top-center shows the error | PASS_OPERATOR |
+| 2 | Fix the file, save: banner clears on auto-reload | PASS_OPERATOR |
+| 3 | Leave it broken: banner auto-hides after ~15 s | PASS_OPERATOR |
 
 ## 19. Definition of done
 
-- [ ] Banner shows/clears/expires as specified; zero cost when absent.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] Banner shows/clears/expires as specified; zero cost when absent.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 

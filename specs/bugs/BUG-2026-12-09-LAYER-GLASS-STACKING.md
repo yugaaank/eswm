@@ -1,7 +1,7 @@
 # BUG-2026-12-09-LAYER-GLASS-STACKING: layer glass quad paints over higher surfaces in the same band
 
 title: Layer glass quad covers content of surfaces stacked above its host
-status: fixed (pending operator UAT)
+status: closed (operator UAT PASS 2026-12-10)
 severity: medium
 risk: low
 scope: layer rendering / backdrop glass (e22s03)

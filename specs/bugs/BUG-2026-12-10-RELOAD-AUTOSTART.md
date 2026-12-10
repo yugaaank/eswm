@@ -1,7 +1,7 @@
 # BUG-2026-12-10-RELOAD-AUTOSTART: config reload re-runs autostart spawns
 
 title: Every live config reload spawns another copy of autostart commands
-status: fixed (pending operator UAT)
+status: closed (operator UAT PASS 2026-12-10)
 severity: medium
 risk: low
 scope: Lua config reload / spawn APIs (e24s01 watcher fallout)
