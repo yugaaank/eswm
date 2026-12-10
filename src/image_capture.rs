@@ -41,6 +41,14 @@ use crate::wm::WindowId;
 /// The dmabuf format announced for offered captures (shared with screencopy).
 pub const DMABUF_FORMAT_XRGB8888: u32 = crate::screen_capture::DMABUF_FORMAT_XRGB8888;
 
+/// Modifiers advertised in `dmabuf_format` events: LINEAR only.
+/// (INVALID is a sentinel, not a queryable modifier — advertising
+/// it segfaults portal-wlr's GBM probe; see
+/// BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV.)
+pub fn advertised_dmabuf_modifiers() -> Vec<u64> {
+    vec![0]
+}
+
 /// Pending image captures across all sessions before new frames fail.
 pub const MAX_PENDING_IMAGE_CAPTURES: usize = 16;
 
@@ -261,7 +269,7 @@ impl ImageCaptureState {
         session.shm_format(wayland_server::protocol::wl_shm::Format::Argb8888);
         session.shm_format(wayland_server::protocol::wl_shm::Format::Xrgb8888);
         if let Some(format) = c.dmabuf_format {
-            let modifiers: Vec<u8> = [0u64, 0x00ff_ffff_ffff_ffff]
+            let modifiers: Vec<u8> = advertised_dmabuf_modifiers()
                 .iter()
                 .flat_map(|m| m.to_le_bytes())
                 .collect();

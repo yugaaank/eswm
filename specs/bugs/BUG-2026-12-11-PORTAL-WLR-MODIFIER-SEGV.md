@@ -1,7 +1,7 @@
 # BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV: portal-wlr crashes probing our advertised dmabuf modifiers
 
 title: xdg-desktop-portal-wlr segfaults in gbm_device_get_format_modifier_plane_count for our dmabuf_format modifiers [LINEAR, INVALID]
-status: open
+status: fixed (pending operator UAT)
 severity: medium
 risk: low
 scope: ext-image-copy-capture negotiation (src/image_capture.rs send_constraints)
