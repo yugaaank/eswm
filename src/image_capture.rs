@@ -812,6 +812,35 @@ mod tests {
         assert_eq!(advertised_dmabuf_modifiers(), vec![0u64], "LINEAR only");
     }
 
+    // A window resized mid-share keeps its announced buffer_size
+    // frozen in the source record; executing at the new size against
+    // the old buffer fails shm outright and crops dmabuf. The capture
+    // must refresh constraints (and fail buffer_constraints) instead.
+    #[test]
+    fn toplevel_capture_decision_refreshes_on_resize() {
+        use super::ToplevelCaptureDecision::{Proceed, RefreshConstraints, Stopped};
+        assert_eq!(
+            toplevel_capture_decision((800, 600), Some((800, 600))),
+            Proceed,
+            "unchanged size captures normally"
+        );
+        assert_eq!(
+            toplevel_capture_decision((800, 600), Some((1024, 600))),
+            RefreshConstraints,
+            "wider window must re-announce buffer_size"
+        );
+        assert_eq!(
+            toplevel_capture_decision((800, 600), Some((800, 500))),
+            RefreshConstraints,
+            "shorter window must re-announce buffer_size"
+        );
+        assert_eq!(
+            toplevel_capture_decision((800, 600), None),
+            Stopped,
+            "closed window stops the share"
+        );
+    }
+
     #[test]
     fn damage_buffers_valid_checks_bounds() {
         assert!(damage_buffers_valid(&[], 100, 100), "no damage is valid");
