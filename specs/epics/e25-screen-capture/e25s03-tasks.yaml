@@ -2,7 +2,7 @@ spec: specs/epics/e25-screen-capture/e25s03-damage-and-portal-share.md
 story_id: e25s03
 title: 'Damage reporting + portal screen-share'
 bcps: 3
-status: in_progress
+status: completed
 tasks:
 - id: e25s03t1
   description: 'RED: portals_conf test expects ScreenCast/Screenshot routed to wlr (default=wlr;gtk) and session_docs needles ScreenCast + xdg-desktop-portal-wlr'
@@ -27,7 +27,7 @@ tasks:
   verify: 'verify-script: specs/epics/e25-screen-capture/e25s03-damage-and-portal-share.md §18'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e25-screen-capture, portal-share, uat]
@@ -36,7 +36,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e25-screen-capture, portal-share, preflight]

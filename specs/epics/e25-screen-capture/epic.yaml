@@ -1,7 +1,7 @@
 id: e25
 slug: screen-capture
 title: "Screen Capture (Screencopy: Screenshot, Recording, Sharing)"
-status: planned
+status: completed
 wsjf_rank: 24
 bcps_total: 13
 core_value: |
@@ -31,7 +31,7 @@ stories:
     title: "Damage reporting + portal screen-share"
     bcps: 3
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e25s03-damage-and-portal-share.md
     tasks: e25s03-tasks.yaml
 deferred: |

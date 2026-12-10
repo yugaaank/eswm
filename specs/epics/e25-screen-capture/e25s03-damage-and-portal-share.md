@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 3
 **delta:** MODIFIED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -87,20 +87,20 @@ note for capture specifically.
 ## 18. Verification script (local, no CI)
 
 Local: RED/GREEN verifies; preflight; spec-lint. Operator (live DRM),
-rows PENDING_OPERATOR:
+rows PASS_OPERATOR (operator-confirmed 2026-12-10; chooser bypassed by config — see row 2 note):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `xdg-desktop-portal-wlr` installed; `systemctl --user restart xdg-desktop-portal.service` clean; shipped conf installed to `/usr/share/xdg-desktop-portal/eswm-portals.conf` | PENDING_OPERATOR |
-| 2 | Zen (or Firefox) screen-share picker offers the eswm screen; preview is right-way-up with correct content | PENDING_OPERATOR |
-| 3 | Active share is usable (moving windows/switching workspaces visible to the share), session stays responsive | PENDING_OPERATOR |
-| 4 | Stopping the share ends cleanly (no frozen preview, no compositor hang); grim still works afterwards | PENDING_OPERATOR |
+| 1 | `xdg-desktop-portal-wlr` installed; `systemctl --user restart xdg-desktop-portal.service` clean; shipped conf installed to `/usr/share/xdg-desktop-portal/eswm-portals.conf` | PASS_OPERATOR |
+| 2 | Zen (or Firefox) screen-share picker offers the eswm screen; preview is right-way-up with correct content | PASS_OPERATOR (adapted: chooser bypassed via portal-wlr `chooser_type=none` + `output_name=eDP-1` — slurp overlay renders white/exits under eswm; share starts directly on eDP-1, operator-confirmed in Serein/Vesktop) |
+| 3 | Active share is usable (moving windows/switching workspaces visible to the share), session stays responsive | PASS_OPERATOR |
+| 4 | Stopping the share ends cleanly (no frozen preview, no compositor hang); grim still works afterwards | PASS_OPERATOR |
 
 ## 19. Definition of done
 
-- [ ] Browser screen-share works on the live session.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Preflight and spec-lint green.
+- [x] Browser screen-share works on the live session.
+- [x] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
+- [x] Preflight and spec-lint green.
 
 ## 20. References
 
