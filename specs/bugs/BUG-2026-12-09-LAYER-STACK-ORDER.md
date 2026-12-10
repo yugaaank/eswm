@@ -36,3 +36,11 @@ Security impact: NONE.
 
 - Full preflight: `cargo clippy --all-targets && cargo test && cargo build`.
 - Operator UAT: rebuilt binary, MacShell session — desktop icons visible at right edge over wallpaper; bar content still over bg strip (LAYER-GLASS-STACKING fix intact); dock unchanged.
+
+## Addendum (2026-12-10)
+
+MacShell was removed; the shell is now tacit-shell. The adapted UAT
+check is row C1 in `specs/verifications/uat-2026-12-10-e24-closeout-live-drm.md`:
+tacit wallpaper (Background layer) must not cover bar/notch/panel
+surfaces, and opening/closing windows must not blank same-band
+content. The `macdesktop` desktop-icons surface no longer exists.

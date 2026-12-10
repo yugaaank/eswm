@@ -48,3 +48,14 @@ Security impact: NONE — no exploit path identified.
 - Full preflight: `cargo clippy --all-targets && cargo test && cargo build`.
 - Operator UAT: rebuild, MacShell session, open a window — bar content stays visible over the frosted strip; dock unchanged (tint only); no bottom-half quad.
 - Regression: existing `layer_glass_*` and shadow-skip tests stay green.
+
+## Addendum (2026-12-10)
+
+MacShell was removed; the shell is now tacit-shell (Quickshell,
+`quickshell:*` namespaces) with layer glass OFF in the live config
+(`glass_layers` unset). The original `macbarbg` repro therefore
+cannot recur as-is: the glass-half UAT is adapted in
+`specs/verifications/uat-2026-12-10-e24-closeout-live-drm.md` row C2
+(unit test `layer_decorations_*` locks the ordering; live PASS only
+if layer glass is re-enabled, else explicit N/A). The tree-order
+half is covered by sibling BUG-2026-12-09-LAYER-STACK-ORDER row C1.
