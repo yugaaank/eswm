@@ -687,7 +687,15 @@ fn windows_json(state: &State) -> Vec<Value> {
         .wm
         .window_ids()
         .into_iter()
-        .filter_map(|id| state.wm.window(id).map(window_json))
+        .filter_map(|id| {
+            state.wm.window(id).map(|window| {
+                let mut value = window_json(window);
+                if let Some(ext) = state.ext_toplevel_sync.identifier_for(id) {
+                    value["ext_identifier"] = Value::String(ext);
+                }
+                value
+            })
+        })
         .collect()
 }
 

@@ -273,6 +273,11 @@ impl ExtForeignToplevelSync {
             }
         }
     }
+
+    /// The smithay-generated ext identifier for a window, if synced.
+    pub fn identifier_for(&self, id: WindowId) -> Option<String> {
+        self.entries.get(&id).map(|(handle, _)| handle.identifier())
+    }
 }
 
 /// Per-resource user data: which window this handle speaks for.
