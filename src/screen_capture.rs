@@ -427,8 +427,43 @@ pub fn copy_capture_rows(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let _ = (dst, dst_offset, dst_stride, src, width, height);
-    Err("not implemented".to_string())
+    let row_bytes = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "capture row overflow".to_string())?;
+    let height = height as usize;
+    if row_bytes == 0 || height == 0 {
+        return Err("zero-size capture".to_string());
+    }
+    if dst_stride < row_bytes {
+        return Err(format!(
+            "stride {dst_stride} smaller than row {row_bytes}"
+        ));
+    }
+    let src_needed = row_bytes
+        .checked_mul(height)
+        .ok_or_else(|| "capture overflow".to_string())?;
+    if src.len() < src_needed {
+        return Err(format!(
+            "source too small: need {src_needed}, have {}",
+            src.len()
+        ));
+    }
+    let dst_needed = dst_offset
+        .checked_add(dst_stride * (height - 1))
+        .and_then(|v| v.checked_add(row_bytes))
+        .ok_or_else(|| "capture overflow".to_string())?;
+    if dst.len() < dst_needed {
+        return Err(format!(
+            "destination too small: need {dst_needed}, have {}",
+            dst.len()
+        ));
+    }
+    for row in 0..height {
+        let s = row * row_bytes;
+        let d = dst_offset + row * dst_stride;
+        dst[d..d + row_bytes].copy_from_slice(&src[s..s + row_bytes]);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

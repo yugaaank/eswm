@@ -49,7 +49,7 @@ use smithay::{
             multigpu::{gbm::GbmGlesBackend, GpuManager, MultiRenderer},
             utils::{draw_render_elements, CommitCounter, DamageSet, OpaqueRegions},
             Bind, Color32F, ExportMem, Frame as _, ImportAll, ImportDma, ImportEgl, ImportMem,
-            Offscreen, Renderer, TextureMapping,
+            Offscreen, Renderer,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
@@ -1505,7 +1505,9 @@ fn render_shm_capture<'a>(
     let mapping = gl
         .copy_texture(&tex, region, Fourcc::Argb8888)
         .map_err(|e| format!("capture readback: {e:?}"))?;
-    let flipped = mapping.flipped();
+    // No row reversal: smithay renders FBO targets pre-flipped, so
+    // readback rows are already top-down (grim UAT proved reversing
+    // double-flips; GlesMapping::flipped() always says true).
     let pixels = gl
         .map_texture(&mapping)
         .map_err(|e| format!("capture map: {e:?}"))?;
@@ -1522,24 +1524,18 @@ fn render_shm_capture<'a>(
                 geom.stride
             ));
         }
-        let row_bytes = geom.width as usize * 4;
-        let needed = data.offset as usize
-            + geom.stride as usize * (geom.height as usize - 1)
-            + row_bytes;
-        if needed > len {
-            return Err(format!("shm pool too small: need {needed}, have {len}"));
-        }
-        // SAFETY: bounds checked above; ptr/len valid for the
-        // callback duration per with_buffer_contents_mut contract.
-        unsafe {
-            for row in 0..geom.height as usize {
-                let src_row = if flipped { geom.height as usize - 1 - row } else { row };
-                let src = pixels.as_ptr().add(src_row * row_bytes);
-                let dst = ptr.add(data.offset as usize + row * geom.stride as usize);
-                std::ptr::copy_nonoverlapping(src, dst, row_bytes);
-            }
-        }
-        Ok(())
+        // SAFETY: ptr/len valid for the callback duration per
+        // with_buffer_contents_mut contract; copy_capture_rows
+        // bounds-checks every slice before touching memory.
+        let dst = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+        crate::screen_capture::copy_capture_rows(
+            dst,
+            data.offset as usize,
+            data.stride as usize,
+            pixels,
+            geom.width,
+            geom.height,
+        )
     })
     .map_err(|e| format!("shm access: {e:?}"))?
 }
