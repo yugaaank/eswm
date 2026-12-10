@@ -25,6 +25,7 @@ mod pixel;
 mod rounded_surface;
 mod rounding;
 mod session_env;
+mod image_capture;
 mod screen_capture;
 mod shadow;
 mod titlebar_clone;
