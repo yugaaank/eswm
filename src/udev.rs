@@ -7552,21 +7552,60 @@ mod tests {
     // rates the probe+import churn is itself a stall source.
     #[test]
     fn dmabuf_probe_cached_after_first_import() {
-        assert_eq!(dmabuf_probe_decision(false, false), DmabufProbe::Probe);
+        assert_eq!(dmabuf_probe_decision(false, false, false), DmabufProbe::Probe);
         assert_eq!(
-            dmabuf_probe_decision(true, false),
+            dmabuf_probe_decision(true, false, false),
             DmabufProbe::SkipGood,
-            "known-good buffer: no re-import"
+            "known-good signature: no re-import"
         );
         assert_eq!(
-            dmabuf_probe_decision(false, true),
+            dmabuf_probe_decision(false, true, false),
             DmabufProbe::SkipBad,
-            "known-bad buffer: skip surface"
+            "known-bad signature: skip surface"
         );
         assert_eq!(
-            dmabuf_probe_decision(true, true),
+            dmabuf_probe_decision(true, true, false),
             DmabufProbe::SkipBad,
-            "bad wins if a buffer somehow lands in both lists"
+            "bad wins if a signature somehow lands in both lists"
+        );
+        assert_eq!(
+            dmabuf_probe_decision(false, false, true),
+            DmabufProbe::SkipBad,
+            "surface in probe backoff: skip without importing"
+        );
+    }
+
+    // BUG-2026-12-10-HELIUM-DMABUF-IMPORT: backoff engages only
+    // after repeated consecutive failures, for a bounded cooldown.
+    #[test]
+    fn dmabuf_probe_backoff_after_consecutive_failures() {
+        let t0 = Instant::now();
+        assert_eq!(probe_backoff_until(0, t0), None);
+        assert_eq!(probe_backoff_until(2, t0), None, "two failures still probe");
+        assert_eq!(
+            probe_backoff_until(3, t0),
+            Some(t0 + Duration::from_secs(5)),
+            "third consecutive failure backs the surface off"
+        );
+        assert_eq!(
+            probe_backoff_until(9, t0),
+            Some(t0 + Duration::from_secs(5)),
+            "further failures keep the same bounded cooldown"
+        );
+    }
+
+    #[test]
+    fn dmabuf_probe_cache_evicts_oldest_not_everything() {
+        // Wholesale clears re-arm probe storms (the Helium bug):
+        // eviction drops only the oldest entries past the cap.
+        let mut cache: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+        for i in 0..5 {
+            push_bounded(&mut cache, i, 3);
+        }
+        assert_eq!(
+            cache.iter().copied().collect::<Vec<_>>(),
+            vec![2, 3, 4],
+            "cap keeps the newest entries, drops the oldest"
         );
     }
 
