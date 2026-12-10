@@ -6337,6 +6337,48 @@ impl State {
                         }
                     }
                 }
+                // Frame background: fill the whole frame rect under the
+                // surface so transparent client corners (GTK headerbar
+                // arcs) blend into the frame instead of showing the
+                // wallpaper wedge between the titlebar strip's square
+                // bottom corners and the app's own arc. Pushed after
+                // the surface, so it draws underneath it (and above
+                // the shadow pushed next).
+                if decorated
+                    && titlebar_height > 0
+                    && mode.presentation != wm::Presentation::Fullscreen
+                {
+                    let frame = border_frame(rect, win_border, titlebar_height);
+                    let frame_h = frame.bottom.y + win_border as i32 - frame.top.y;
+                    let bg_geometry = Rectangle::<i32, Physical>::new(
+                        Point::from((frame.top.x, frame.top.y)),
+                        Size::from((frame.top.width as i32, frame_h)),
+                    );
+                    let bg_plan = crate::rounding::ring_plan_with_bottom(
+                        corner_radius,
+                        bottom_radius,
+                        win_border,
+                        titlebar_height,
+                        false,
+                        is_popup,
+                    );
+                    let bg_color = if *focused {
+                        opaque_titlebar_color(titlebar_color_focused, alpha)
+                    } else {
+                        opaque_titlebar_color(titlebar_color_unfocused, alpha)
+                    };
+                    if let Some(elem) = crate::border::border_element(
+                        &mut renderer,
+                        bg_geometry,
+                        bg_plan.outer,
+                        0,
+                        bg_color,
+                        deco_scale,
+                        0.0,
+                    ) {
+                        elements.push(EswmRenderElements::Pixel(elem));
+                    }
+                }
                 // Soft drop shadow, pushed after the surface so it draws
                 // underneath this window (and therefore over the windows
                 // below it in the stack). Fullscreen and popups skip it, and
