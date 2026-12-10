@@ -189,6 +189,21 @@ impl BufferHandler for State {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
 }
 
+/// Run destroyed-handler cleanup guarded. Smithay invokes these handlers
+/// from inside wl_resource destruction (wayland-backend's nounwind
+/// destructor): a panic there cannot unwind across the FFI boundary and
+/// aborts the whole compositor — the 2026-12-10 client-disconnect crash
+/// (08:58 run, /tmp/eswm-panic.log) killed the session because a client
+/// had the nerve to leave. Catching here keeps the session alive; the
+/// panic hook still records the original site, and the next frame's
+/// prune/layout passes re-derive whatever partial state remains. A
+/// compositor that dies because a client left is just dramatic.
+fn guard_teardown(what: &str, f: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+        tracing::error!("{what} panicked during teardown; continuing with partial state");
+    }
+}
+
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
@@ -229,24 +244,26 @@ impl XdgShellHandler for State {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        // e09s05t2: prefer the direct index; the data-map tag is the fallback
-        // for a surface that committed but was never indexed.
-        let id = self
-            .toplevels
-            .iter()
-            .find(|(_, t)| t.wl_surface() == surface.wl_surface())
-            .map(|(id, _)| *id)
-            .or_else(|| window_id_of(surface.wl_surface()));
-        if let Some(id) = id {
-            // e15s02: keep the last visual state alive for the fade, but the
-            // WM entry, focus, event and client configure behavior are already
-            // final.
-            close_window_with_close_snapshot(self, id);
-            // e05s04t7: prune any stale window registrations when a toplevel
-            // is destroyed, instead of every render frame.
-            prune_dead_windows(self);
-            crate::apply_layout(self);
-        }
+        guard_teardown("toplevel_destroyed", || {
+            // e09s05t2: prefer the direct index; the data-map tag is the fallback
+            // for a surface that committed but was never indexed.
+            let id = self
+                .toplevels
+                .iter()
+                .find(|(_, t)| t.wl_surface() == surface.wl_surface())
+                .map(|(id, _)| *id)
+                .or_else(|| window_id_of(surface.wl_surface()));
+            if let Some(id) = id {
+                // e15s02: keep the last visual state alive for the fade, but the
+                // WM entry, focus, event and client configure behavior are already
+                // final.
+                close_window_with_close_snapshot(self, id);
+                // e05s04t7: prune any stale window registrations when a toplevel
+                // is destroyed, instead of every render frame.
+                prune_dead_windows(self);
+                crate::apply_layout(self);
+            }
+        });
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
@@ -334,24 +351,26 @@ impl XdgShellHandler for State {
     }
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
-        // Client closed the menu itself (Escape, item activated, unmap). Without
-        // this cleanup the popup stayed in the list and the grab/focus could
-        // stay pointed at a dead surface (Hyprland: onPopupDestroy + setGrab(None)).
-        let owner = self
-            .popups
-            .iter()
-            .find(|p| p.surface == surface)
-            .and_then(|p| p.parent.as_ref())
-            .and_then(|t| window_id_of(t.wl_surface()));
-        let was_grab = self.popup_grab.as_ref().map(|g| *g == surface).unwrap_or(false);
+        guard_teardown("popup_destroyed", || {
+            // Client closed the menu itself (Escape, item activated, unmap). Without
+            // this cleanup the popup stayed in the list and the grab/focus could
+            // stay pointed at a dead surface (Hyprland: onPopupDestroy + setGrab(None)).
+            let owner = self
+                .popups
+                .iter()
+                .find(|p| p.surface == surface)
+                .and_then(|p| p.parent.as_ref())
+                .and_then(|t| window_id_of(t.wl_surface()));
+            let was_grab = self.popup_grab.as_ref().map(|g| *g == surface).unwrap_or(false);
 
-        self.popups.retain(|p| p.surface != surface);
-        if was_grab {
-            self.popup_grab = None;
-            crate::udev::keyboard_focus_set(self, owner.or(self.wm.focused_id()));
-        }
-        self.redraw_needed = true;
-        tracing::info!("xdg_popup destroyed: grab_released={was_grab} owner={owner:?}");
+            self.popups.retain(|p| p.surface != surface);
+            if was_grab {
+                self.popup_grab = None;
+                crate::udev::keyboard_focus_set(self, owner.or(self.wm.focused_id()));
+            }
+            self.redraw_needed = true;
+            tracing::info!("xdg_popup destroyed: grab_released={was_grab} owner={owner:?}");
+        });
     }
 
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
@@ -1450,9 +1469,11 @@ impl wayland_server::Dispatch<
         resource: &foreign_toplevel::protocol::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
         data: &foreign_toplevel::ForeignHandleData,
     ) {
-        state
-            .foreign_toplevel_state
-            .prune_handle_resource(data.id, resource);
+        guard_teardown("foreign_toplevel destroyed", || {
+            state
+                .foreign_toplevel_state
+                .prune_handle_resource(data.id, resource);
+        });
     }
 }
 
@@ -1490,19 +1511,21 @@ impl WlrLayerShellHandler for State {
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        let wrapper = self.layer_wrappers.iter().find(|l| l.layer_surface() == &surface).cloned();
-        self.layer_wrappers.retain(|l| l.layer_surface() != &surface);
-        if let Some(wrapper) = wrapper {
-            let id = layer_output_id(&wrapper).or_else(|| self.wm.focused_output_id());
-            queue_layer_event(self, EventKind::LayerClosed, id);
-            if let Some(output) = id.and_then(|id| self.layer_outputs.get(&id).cloned()) {
-                layer_map_for_output(&output).unmap_layer(&wrapper);
+        guard_teardown("layer_destroyed", || {
+            let wrapper = self.layer_wrappers.iter().find(|l| l.layer_surface() == &surface).cloned();
+            self.layer_wrappers.retain(|l| l.layer_surface() != &surface);
+            if let Some(wrapper) = wrapper {
+                let id = layer_output_id(&wrapper).or_else(|| self.wm.focused_output_id());
+                queue_layer_event(self, EventKind::LayerClosed, id);
+                if let Some(output) = id.and_then(|id| self.layer_outputs.get(&id).cloned()) {
+                    layer_map_for_output(&output).unmap_layer(&wrapper);
+                }
             }
-        }
-        // e06s03t3/t1: destroying/unmapping a layer may remove the current or
-        // an exclusive keyboard focus holder; re-evaluate focus policy (falls
-        // back to the last-focused toplevel on the same output).
-        self.update_keyboard_focus();
+            // e06s03t3/t1: destroying/unmapping a layer may remove the current or
+            // an exclusive keyboard focus holder; re-evaluate focus policy (falls
+            // back to the last-focused toplevel on the same output).
+            self.update_keyboard_focus();
+        });
     }
 }
 
