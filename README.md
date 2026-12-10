@@ -5,7 +5,9 @@ DRM/libseat, uses Lua configuration, and provides tiling and floating windows.
 
 ## Demo
 
-![eswm in action — per-window screen sharing, Dec 2026](assets/eswm-demo.mp4)
+<video src="assets/eswm-demo.mp4" controls muted playsinline aria-label="eswm in action — per-window screen sharing, Dec 2026"></video>
+
+[Watch the demo](assets/eswm-demo.mp4) if the player above does not load.
 
 Live session: tiling, workspaces, and per-window screen sharing via
 xdg-desktop-portal-wlr (53 seconds, no audio).
