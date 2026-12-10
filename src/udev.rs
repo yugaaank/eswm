@@ -208,6 +208,8 @@ pub struct UdevData {
     cursor_buffer: Option<(&'static str, MemoryRenderBuffer, (f64, f64))>,
     // e24s02: cached banner texture per error message, rebuilt on change.
     config_banner: Option<(String, MemoryRenderBuffer)>,
+    // Last layer namespace holding pointer focus (debug transition log).
+    last_layer_hover: Option<String>,
     /// Latest cursor image requested by a client (e08s03t6).
     pub cursor_image: smithay::input::pointer::CursorImageStatus,
     /// e19s01: last client-requested cursor (legacy or cursor-shape),
@@ -399,6 +401,10 @@ pub struct RenderStats {
     flip_max_ms: f64,
     /// Slowest commit -> present latency, the user-visible number.
     lat_max_ms: f64,
+    /// Slowest input-event -> present latency (cursor/keypress feel);
+    /// recorded even below the hitch warn threshold so sub-100ms
+    /// stutter shows up as a number, not a vibe.
+    input_max_ms: f64,
     last_present: Option<Instant>,
     since: Option<Instant>,
 }
@@ -618,6 +624,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         client_cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
         cursor_buffer: None,
         config_banner: None,
+        last_layer_hover: None,
         pointer_location: (0.0, 0.0).into(),
         last_mods: ModifiersState::default(),
         pointer_focus: None,
@@ -1937,7 +1944,7 @@ fn render_stats_tick(u: &mut UdevData) {
     if s.frames > 0 || s.deferred > 0 || s.empty > 0 {
         let n = s.frames.max(1) as f64;
         info!(
-            "render stats: {} frames, {:.1} avg ms (max {:.1}, {} slow), prep {:.1}, queue {:.1} ({} err), {} commits, late max {:.0} ms, gap max {:.0} ms, flip max {:.0} ms, {} deferred, {} empty",
+            "render stats: {} frames, {:.1} avg ms (max {:.1}, {} slow), prep {:.1}, queue {:.1} ({} err), {} commits, late max {:.0} ms, input max {:.0} ms, gap max {:.0} ms, flip max {:.0} ms, {} deferred, {} empty",
             s.frames,
             s.ms / n,
             s.max_ms,
@@ -1947,6 +1954,7 @@ fn render_stats_tick(u: &mut UdevData) {
             s.queue_err,
             s.commits,
             s.lat_max_ms,
+            s.input_max_ms,
             s.max_gap_ms,
             s.flip_max_ms,
             s.deferred,
@@ -2776,6 +2784,20 @@ fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surf
         .and_then(|(surface, _)| state.dh.get_client(surface.id()).ok());
     set_primary_focus(&state.dh, &state.seat, primary_client);
 
+    // Debug aid (MacShell dock autohide reveal): log layer-focus
+    // transitions so a bottom-edge hover test shows whether the
+    // pointer ever lands on the dock surface at debug level.
+    let hover_ns = focus
+        .as_ref()
+        .and_then(|(surface, _)| layer_root_for_surface(state, surface))
+        .map(|layer| layer.namespace().to_string());
+    if let Some(udev) = state.udev.as_mut()
+        && udev.last_layer_hover != hover_ns
+    {
+        tracing::debug!(from = ?udev.last_layer_hover, to = ?hover_ns, "layer pointer focus");
+        udev.last_layer_hover = hover_ns;
+    }
+
     focus
 }
 
@@ -2796,6 +2818,19 @@ enum RenderBand {
 /// layer groups and the dock (operator decision), but below the cursor.
 /// When the session is locked, lock surfaces sit above everything except
 /// the cursor so they cover the entire screen.
+/// Append one layer band's decorations after its surface trees
+/// (BUG-2026-12-09-LAYER-GLASS-STACKING): smithay draws the element
+/// slice in reverse (`insert(0)` per element), so a later push lands
+/// underneath. Pushing glass/shadow after EVERY tree in the band
+/// parks them under all same-band surfaces — including ones mapped
+/// after the decoration's own host (MacShell's bar content over its
+/// bg strip) — while glass-before-shadow push order keeps glass
+/// above shadow in draw order, exactly as before.
+fn append_layer_decorations<T>(target: &mut Vec<T>, glass: Vec<T>, shadow: Vec<T>) {
+    target.extend(glass);
+    target.extend(shadow);
+}
+
 fn render_band_order(fullscreen_active: bool, session_locked: bool) -> Vec<RenderBand> {
     let mut bands = vec![RenderBand::Cursor];
     if session_locked {
@@ -5109,6 +5144,12 @@ impl State {
         // below (elements list is top-to-bottom, cursor is pushed first).
         let mut layer_elements_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_elements_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        // BUG-2026-12-09-LAYER-GLASS-STACKING: per-band decoration scratch
+        // vecs, appended after every tree via append_layer_decorations.
+        let mut layer_glass_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        let mut layer_glass_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        let mut layer_shadow_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        let mut layer_shadow_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         // Below-band layer surfaces for backdrop snapshots (e18s02).
         let mut below_layer_surfaces: Vec<BelowLayerSurface> = Vec::new();
         let focused = self.wm.focused_output_id();
@@ -5148,7 +5189,13 @@ impl State {
                     height: logical.map(|size| size.h.max(0) as u32).unwrap_or(0),
                 }
             };
-            for layer in map.layers() {
+            // BUG-2026-12-09-LAYER-STACK-ORDER: iterate topmost-first.
+            // Smithay draws the slice in reverse (insert(0) collection),
+            // so pushing in map order would crown the first-mapped
+            // surface — usually the wallpaper — king over everything
+            // mapped later in the band. Flat IndexSet order, reversed
+            // push, correct stacking: later-mapped stays on top.
+            for layer in map.layers().rev() {
                 let Some(geom) = map.layer_geometry(layer) else { continue };
                 let global_loc = Point::<i32, Logical>::from((
                     origin.x + geom.loc.x,
@@ -5174,8 +5221,9 @@ impl State {
                 // e22s03: opt-in liquid glass under this layer surface,
                 // sampling last frame's shared snapshot (the refresh
                 // below has not run yet — one frame of lag, same class
-                // as the titlebar clone). Pushed after the tree so it
-                // lands underneath it, above the shadow.
+                // as the titlebar clone). Collected into the band's
+                // glass scratch vec; appended after every tree below
+                // (BUG-2026-12-09-LAYER-GLASS-STACKING).
                 // BUG-2026-12-08-LAYER-GLASS-FULLSCREEN: a fullscreen
                 // transparent host panel gets no glass at all — its
                 // output-sized quad would lens over every window.
@@ -5263,12 +5311,17 @@ impl State {
                         layer_radius,
                         layer_glass,
                     );
-                    target.push(EswmRenderElements::Backdrop(elem));
+                    let glass_target = match layer.layer() {
+                        WlrLayer::Overlay | WlrLayer::Top => &mut layer_glass_above,
+                        WlrLayer::Bottom | WlrLayer::Background => &mut layer_glass_below,
+                    };
+                    glass_target.push(EswmRenderElements::Backdrop(elem));
                 }
-                // Rect shadow behind this layer (e16s01), pushed after the
-                // surface tree: band lists are top-first (index 0 draws
-                // last), so a later push lands underneath — reversed, the
-                // halo would happily paint over the bar it serves.
+                // Rect shadow behind this layer (e16s01): collected into
+                // the band's shadow scratch vec and appended after every
+                // tree + glass (BUG-2026-12-09-LAYER-GLASS-STACKING) —
+                // reversed, the halo would happily paint over the bar
+                // it serves, and over its taller neighbours too.
                 let shadow_frame = wm::Rect {
                     x: global_loc.x,
                     y: global_loc.y,
@@ -5289,10 +5342,27 @@ impl State {
                     shadow_color,
                     1.0,
                 ) {
-                    target.push(EswmRenderElements::Pixel(elem));
+                    let shadow_target = match layer.layer() {
+                        WlrLayer::Overlay | WlrLayer::Top => &mut layer_shadow_above,
+                        WlrLayer::Bottom | WlrLayer::Background => &mut layer_shadow_below,
+                    };
+                    shadow_target.push(EswmRenderElements::Pixel(elem));
                 }
             }
         }
+        // Decorations ride shotgun LAST so smithay's reverse-draw parks
+        // them underneath — bandmates' content keeps its crown. (Yes,
+        // the ordering logic really is "be late on purpose".)
+        append_layer_decorations(
+            &mut layer_elements_above,
+            layer_glass_above,
+            layer_shadow_above,
+        );
+        append_layer_decorations(
+            &mut layer_elements_below,
+            layer_glass_below,
+            layer_shadow_below,
+        );
         // Overlay/top layers are collected in `layer_elements_above` and appended
         // in band order after the frame is assembled (e08s02t4).
 
@@ -6783,6 +6853,9 @@ impl State {
                 // Input that waited is a frozen cursor / unresponsive keys,
                 // which is a different failure from a late client frame.
                 let input_wait = u.last_input_at.take().map(|at| latency_ms(at, presented));
+                if let Some(ms) = input_wait {
+                    u.stats.input_max_ms = u.stats.input_max_ms.max(ms);
+                }
                 if is_hitch(input_wait) {
                     let ms = input_wait.unwrap_or_default();
                     warn!("presented {ms:.0} ms after input (late)");
@@ -7386,6 +7459,24 @@ mod tests {
             wm::Rect { x: 0, y: 1152, width: 1920, height: 48 },
             output
         ));
+    }
+
+    // BUG-2026-12-09-LAYER-GLASS-STACKING: smithay draws the element
+    // slice in reverse (insert(0) per element), so decorations must
+    // be pushed AFTER every same-band tree to land underneath them.
+    #[test]
+    fn layer_decorations_append_after_trees_glass_before_shadow() {
+        let mut band = vec!["bg-tree", "bar-tree"];
+        append_layer_decorations(&mut band, vec!["bg-glass"], vec!["bg-shadow"]);
+        assert_eq!(band, ["bg-tree", "bar-tree", "bg-glass", "bg-shadow"]);
+        // Simulated smithay draw order (reverse of push order).
+        let mut drawn = band.clone();
+        drawn.reverse();
+        let glass_at = drawn.iter().position(|e| *e == "bg-glass").unwrap();
+        let bar_at = drawn.iter().position(|e| *e == "bar-tree").unwrap();
+        let shadow_at = drawn.iter().position(|e| *e == "bg-shadow").unwrap();
+        assert!(shadow_at < glass_at && glass_at < bar_at,
+            "draw order must be shadow, glass, then trees: {drawn:?}");
     }
 
     // BUG-2026-12-07-GLASS-XRAY-LOOK: per-window backdrops include

@@ -1317,3 +1317,57 @@ bug-2026-12-08-game-fullscreen-freeze:
     UAT pending: rebuild branch, relaunch same game from TTY
     session — expect no freeze. Note /usr/bin/eswm is stale
     (Dec 8 00:21, pre-dmabuf-fix): install a fresh build.
+bug-2026-12-09-layer-glass-stacking:
+  id: bug-2026-12-09-layer-glass-stacking
+  title: Layer glass quad paints over higher surfaces in the same band
+  severity: medium
+  status: fixed (pending operator UAT)
+  reported_by: operator
+  date: "2026-12-09"
+  file: specs/bugs/BUG-2026-12-09-LAYER-GLASS-STACKING.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-09-LAYER-GLASS-STACKING.md
+  description: |
+    Operator: MacShell quick-try session, eswm layer glass mapped
+    to macbarbg. Opening any app window blanks the menu-bar
+    content while the strip background stays. Root cause verified
+    in code + smithay source: the layer loop pushes each surface's
+    glass element right after its own tree; smithay draws the
+    slice in reverse (insert(0) per element), so a lower surface's
+    opaque glass quad lands over higher same-band surfaces pushed
+    later (macbarbg quad over macbar content).
+  fix_plan: |
+    Collect layer glass/shadow elements into per-band scratch
+    vecs during the loop; append after all trees via
+    append_layer_decorations (trees, then glass, then shadow in
+    push order = shadow, glass, trees in draw order). Unit test
+    locks the ordering contract.
+  verify: |
+    cargo test --bin eswm layer_decorations; full preflight;
+    operator UAT: rebuilt binary, open a window — bar content
+    stays over the frosted strip.
+bug-2026-12-09-layer-stack-order:
+  id: bug-2026-12-09-layer-stack-order
+  title: Layer trees stack inverted within a band (wallpaper over desktop icons)
+  severity: medium
+  status: fixed (pending operator UAT)
+  reported_by: operator
+  date: "2026-12-09"
+  file: specs/bugs/BUG-2026-12-09-LAYER-STACK-ORDER.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-09-LAYER-STACK-ORDER.md
+  description: |
+    MacShell desktop icons never appear: eswm pushed layer trees
+    in smithay map order, but smithay draws the slice reversed, so
+    first-mapped awww-daemon (Background) painted over the later
+    macdesktop (Bottom) surface. Sibling of the glass-stacking bug
+    found during its UAT.
+  fix_plan: |
+    Iterate map.layers().rev() (topmost-first push) so reverse
+    draw restores Wayland stacking in both bands; decoration
+    scratch ordering from the sibling fix is unaffected.
+  verify: |
+    Full preflight green; operator UAT: rebuilt binary, desktop
+    icons visible over wallpaper, bar content intact.
