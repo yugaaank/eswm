@@ -857,11 +857,22 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureCursorSessionV1, Cursor
 mod tests {
     use super::*;
 
+    // BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV (revised root cause):
+    // the crash survives LINEAR-only modifiers — fault PC is
+    // plane_count+0x2424, four bytes in, dereferencing portal-wlr's
+    // GBM device, which is NULL (its gbm_create_device fails on the
+    // Intel renderD128 node in its process; C probes show every
+    // advertised format/modifier is healthy on a valid device).
+    // Any dmabuf_format event triggers the probe, so ext sessions
+    // offer shm only.
     #[test]
-    fn session_constraints_offer_dmabuf_only_when_normal() {
+    fn session_constraints_offer_shm_only() {
         let offered = session_constraints((1920, 1200), true, Some(DMABUF_FORMAT_XRGB8888));
         assert_eq!((offered.width, offered.height), (1920, 1200));
-        assert_eq!(offered.dmabuf_format, Some(DMABUF_FORMAT_XRGB8888));
+        assert_eq!(
+            offered.dmabuf_format, None,
+            "ext sessions must not advertise dmabuf (portal-wlr GBM probe crashes)"
+        );
 
         let rotated = session_constraints((1920, 1200), false, Some(DMABUF_FORMAT_XRGB8888));
         assert_eq!(rotated.dmabuf_format, None, "rotated outputs stay shm-only");
@@ -877,14 +888,6 @@ mod tests {
         assert_eq!(toplevel_phys_size(640, 360, 1.0), (640, 360));
         assert_eq!(toplevel_phys_size(1, 1, 0.1), (1, 1), "never zero-sized");
         assert_eq!(toplevel_phys_size(0, 100, 1.0), (1, 100));
-    }
-
-    // BUG-2026-12-11-PORTAL-WLR-MODIFIER-SEGV: INVALID is a sentinel,
-    // not a queryable modifier — advertising it crashes portal-wlr's
-    // GBM plane-count probe. Advertise real modifiers only.
-    #[test]
-    fn advertised_dmabuf_modifiers_are_real_only() {
-        assert_eq!(advertised_dmabuf_modifiers(), vec![0u64], "LINEAR only");
     }
 
     // A window resized mid-share keeps its announced buffer_size
