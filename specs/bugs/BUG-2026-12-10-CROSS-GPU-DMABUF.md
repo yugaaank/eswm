@@ -1,7 +1,7 @@
 # BUG-2026-12-10-CROSS-GPU-DMABUF: cross-GPU dmabuf imports warn-stall every video frame (tearing, square corners)
 
 title: NVIDIA-client dmabufs import via doomed Intel attempt + cross-GPU copy per frame; Helium/GTK windows tear and lose corner radius
-status: open
+status: fixed (pending operator UAT)
 severity: medium
 risk: medium
 scope: dmabuf probe / MultiRenderer import path (src/udev.rs surface_buffer_import_bad)
@@ -87,6 +87,21 @@ with eswm's renderer — no cross-GPU copy at all. GTK apps on
 Intel should already be same-device; if they still tear with
 Helium fixed, revisit with fresh logs (their buffers may take
 the same None-node path via Vulkan modifiers).
+
+## Fix landed (2026-12-10)
+
+RED `3555de4`, GREEN: `dmabuf_node_hint` derives the allocating
+GPU from the first plane fd (`/proc/self/fd` readlink →
+`DrmNode::from_path`); the probe seeds `Dmabuf::set_node` before
+the first import when the hint is unset, so smithay's
+`import_on_src_node` goes straight to the source GPU and copies
+the texture cross-GPU without the doomed render-node attempt
+(BAD_MATCH spam + stall). Unknown/non-DRM fds leave the hint
+unset (previous behaviour, bounded by the signature cache).
+Operator workaround confirmed same-session: Helium on Intel
+(`DRI_PRIME=0` + `MESA_LOADER_DRIVER_OVERRIDE=iris` +
+`--render-node-override=/dev/dri/renderD128`) — tearing gone,
+render ticks back to 300 frames/5 s at ~1 ms, BAD_MATCH stopped.
 
 ## 5. Verify
 

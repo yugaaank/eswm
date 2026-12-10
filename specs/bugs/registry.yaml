@@ -1461,7 +1461,7 @@ bug-2026-12-10-cross-gpu-dmabuf:
   id: bug-2026-12-10-cross-gpu-dmabuf
   title: Cross-GPU dmabuf imports warn-stall per video frame (tearing, square corners)
   severity: medium
-  status: open
+  status: fixed (pending operator UAT)
   reported_by: operator
   date: "2026-12-10"
   file: specs/bugs/BUG-2026-12-10-CROSS-GPU-DMABUF.md

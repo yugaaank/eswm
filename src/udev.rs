@@ -1995,6 +1995,23 @@ impl DmabufSignature {
     }
 }
 
+fn drm_node_from_fd_path(path: &std::path::Path) -> Option<DrmNode> {
+    DrmNode::from_path(path).ok()
+}
+
+fn drm_node_for_fd(fd: std::os::fd::BorrowedFd<'_>) -> Option<DrmNode> {
+    use std::os::fd::AsRawFd as _;
+    let link = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok()?;
+    drm_node_from_fd_path(&link)
+}
+
+/// BUG-2026-12-10-CROSS-GPU-DMABUF: the GPU node that allocated
+/// this dmabuf, from its first plane fd. `None` leaves smithay's
+/// hint unset (current behaviour) — never guess wrong.
+fn dmabuf_node_hint(dmabuf: &Dmabuf) -> Option<DrmNode> {
+    drm_node_for_fd(dmabuf.handles().next()?)
+}
+
 #[derive(Default)]
 pub(crate) struct DmabufProbeState {
     good_signatures: std::collections::VecDeque<DmabufSignature>,
@@ -2027,6 +2044,14 @@ fn surface_buffer_import_bad(
     let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(&buffer) else {
         return false;
     };
+    // Seed the node hint so the first import (here and in the draw
+    // path — same Dmabuf handle) goes straight to the source GPU
+    // instead of failing BAD_MATCH on the render GPU first.
+    if dmabuf.node().is_none()
+        && let Some(node) = dmabuf_node_hint(dmabuf)
+    {
+        dmabuf.set_node(node);
+    }
     let signature = DmabufSignature::from_dmabuf(surface.id(), dmabuf);
     let now = Instant::now();
     let backoff_active = probe
