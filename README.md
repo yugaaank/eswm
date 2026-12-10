@@ -7,6 +7,11 @@ DRM/libseat, uses Lua configuration, and provides tiling and floating windows.
 
 [![eswm demo — click to watch](assets/eswm-demo-poster.jpg)](https://github.com/yugaaank/eswm/blob/main/assets/eswm-demo.mp4)
 
+
+https://github.com/user-attachments/assets/e2729e42-4522-4fbf-9299-4aee5a479dcd
+
+
+
 ▶ Click the thumbnail to watch (plays in GitHub's file view).
 
 Live session: tiling, workspaces, and per-window screen sharing via
