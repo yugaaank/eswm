@@ -476,7 +476,35 @@ mod tests {
             mode_size: (1920, 1200),
             scale,
             transform_normal,
+            dmabuf_format: Some(DMABUF_FORMAT_XRGB8888),
         }
+    }
+
+    #[test]
+    fn dmabuf_offered_only_for_full_normal_captures() {
+        assert_eq!(
+            dmabuf_format_for(&info(1.0, true), None),
+            Some(DMABUF_FORMAT_XRGB8888),
+            "full capture on a normal output advertises dmabuf"
+        );
+        let region = ScreencopyRegion { x: 0, y: 0, w: 100, h: 100 };
+        assert_eq!(
+            dmabuf_format_for(&info(1.0, true), Some(region)),
+            None,
+            "region captures stay shm in s02"
+        );
+        assert_eq!(
+            dmabuf_format_for(&info(1.0, false), None),
+            None,
+            "rotated outputs never advertise dmabuf"
+        );
+        let mut no_dmabuf = info(1.0, true);
+        no_dmabuf.dmabuf_format = None;
+        assert_eq!(
+            dmabuf_format_for(&no_dmabuf, None),
+            None,
+            "an output without dmabuf support stays shm-only"
+        );
     }
 
     #[test]
