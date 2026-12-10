@@ -3,6 +3,13 @@
 A standalone Wayland compositor and window manager for Arch Linux. It runs on
 DRM/libseat, uses Lua configuration, and provides tiling and floating windows.
 
+## Demo
+
+![eswm in action — per-window screen sharing, Dec 2026](assets/eswm-demo.mp4)
+
+Live session: tiling, workspaces, and per-window screen sharing via
+xdg-desktop-portal-wlr (53 seconds, no audio).
+
 ## Requirements
 
 - Arch Linux with a working DRM/libseat session (logind or seatd).
