@@ -22,7 +22,7 @@ use smithay::{
             dmabuf::Dmabuf,
             format::FormatSet,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
-            Format, Fourcc, Modifier,
+            Fourcc, Modifier,
         },
         drm::{
             compositor::{FrameError, FrameFlags},
@@ -195,10 +195,6 @@ pub struct UdevData {
     pub session: LibSeatSession,
     pub primary_gpu: DrmNode,
     pub dmabuf_primary_gpu: DrmNode, // first GPU with hw accel; clients allocate here
-    /// Per-GPU format tables already queried for dmabuf feedback, ordered
-    /// scanout-first. Used to prove which GPU owns an imported buffer's
-    /// exact format+modifier before setting a node hint (AB24 bug).
-    dmabuf_sources: Vec<(DrmNode, FormatSet)>,
     pub gpus: GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>,
     pub backends: HashMap<DrmNode, BackendData>,
     pub dmabuf_state: Option<(DmabufState, DmabufGlobal)>,
@@ -230,6 +226,8 @@ pub struct UdevData {
     /// Rolling render stats, logged at INFO every ~5s so release runs can be
     /// measured without debug logging inflating the frame time.
     pub stats: RenderStats,
+    /// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: a flip wake timer is armed.
+    flip_wake_armed: bool,
     /// When the most recent client commit arrived. Used to measure the wait the
     /// user feels between "key pressed" and "pixels on screen". Taken (not
     /// copied) when a present serves it, so an already-painted commit cannot
@@ -457,20 +455,67 @@ impl DmabufHandler for State {
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
         use smithay::backend::allocator::Buffer as _;
         let format = dmabuf.format();
-        // BUG-2026-11-21-DMABUF-IMPORT: never force the scanout GPU. The hint
-        // must come from a GPU's own format table, not its job title — a
-        // guessed hint is a blind date between NVIDIA buffers and Intel EGL.
-        // BUG-2026-11-22-AB24-IMPORT-NODE-HINT: an exact format+modifier match
-        // is the evidence; anything unknown keeps smithay's try-all path.
-        let hint = dmabuf_source_node(&format, &self.udev.as_ref().unwrap().dmabuf_sources);
-        if let Some(node) = hint {
-            dmabuf.set_node(node);
+        let size = dmabuf.size();
+        // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: the allocating GPU is not
+        // knowable from a protocol buffer (smithay leaves node=None), and
+        // a format table only proves what a device *advertises*, never
+        // where this fd came from. Do what cosmic-comp does: try a real
+        // import on the scanout render device first, then the other
+        // render nodes, and keep the first device that actually accepts
+        // the buffer. The per-wl_buffer node hint is the verdict; a
+        // format+size cache is not, because it hands one buffer's device
+        // to a later buffer of the same shape from a different GPU.
+        let udev = self.udev.as_mut().unwrap();
+        let primary = render_node_of(udev.dmabuf_primary_gpu);
+        // Include every device the GpuManager knows, not just the ones with
+        // an output: a dGPU without a connected display is still a valid
+        // import fallback for a client that ignored the advertised device.
+        let mut device_nodes = Vec::new();
+        if let Ok(devices) = udev.gpus.devices_mut() {
+            device_nodes.extend(devices.map(|dev| render_node_of(*dev.node())));
         }
-        // "Imported" is a commitment, not a promise: EGLImage can still reject
-        // this buffer at render time. Like a horoscope, it only sounds certain.
-        // Live evidence: specs/verifications/uat-2026-11-22-live-drm.md.
-        debug!(?format, node = ?dmabuf.node(), "dmabuf imported");
-        let _ = notifier.successful::<State>();
+        let candidates = dmabuf_import_candidates(
+            primary,
+            device_nodes
+                .into_iter()
+                .chain(udev.backends.keys().map(|n| render_node_of(*n))),
+        );
+        use smithay::backend::renderer::multigpu::ApiDevice as _;
+        // Record every trial's verdict at INFO (bounded: once per
+        // buffer creation). Smithay calls a failed GL bind "success"
+        // (its glEGLImageTargetTexture2DOES result is never checked),
+        // so a green trial is not proof the texture works — this log
+        // is how we tell a real import from a hollow one.
+        let mut trials: Vec<(DrmNode, bool)> = Vec::new();
+        let found = resolve_dmabuf_import(candidates.iter().copied(), |node| {
+            let ok = (|| {
+                let Ok(mut devices) = udev.gpus.devices_mut() else {
+                    return false;
+                };
+                let Some(device) = devices.find(|dev| dev.node() == &node) else {
+                    return false;
+                };
+                // A real import, not a PRIME-handle probe: the GlesRenderer
+                // caches the texture, so the draw path reuses this verdict.
+                device.renderer_mut().import_dmabuf(&dmabuf, None).is_ok()
+            })();
+            trials.push((node, ok));
+            ok
+        });
+        if let Some(node) = found {
+            dmabuf.set_node(node);
+            info!(?format, ?size, ?trials, ?node, "dmabuf trial verdict");
+            let _ = notifier.successful::<State>();
+        } else {
+            warn!(
+                ?format,
+                ?size,
+                ?trials,
+                planes = dmabuf.num_planes(),
+                "dmabuf unimportable on every GPU; rejecting buffer"
+            );
+            notifier.failed();
+        }
     }
 }
 delegate_dmabuf!(State);
@@ -613,7 +658,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         session,
         primary_gpu,
         dmabuf_primary_gpu: primary_gpu, // will be updated after hw accel detection
-        dmabuf_sources: Vec::new(),
+
         gpus: GpuManager::new(GbmGlesBackend::with_context_priority(ContextPriority::High))?,
         backends: HashMap::new(),
         dmabuf_state: None,
@@ -632,6 +677,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         quit: AtomicBool::new(false),
         paused: false,
         stats: RenderStats::default(),
+        flip_wake_armed: false,
         last_commit_at: None,
         last_input_at: None,
         intercepted_keys: HashSet::new(),
@@ -903,44 +949,22 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // e08s01t5: propagate a renderer failure through init instead of panicking.
     let renderer = udev.gpus.single_renderer(&primary_for_dmabuf)?;
 
-    // BUG-2026-11-21-DMABUF-IMPORT: on hybrid-GPU systems clients may allocate
-    // on a different GPU than the scanout device. Advertise both: a Scanout
-    // tranche for the panel's device and a Linear-only render tranche for the
-    // other GPU so smithay's multi-GPU copy can bridge them.
+    // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: Hyprland's model — advertise one
+    // device, the one that scans out. Clients allocate there, so imports are
+    // same-device and no advertised format can be rejected by the renderer.
+    // Hybrid dGPU clients fall back to Linear buffers, which the scanout GPU
+    // can import; the old second preference tranche is what let a client
+    // allocate where the compositor could not draw.
     let dmabuf_formats = renderer.dmabuf_formats();
-    let render_gpu = hw_accel_gpus
-        .iter()
-        .copied()
-        .find(|node| Some(*node) != scanout_render_node);
-    let cross_device = render_gpu.is_some();
-    let render_formats = render_gpu
-        .and_then(|node| udev.gpus.single_renderer(&node).ok())
-        .map(|r| r.dmabuf_formats())
-        .unwrap_or_default();
-    // BUG-2026-11-22-AB24-IMPORT-NODE-HINT: keep these tables for import
-    // decisions instead of throwing them away after building the tranches.
-    // Scanout first, so a shared Linear format resolves without a GPU copy.
-    let mut sources = vec![(primary_for_dmabuf, dmabuf_formats.clone())];
-    if let Some(node) = render_gpu {
-        sources.push((node, render_formats.clone()));
-    }
-    udev.dmabuf_sources = sources;
-    let (scanout_tranche, render_tranche) =
-        dmabuf_feedback_formats(&dmabuf_formats, &render_formats, cross_device);
-    let mut builder = DmabufFeedbackBuilder::new(primary_for_dmabuf.dev_id(), dmabuf_formats.clone());
-    if scanout_tranche.iter().next().is_some() {
+    let mut builder =
+        DmabufFeedbackBuilder::new(primary_for_dmabuf.dev_id(), dmabuf_formats.clone());
+    if dmabuf_formats.iter().next().is_some() {
         builder = builder.add_preference_tranche(
             primary_for_dmabuf.dev_id(),
             Some(TrancheFlags::Scanout),
-            scanout_tranche,
+            dmabuf_formats,
         );
         info!("dmabuf feedback: scanout tranche on {primary_for_dmabuf}");
-    }
-    if let Some(node) = render_gpu
-        && render_tranche.iter().next().is_some()
-    {
-        builder = builder.add_preference_tranche(node.dev_id(), None, render_tranche);
-        info!("dmabuf feedback: added linear render tranche for {node}");
     }
     let default_feedback = builder.build()?;
     let mut dmabuf_state = DmabufState::new();
@@ -1177,6 +1201,23 @@ crate::flush_events(&mut state);
                         continue;
                     }
                 }
+                // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: a latched redraw with a
+                // flip in flight must not attempt paints on every wake — the
+                // loop used to knock on the vblank door ~50 times per frame
+                // (one per trickled client message), found it shut every
+                // time, and inserted a fresh wake timer for the trouble.
+                // The door opens once, at vblank; knock there instead. The
+                // watchdog still runs here so a stuck flip clears on time.
+                if state.redraw_needed && flip_in_flight(&state) {
+                    let (cleared, _waiting) = match state.udev.as_mut() {
+                        Some(udev) => clear_stuck_flips(udev, Instant::now()),
+                        None => (false, false),
+                    };
+                    if !loop_paint_gate(true, true, cleared) {
+                        arm_flip_wake_timer(&mut state);
+                        continue;
+                    }
+                }
                 let nodes: Vec<DrmNode> = state
                     .udev
                     .as_ref()
@@ -1247,6 +1288,9 @@ crate::flush_events(&mut state);
         }
     }
 
+    // Round 8 finding: when shutdown hangs, the log stopping before
+    // this line means the loop never exited (still painting/blocked).
+    info!("udev main loop exited; tearing down");
     // BUG-2026-11-22-DRM-RESTORE-PERMISSION: UdevData::drop quiesces cards
     // that cannot restore, so no explicit teardown call is needed here.
     Ok(())
@@ -1343,14 +1387,33 @@ fn flip_in_flight(state: &State) -> bool {
 /// One-shot wake timer: it only wakes the loop so the body can
 /// re-run the watchdog. It returns Drop, so each arm adds exactly
 /// one bounded timer instead of a self-rescheduling pile.
+/// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: deduped via
+/// `UdevData.flip_wake_armed` — while one is pending, further arms
+/// are no-ops (the old code inserted a fresh source on every wake,
+/// thousands per second during video playback).
 fn arm_flip_wake_timer(state: &mut State) {
+    let armed = match state.udev.as_mut() {
+        Some(udev) if flip_wake_arm_due(udev.flip_wake_armed) => {
+            udev.flip_wake_armed = true;
+            true
+        }
+        _ => false,
+    };
+    if !armed {
+        return;
+    }
     let wake = Timer::from_duration(Duration::from_millis(50));
     state
         .handle
         .as_ref()
         .unwrap()
         .clone()
-        .insert_source(wake, |_, _, _data: &mut State| TimeoutAction::Drop)
+        .insert_source(wake, |_, _, data: &mut State| {
+            if let Some(udev) = data.udev.as_mut() {
+                udev.flip_wake_armed = false;
+            }
+            TimeoutAction::Drop
+        })
         .expect("failed to schedule flip wake timer");
 }
 
@@ -1968,9 +2031,11 @@ fn push_bounded<T>(deque: &mut std::collections::VecDeque<T>, item: T, cap: usiz
 }
 
 /// Identity of a dmabuf import attempt that matters: surface +
-/// format/modifier/size. Buffer ObjectIds rotate every frame on
-/// video clients; signatures do not, so one verdict per signature
-/// ends the re-probe churn.
+/// format/modifier/size + validated node. Buffer ObjectIds rotate
+/// every frame on video clients; signatures do not, so one verdict
+/// per signature ends the re-probe churn. The node is part of the
+/// key so a later buffer of the same shape but a different device
+/// cannot inherit an earlier verdict.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DmabufSignature {
     pub surface: ObjectId,
@@ -1978,6 +2043,7 @@ pub(crate) struct DmabufSignature {
     pub modifier: u64,
     pub width: i32,
     pub height: i32,
+    pub node: Option<DrmNode>,
 }
 
 impl DmabufSignature {
@@ -1991,30 +2057,17 @@ impl DmabufSignature {
             modifier: u64::from(format.modifier),
             width: size.w,
             height: size.h,
+            node: dmabuf.node(),
         }
     }
 }
 
-fn drm_node_from_fd_path(path: &std::path::Path) -> Option<DrmNode> {
-    DrmNode::from_path(path).ok()
-}
-
-fn drm_node_for_fd(fd: std::os::fd::BorrowedFd<'_>) -> Option<DrmNode> {
-    use std::os::fd::AsRawFd as _;
-    let link = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok()?;
-    drm_node_from_fd_path(&link)
-}
-
-/// BUG-2026-12-10-CROSS-GPU-DMABUF: the GPU node that allocated
-/// this dmabuf, from its first plane fd. `None` leaves smithay's
-/// hint unset (current behaviour) — never guess wrong.
-fn dmabuf_node_hint(dmabuf: &Dmabuf) -> Option<DrmNode> {
-    drm_node_for_fd(dmabuf.handles().next()?)
-}
-
 #[derive(Default)]
 pub(crate) struct DmabufProbeState {
-    good_signatures: std::collections::VecDeque<DmabufSignature>,
+    /// Buffer objects the probe already imported into surface state
+    /// (round 9): prep reuses those textures, so re-import is skipped.
+    /// FIFO-capped; stale ids evict harmlessly (probe re-imports once).
+    probed_buffers: std::collections::VecDeque<ObjectId>,
     bad_signatures: std::collections::VecDeque<DmabufSignature>,
     surface_failures: std::collections::HashMap<ObjectId, u32>,
     backoff_until: std::collections::HashMap<ObjectId, Instant>,
@@ -2022,7 +2075,8 @@ pub(crate) struct DmabufProbeState {
 
 impl DmabufProbeState {
     fn retain_live(&mut self, live: &[ObjectId]) {
-        self.good_signatures.retain(|s| live.contains(&s.surface));
+        // probed_buffers is FIFO-capped by insertion, not surface —
+        // dead ids just waste cap slots until evicted.
         self.bad_signatures.retain(|s| live.contains(&s.surface));
         self.surface_failures.retain(|id, _| live.contains(id));
         self.backoff_until.retain(|id, _| live.contains(id));
@@ -2030,6 +2084,37 @@ impl DmabufProbeState {
 }
 
 fn surface_buffer_import_bad(
+    renderer: &mut UdevRenderer<'_>,
+    probe: &mut DmabufProbeState,
+    surface: &WlSurface,
+) -> bool {
+    // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN (15:32Z retest): walk the WHOLE
+    // tree, not just the top surface. Chromium paints video into a
+    // subsurface; probing only the top buffer seeded the node hint on the
+    // wrong dmabuf, so smithay prep imported the video dmabuf on the
+    // render GPU first (BAD_MATCH + stall per frame, RSS churn) even
+    // though the probe itself succeeded. Seeding every dmabuf in the
+    // tree sends prep straight to the source GPU — and a cache miss
+    // here still bounds genuinely unimportable buffers via signature.
+    //
+    // Collect first, probe after: smithay's map_tree holds each
+    // surface's lock across the processor callback, and the per-surface
+    // probe re-locks via with_renderer_surface_state — probing inside
+    // the walk deadlocks the compositor on the first window render
+    // (15:38Z freeze). Cloning handles inside the walk is lock-free.
+    let mut tree: Vec<WlSurface> = Vec::new();
+    smithay::wayland::compositor::with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, _| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+        |surf, _, _| tree.push(surf.clone()),
+        |_, _, _| true,
+    );
+    tree.iter()
+        .any(|surf| dmabuf_import_bad_for_surface(renderer, probe, surf))
+}
+
+fn dmabuf_import_bad_for_surface(
     renderer: &mut UdevRenderer<'_>,
     probe: &mut DmabufProbeState,
     surface: &WlSurface,
@@ -2044,22 +2129,18 @@ fn surface_buffer_import_bad(
     let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(&buffer) else {
         return false;
     };
-    // Seed the node hint so the first import (here and in the draw
-    // path — same Dmabuf handle) goes straight to the source GPU
-    // instead of failing BAD_MATCH on the render GPU first.
-    if dmabuf.node().is_none()
-        && let Some(node) = dmabuf_node_hint(dmabuf)
-    {
-        dmabuf.set_node(node);
-    }
     let signature = DmabufSignature::from_dmabuf(surface.id(), dmabuf);
     let now = Instant::now();
     let backoff_active = probe
         .backoff_until
         .get(&surface.id())
         .is_some_and(|until| now < *until);
+    // "Good" now means THIS buffer object was already imported into
+    // surface state by an earlier probe — not merely that some earlier
+    // buffer with the same signature imported once (round 9: that
+    // shortcut left prep to re-import, and fail, on every new buffer).
     match dmabuf_probe_decision(
-        probe.good_signatures.contains(&signature),
+        probe.probed_buffers.contains(&buffer.id()),
         probe.bad_signatures.contains(&signature),
         backoff_active,
     ) {
@@ -2068,8 +2149,17 @@ fn surface_buffer_import_bad(
         DmabufProbe::Probe => {}
     }
     let started = Instant::now();
-    match renderer.import_dmabuf(dmabuf, None) {
-        Ok(_) => {
+    // Round 9: import through the surface (import_buffer) so a success
+    // lands a render-ready texture in the surface state and prep reuses
+    // it. The old import_dmabuf probe discarded its texture, so prep
+    // re-imported with damage and failed every frame (the storm) while
+    // the probe's own copy reported ok. Empty damage keeps the copy
+    // full-frame, like the old probe.
+    let imported = smithay::wayland::compositor::with_states(surface, |states| {
+        renderer.import_buffer(&buffer, Some(states), &[])
+    });
+    match imported {
+        Some(Ok(_)) => {
             let ms = started.elapsed().as_millis();
             if ms > 5 {
                 tracing::warn!(
@@ -2079,23 +2169,26 @@ fn surface_buffer_import_bad(
                 );
             }
             push_bounded(
-                &mut probe.good_signatures,
-                signature,
+                &mut probe.probed_buffers,
+                buffer.id(),
                 DMABUF_SIGNATURE_CAP,
             );
             probe.surface_failures.remove(&surface.id());
             probe.backoff_until.remove(&surface.id());
             false
         }
-        Err(_) => {
+        // None = renderer does not know this buffer type; treat it as
+        // bad too, so prep cannot storm on it every frame either.
+        Some(Err(_)) | None => {
             tracing::warn!(
-                "dmabuf import failed for surface {:?} buffer {:?} format {:#010x} modifier {:#x} {}x{}; skipping surface",
+                "dmabuf import failed for surface {:?} buffer {:?} format {:#010x} modifier {:#x} {}x{} node_after={:?}; skipping surface",
                 surface.id(),
                 buffer.id(),
                 signature.code,
                 signature.modifier,
                 signature.width,
-                signature.height
+                signature.height,
+                dmabuf.node()
             );
             push_bounded(
                 &mut probe.bad_signatures,
@@ -2296,6 +2389,19 @@ fn should_render(redraw_needed: bool, frame_in_flight: bool) -> bool {
     redraw_needed && !frame_in_flight
 }
 
+/// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: may the main loop attempt a paint
+/// this wake? While a flip is in flight the vblank timer paints instead;
+/// only a watchdog clear (stuck flip) re-opens the gate immediately.
+fn loop_paint_gate(redraw_needed: bool, frame_in_flight: bool, watchdog_cleared: bool) -> bool {
+    redraw_needed && (!frame_in_flight || watchdog_cleared)
+}
+
+/// BUG-2026-12-11: arm the flip wake timer only when none is pending —
+/// one bounded source at a time, not one per loop wake.
+fn flip_wake_arm_due(armed: bool) -> bool {
+    !armed
+}
+
 /// Log render cost every ~5s at INFO so release runs are measurable without
 /// debug logging inflating the numbers (debug adds ~40 lines per frame).
 fn render_stats_tick(u: &mut UdevData) {
@@ -2458,6 +2564,17 @@ fn bind_wl_display_once<T: Copy>(
 /// good signal here — Mesa exposes EGL_WL_bind_wayland_display only on Wayland
 /// platform displays, so it fails on the Intel GBM display that actually drives
 /// the panel while succeeding on the idle NVIDIA one.
+/// The render node of a GPU, falling back to the node itself when the
+/// GPU has no render node path. GpuManager devices, dmabuf format
+/// tables, and node hints must all speak Render nodes: a Primary node
+/// never equals the Render node of the same GPU (derived PartialEq
+/// over {dev, ty}, and the dev numbers differ too).
+fn render_node_of(node: DrmNode) -> DrmNode {
+    node.node_with_type(NodeType::Render)
+        .and_then(Result::ok)
+        .unwrap_or(node)
+}
+
 fn choose_dmabuf_gpu(
     scanout: Option<DrmNode>,
     hw_accel: &[DrmNode],
@@ -2468,41 +2585,32 @@ fn choose_dmabuf_gpu(
         .unwrap_or(fallback)
 }
 
-/// Pick the GPU whose own format table proves it can import `format`.
-///
-/// `sources` is ordered scanout-first, so a format advertised by two GPUs
-/// (usually Linear) resolves to the scanout device and needs no copy. Unknown
-/// formats return `None` and keep smithay's try-all path: a node hint is a
-/// strong claim, not a guess.
-fn dmabuf_source_node<N: Copy>(format: &Format, sources: &[(N, FormatSet)]) -> Option<N> {
-    sources
-        .iter()
-        .find(|(_, formats)| formats.contains(format))
-        .map(|(node, _)| *node)
+/// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: import candidates in preference
+/// order. The scanout render device first (same-device import, no copy),
+/// then every other render node as a fallback for clients that ignored
+/// the advertised device. Duplicates are dropped, order is preserved.
+fn dmabuf_import_candidates<N: Copy + PartialEq>(
+    primary: N,
+    others: impl IntoIterator<Item = N>,
+) -> Vec<N> {
+    let mut candidates = vec![primary];
+    for node in others {
+        if !candidates.contains(&node) {
+            candidates.push(node);
+        }
+    }
+    candidates
 }
 
-/// Formats for the dmabuf feedback tranches (BUG-2026-11-21-DMABUF-IMPORT).
-///
-/// Returns `(scanout_formats, render_tranche_formats)`. When the render device
-/// differs from the scanout device, the scanout tranche advertises the scanout
-/// device's own formats (target = scanout, `TrancheFlags::Scanout`) and the
-/// extra render tranche is restricted to Linear modifiers, which are the only
-/// ones that can be copied between two GPUs. Callers omit empty tranches.
-fn dmabuf_feedback_formats(
-    scanout: &FormatSet,
-    render: &FormatSet,
-    cross_device: bool,
-) -> (FormatSet, FormatSet) {
-    if !cross_device {
-        return (FormatSet::default(), FormatSet::default());
-    }
-    let scanout_formats = scanout.clone();
-    let render_tranche: FormatSet = render
-        .iter()
-        .filter(|f| f.modifier == Modifier::Linear)
-        .copied()
-        .collect();
-    (scanout_formats, render_tranche)
+/// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: first candidate whose real import
+/// succeeds, or `None` if every device rejects the buffer. A failure is
+/// terminal — the caller rejects the buffer once instead of letting the
+/// draw path retry a doomed EGLImage every frame.
+fn resolve_dmabuf_import<N: Copy>(
+    candidates: impl IntoIterator<Item = N>,
+    mut import: impl FnMut(N) -> bool,
+) -> Option<N> {
+    candidates.into_iter().find(|node| import(*node))
 }
 
 fn frame_outcome(empty_error: bool, queued: bool) -> FrameOutcome {
@@ -5313,9 +5421,35 @@ impl State {
                 surface.output.current_mode().map(|m| m.size),
             )
         };
+        // Round 8 finding: quit only sets a flag and the loop
+        // re-renders before rechecking it — if a frame ever runs after
+        // quit, say so (the "cannot close" hang left no trace at all).
+        if self
+            .udev
+            .as_ref()
+            .is_some_and(|u| u.quit.load(Ordering::SeqCst))
+        {
+            info!("render_surface still running after quit requested");
+        }
 
         let _time_ms = now(self); // must precede the mutable udev borrow below
         let udev = self.udev.as_mut().unwrap();
+        // Round 10: a foreign device's texture cleanup only runs when
+        // asked — the render device cleans up on unbind every frame,
+        // the others never do, so every dmabuf ever imported on them
+        // (plus each shadow-copy attempt) stayed cached forever: one
+        // ~9 MB driver mapping per buffer, growing without bound in
+        // /dev/nvidiactl RSS (measured 6.8 GB in ~780 mappings).
+        // Ask every device to collect, every frame.
+        {
+            use smithay::backend::renderer::multigpu::ApiDevice as _;
+            use smithay::backend::renderer::Renderer as _;
+            if let Ok(mut devices) = udev.gpus.devices_mut() {
+                for device in devices {
+                    let _ = device.renderer_mut().cleanup_texture_cache();
+                }
+            }
+        }
         // e08s01t5: renderer acquisition can fail (GPU reset, device hotplug).
         // Panicking here took down the compositor on every frame; log and skip
         // this frame instead so the retry timer can try again later.
@@ -7440,7 +7574,11 @@ impl Drop for UdevData {
         // Covers every teardown, including early `?` returns during setup that
         // bypass the end-of-loop path. `state` drops before `display`, so the
         // globals removed by pause() are still alive here.
+        // Past this line the GL contexts drop too; a hang stops the
+        // log between the two lines (round 8's silent exit).
+        info!("UdevData drop: quiescing backends");
         quiesce_unprivileged(self.backends.values_mut());
+        info!("UdevData drop: quiesce done (renderer field drops follow)");
     }
 }
 
@@ -7460,6 +7598,7 @@ enum DeviceAddError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::backend::allocator::Format;
 
     // e09s02t4 — a configured origin beats auto placement, and the first
     // output still sits exactly at (0,0) like it always did.
@@ -7745,36 +7884,6 @@ mod tests {
             Some(t0 + Duration::from_secs(5)),
             "further failures keep the same bounded cooldown"
         );
-    }
-
-    // BUG-2026-12-10-CROSS-GPU-DMABUF: seed the dmabuf node hint
-    // from the plane fd so smithay imports on the source GPU first
-    // instead of failing on the render GPU (BAD_MATCH + stall).
-    #[test]
-    fn drm_node_from_fd_resolves_dri_paths_only() {
-        use std::os::fd::AsFd;
-        assert_eq!(
-            drm_node_from_fd_path(std::path::Path::new("/nonexistent/renderD128")),
-            None,
-            "missing path yields no hint"
-        );
-        assert_eq!(
-            drm_node_from_fd_path(std::path::Path::new("/etc/hostname")),
-            None,
-            "non-DRM path yields no hint"
-        );
-        if let Ok(file) = std::fs::File::open("/dev/dri/renderD128") {
-            let node = drm_node_for_fd(file.as_fd())
-                .expect("render node fd resolves to its DrmNode");
-            assert_eq!(node.minor(), 128);
-        }
-        if let Ok(file) = std::fs::File::open("/etc/hostname") {
-            assert_eq!(
-                drm_node_for_fd(file.as_fd()),
-                None,
-                "regular file fd yields no hint"
-            );
-        }
     }
 
     #[test]
@@ -8329,6 +8438,23 @@ mod tests {
         assert_eq!(next_redraw_state(false, true), (false, false), "flip in flight, nothing pending");
     }
 
+    #[test]
+    fn loop_paint_gate_truth_table() {
+        // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: while a flip is in flight the
+        // loop must not attempt paints at all — the vblank timer paints.
+        assert!(!loop_paint_gate(true, true, false), "latched + in flight + healthy: skip attempt");
+        assert!(loop_paint_gate(true, true, true), "watchdog just cleared the stuck flip: paint now");
+        assert!(loop_paint_gate(true, false, false), "output free: paint");
+        assert!(!loop_paint_gate(false, false, false), "nothing pending: no paint");
+        assert!(!loop_paint_gate(false, true, true), "nothing pending stays nothing, even after a clear");
+    }
+
+    #[test]
+    fn flip_wake_arm_due_only_when_unarmed() {
+        assert!(flip_wake_arm_due(false), "no wake pending: arm one");
+        assert!(!flip_wake_arm_due(true), "wake already pending: never pile a second source");
+    }
+
     /// Super+Alt+Backspace must always trigger quit (built-in, config-independent).
     #[test]
     fn quit_keybind_matches_super_alt_backspace() {
@@ -8612,88 +8738,280 @@ mod tests {
         );
     }
 
-    // BUG-2026-11-21-DMABUF-IMPORT — cross-GPU feedback must advertise only
-    // modifiers that can actually be copied between the two devices.
+    // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: candidates are the scanout
+    // render node first, then every other render node exactly once.
     #[test]
-    fn dmabuf_feedback_cross_device_render_tranche_is_linear_only() {
-        let scanout: FormatSet = [
-            Format { code: Fourcc::Abgr8888, modifier: Modifier::Linear },
-            Format { code: Fourcc::Xrgb8888, modifier: Modifier::Linear },
-        ]
-        .into_iter()
-        .collect();
-        let render: FormatSet = [
-            Format { code: Fourcc::Abgr8888, modifier: Modifier::Linear },
-            Format { code: Fourcc::Abgr8888, modifier: Modifier::from(0x1234) },
-        ]
-        .into_iter()
-        .collect();
-
-        let (scanout_formats, render_tranche) = dmabuf_feedback_formats(&scanout, &render, true);
-        // The scanout tranche advertises the scanout device's own formats.
-        assert_eq!(scanout_formats.iter().count(), 2);
-        // Only Linear modifiers can be copied across devices.
-        assert_eq!(render_tranche.iter().count(), 1);
-        assert!(render_tranche.iter().all(|f| f.modifier == Modifier::Linear));
-    }
-
-    #[test]
-    fn dmabuf_feedback_same_device_has_no_extra_tranche() {
-        let formats: FormatSet = [Format { code: Fourcc::Abgr8888, modifier: Modifier::from(0x1234) }].into_iter().collect();
-        let (scanout_formats, render_tranche) = dmabuf_feedback_formats(&formats, &formats, false);
-        assert_eq!(scanout_formats.iter().count(), 0);
-        assert_eq!(render_tranche.iter().count(), 0);
-    }
-
-    // BUG-2026-11-22-AB24-IMPORT-NODE-HINT — a device hint is only allowed
-    // when a GPU's own format table proves it can import the exact buffer.
-    #[test]
-    fn dmabuf_source_node_prefers_the_gpu_with_the_exact_modifier() {
-        let ab24_nvidia = Format {
-            code: Fourcc::Abgr8888,
-            modifier: Modifier::from(0x300000000606014),
-        };
-        let ar24_intel = Format {
-            code: Fourcc::Abgr8888,
-            modifier: Modifier::from(0x100000000000008),
-        };
-        let scanout: FormatSet = [ar24_intel].into_iter().collect();
-        let nvidia: FormatSet = [ab24_nvidia].into_iter().collect();
-        let sources = [(0u32, scanout), (1u32, nvidia)];
-
-        assert_eq!(dmabuf_source_node(&ab24_nvidia, &sources), Some(1));
-        assert_eq!(dmabuf_source_node(&ar24_intel, &sources), Some(0));
-    }
-
-    #[test]
-    fn dmabuf_source_node_leaves_unproven_buffers_unhinted() {
-        let unknown = Format {
-            code: Fourcc::Abgr8888,
-            modifier: Modifier::from(0x3000deadbeef),
-        };
-        let scanout: FormatSet = [Format {
-            code: Fourcc::Abgr8888,
-            modifier: Modifier::Linear,
-        }]
-        .into_iter()
-        .collect();
-
-        assert_eq!(dmabuf_source_node(&unknown, &[(0u32, scanout)]), None);
-    }
-
-    #[test]
-    fn dmabuf_source_node_resolves_shared_linear_formats_to_scanout() {
-        let linear = Format {
-            code: Fourcc::Abgr8888,
-            modifier: Modifier::Linear,
-        };
-        let scanout: FormatSet = [linear].into_iter().collect();
-        let other: FormatSet = [linear].into_iter().collect();
-
+    fn dmabuf_import_candidates_put_scanout_first_and_dedup() {
         assert_eq!(
-            dmabuf_source_node(&linear, &[(0u32, scanout), (1u32, other)]),
-            Some(0)
+            dmabuf_import_candidates(128u32, [129, 128, 130, 129]),
+            vec![128, 129, 130]
         );
+        assert_eq!(dmabuf_import_candidates(7u32, []), vec![7]);
+    }
+
+    // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: resolution is first-success and
+    // a total failure is terminal. No fallback to a format-table guess.
+    #[test]
+    fn dmabuf_import_resolution_is_first_success_or_terminal() {
+        assert_eq!(
+            resolve_dmabuf_import([1u32, 2, 3], |node| node == 2),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_dmabuf_import([1u32, 2, 3], |node| node == 1),
+            Some(1),
+            "the scanout device wins when it can import"
+        );
+        assert_eq!(resolve_dmabuf_import([1u32, 2, 3], |_| false), None);
+        assert_eq!(resolve_dmabuf_import(Vec::<u32>::new(), |_| true), None);
+    }
+
+    /// RCA experiment (BUG-2026-12-11): Helium on this machine allocates
+    /// AB24 with INTEL_Y_TILED_GEN12_RC_CCS_CC (0x0100000000000008), not
+    /// NVIDIA NV16 modifiers. Prove which device can actually import that
+    /// buffer and whether a doomed NVIDIA import still returns Ok.
+    /// Run: cargo test --bin eswm experiment_intel_ccs -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs hybrid GPU + /dev/dri render nodes"]
+    fn experiment_intel_ccs_import() {
+        use smithay::backend::allocator::Buffer as _;
+        use smithay::backend::renderer::multigpu::ApiDevice as _;
+        use smithay::backend::renderer::gles::ffi as gles_ffi;
+        let nvidia_render = DrmNode::from_path("/dev/dri/renderD129").expect("renderD129");
+        let intel_render = DrmNode::from_path("/dev/dri/renderD128").expect("renderD128");
+        let card0 = DrmNode::from_dev_id(libc::makedev(226, 0) as u64).expect("card0");
+        let card1 = DrmNode::from_dev_id(libc::makedev(226, 1) as u64).expect("card1");
+        let intel_ccs = Format {
+            code: Fourcc::Abgr8888,
+            modifier: Modifier::from(0x0100000000000008u64),
+        };
+        let intel_linear = Format {
+            code: Fourcc::Abgr8888,
+            modifier: Modifier::Linear,
+        };
+        let nvidia_mod = Format {
+            code: Fourcc::Abgr8888,
+            modifier: Modifier::from(0x0300000000606014u64),
+        };
+        let mut gpus = GpuManager::new(
+            GbmGlesBackend::<
+                GlesRenderer,
+                smithay::backend::drm::DrmDeviceFd,
+            >::with_context_priority(ContextPriority::High),
+        )
+        .expect("GpuManager");
+        for (node, path) in [
+            (card0, "/dev/dri/card0"),
+            (card1, "/dev/dri/card1"),
+            (intel_render, "/dev/dri/renderD128"),
+            (nvidia_render, "/dev/dri/renderD129"),
+        ] {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .expect("open dri node");
+            let gbm = GbmDevice::new(DrmDeviceFd::new(DeviceFd::from(
+                std::os::fd::OwnedFd::from(file),
+            )))
+            .expect("gbm device");
+            gpus.as_mut().add_node(node, gbm).expect("add_node");
+        }
+        let key_formats = [
+            ("AB24+ccs", intel_ccs),
+            ("AB24+linear", intel_linear),
+            ("AB24+nvidia", nvidia_mod),
+            (
+                "NV12+linear",
+                Format { code: Fourcc::Nv12, modifier: Modifier::Linear },
+            ),
+            (
+                "NV12+intel-ytile",
+                Format {
+                    code: Fourcc::Nv12,
+                    modifier: Modifier::from(0x0100000000000002u64),
+                },
+            ),
+            (
+                "P010+linear",
+                Format { code: Fourcc::P010, modifier: Modifier::Linear },
+            ),
+        ];
+        for (label, node) in [("intel", intel_render), ("nvidia", nvidia_render)] {
+            let r = gpus.single_renderer(&node).expect("single_renderer");
+            let f = r.dmabuf_formats();
+            let nv12: Vec<_> = f
+                .iter()
+                .filter(|x| matches!(x.code, Fourcc::Nv12 | Fourcc::P010))
+                .map(|x| format!("{:?}/{:x}", x.code, u64::from(x.modifier)))
+                .collect();
+            eprintln!(
+                "{label} ({node}) formats: count={} checks={:?} yuv={nv12:?}",
+                f.iter().count(),
+                key_formats
+                    .iter()
+                    .map(|(name, fmt)| (*name, f.contains(fmt)))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let damage = [Rectangle::new((0, 0).into(), (256, 256).into())];
+        for (label, fmt) in [("intel-ccs", intel_ccs), ("intel-linear", intel_linear)] {
+            let dmabuf = {
+                let devices = gpus.devices_mut().expect("devices");
+                let dev = devices
+                    .into_iter()
+                    .find(|d| d.node() == &intel_render)
+                    .expect("intel device");
+                dev.allocator()
+                    .create_buffer(256, 256, Fourcc::Abgr8888, &[fmt.modifier])
+                    .expect("alloc intel dmabuf")
+            };
+            eprintln!(
+                "alloc {label}: node={:?} planes={} format={:?}",
+                dmabuf.node(),
+                dmabuf.num_planes(),
+                dmabuf.format()
+            );
+            for (dev_label, node) in [("intel", intel_render), ("nvidia", nvidia_render)] {
+                let devices = gpus.devices_mut().expect("devices");
+                let dev = devices
+                    .into_iter()
+                    .find(|d| d.node() == &node)
+                    .expect("device");
+                unsafe {
+                    let _ = dev.renderer_mut().egl_context().make_current();
+                    let gl = gles_ffi::Gles2::load_with(|s| {
+                        smithay::backend::egl::get_proc_address(s) as *const _
+                    });
+                    let _ = gl.GetError();
+                }
+                let ok = dev.renderer_mut().import_dmabuf(&dmabuf, None).is_ok();
+                let err = unsafe {
+                    let _ = dev.renderer_mut().egl_context().make_current();
+                    let gl = gles_ffi::Gles2::load_with(|s| {
+                        smithay::backend::egl::get_proc_address(s) as *const _
+                    });
+                    gl.GetError()
+                };
+                eprintln!("direct {dev_label} import {label}: ok={ok} glError={err:#x}");
+            }
+            for hint in [None, Some(nvidia_render), Some(intel_render)] {
+                dmabuf.set_node(hint);
+                let mut r = gpus.single_renderer(&intel_render).expect("multi");
+                let ok = r.import_dmabuf(&dmabuf, Some(&damage)).is_ok();
+                let node_after = dmabuf.node();
+                eprintln!(
+                    "multi(intel) {label} hint={hint:?}: ok={ok} node_after={node_after:?}"
+                );
+            }
+        }
+    }
+
+    /// RCA experiment (BUG-2026-12-11): which hint makes smithay prep-import
+    /// an NVIDIA AB24+NV-modifier dmabuf succeed, and what device nodes
+    /// does GpuManager actually enumerate?
+    /// Run: cargo test --bin eswm experiment_cross_gpu -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs hybrid GPU + /dev/dri render nodes"]
+    fn experiment_cross_gpu_import() {
+        use smithay::backend::renderer::multigpu::ApiDevice as _;
+        let nvidia_render = DrmNode::from_path("/dev/dri/renderD129").expect("renderD129");
+        let intel_render = DrmNode::from_path("/dev/dri/renderD128").expect("renderD128");
+        let card0 = DrmNode::from_dev_id(libc::makedev(226, 0) as u64).expect("card0");
+        let card1 = DrmNode::from_dev_id(libc::makedev(226, 1) as u64).expect("card1");
+        let probe_format = Format {
+            code: Fourcc::Abgr8888,
+            modifier: Modifier::from(0x300000000606014u64),
+        };
+        let mut gpus = GpuManager::new(
+            GbmGlesBackend::<
+                GlesRenderer,
+                smithay::backend::drm::DrmDeviceFd,
+            >::with_context_priority(ContextPriority::High),
+        )
+        .expect("GpuManager");
+        // Mirror device_added: register every node eswm registers.
+        for (node, path) in [
+            (card0, "/dev/dri/card0"),
+            (card1, "/dev/dri/card1"),
+            (intel_render, "/dev/dri/renderD128"),
+            (nvidia_render, "/dev/dri/renderD129"),
+        ] {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .expect("open dri node");
+            let gbm = GbmDevice::new(DrmDeviceFd::new(DeviceFd::from(
+                std::os::fd::OwnedFd::from(file),
+            )))
+            .expect("gbm device");
+            gpus.as_mut().add_node(node, gbm).expect("add_node");
+        }
+        let nodes: Vec<DrmNode> = gpus
+            .devices_mut()
+            .expect("devices")
+            .map(|d| *d.node())
+            .collect();
+        eprintln!("devices: {nodes:?}");
+        for node in [card0, card1, intel_render, nvidia_render] {
+            match gpus.single_renderer(&node) {
+                Ok(r) => eprintln!(
+                    "formats {node}: has AB24+NVmod = {}",
+                    r.dmabuf_formats().contains(&probe_format)
+                ),
+                Err(e) => eprintln!("formats {node}: single_renderer Err {e:?}"),
+            }
+        }
+        let dmabuf = {
+            let devices = gpus.devices_mut().expect("devices");
+            let dev = devices
+                .into_iter()
+                .find(|d| d.node() == &nvidia_render)
+                .expect("nvidia device");
+            dev.allocator()
+                .create_buffer(
+                    64,
+                    64,
+                    Fourcc::Abgr8888,
+                    &[Modifier::from(0x300000000606014u64)],
+                )
+                .expect("alloc nvidia dmabuf")
+        };
+        eprintln!("allocated dmabuf node={:?}", dmabuf.node());
+        for node in [intel_render, nvidia_render] {
+            let devices = gpus.devices_mut().expect("devices");
+            match devices.into_iter().find(|d| d.node() == &node) {
+                Some(dev) => eprintln!(
+                    "trial GlesRenderer {node}: ok={}",
+                    dev.renderer_mut().import_dmabuf(&dmabuf, None).is_ok()
+                ),
+                None => eprintln!("trial GlesRenderer {node}: NO DEVICE"),
+            }
+        }
+        for (label, hint) in [
+            ("None", None),
+            ("card0P", Some(card0)),
+            ("card1P", Some(card1)),
+            ("renderD128", Some(intel_render)),
+            ("renderD129", Some(nvidia_render)),
+        ] {
+            dmabuf.set_node(hint);
+            let ok = gpus
+                .single_renderer(&intel_render)
+                .map(|mut r| r.import_dmabuf(&dmabuf, None).is_ok())
+                .unwrap_or(false);
+            eprintln!("trial Multi(Intel) hint={label}: ok={ok}");
+            // Prep imports with damage (import_buffer -> import_on_src_node
+            // passes Some(damage) to the device import). Damage may
+            // discriminate where None does not.
+            let damage = [Rectangle::new((0, 0).into(), (64, 64).into())];
+            let ok_d = gpus
+                .single_renderer(&intel_render)
+                .map(|mut r| r.import_dmabuf(&dmabuf, Some(&damage)).is_ok())
+                .unwrap_or(false);
+            eprintln!("trial Multi(Intel) hint={label} damage: ok={ok_d}");
+        }
     }
 
     // BUG-2026-11-22-DRM-RESTORE-PERMISSION: only a card that never held DRM

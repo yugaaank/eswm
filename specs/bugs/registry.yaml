@@ -1485,3 +1485,82 @@ bug-2026-12-10-cross-gpu-dmabuf:
     Unit test fd->node matching; full preflight; operator UAT:
     5 min Helium video, ~zero BAD_MATCH lines, no import spikes,
     corners rounded at native res, stable RSS.
+bug-2026-12-11-video-lag-loop-churn:
+  id: bug-2026-12-11-video-lag-loop-churn
+  title: Video playback makes the compositor lag (loop churn, then repeated failed dmabuf imports at 31/s)
+  severity: high
+  status: resolved (round-10 cleanup fix; operator UAT PASS 2026-12-12; uncommitted with layer-glass WIP)
+  reported_by: operator
+  date: "2026-12-11"
+  file: specs/bugs/BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN.md
+  files:
+    - src/udev.rs
+    - src/main.rs
+    - specs/bugs/BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN.md
+  description: |
+    After playing a video for a bit the whole system lags. Two
+    stacked defects: (1) loop churn — the latched redraw flag made
+    every dispatch wake attempt a paint, Chromium trickles ~50
+    message batches per frame, and each no-op iteration inserted a
+    fresh 50 ms wake timer and rebuilt the foreign-toplevel
+    snapshot; (2) dmabuf import churn — `format_nodes` cached a
+    node by (code, modifier, w, h) with no buffer identity, so one
+    buffer's verdict was reused for later buffers of the same
+    shape from another GPU, and `dmabuf_imported` called
+    notifier.successful() even after a failed import. The video
+    reuses 3 buffers, so smithay retried the same doomed draw-path
+    import every frame: 10,614 BAD_MATCH + 10,614 failed-surface
+    pairs in 338 s (31.4/s), all on the NVIDIA context.
+    Round 8 (2026-12-11 23:15 IST, fix #2 binary): REJECTED by UAT —
+    3,328 BAD_MATCH + 3,301 prep warn pairs in 85 s, zero probe
+    failures (probe succeeds via CPU-copy fallback, 4 slow probes
+    6-7 ms), zero unimportable warns (NVIDIA validation passes on
+    an unchecked GL bind error), 405 card0 GL errors, kernel
+    NV_ERR_NO_MEMORY x49 from earlier sessions, and a quit hang
+    (≥70 s to power-key poweroff). TEMP RCA trial/probe/teardown
+    logging added; one diagnostic TTY run pending.
+    Round 9 (2026-12-12 00:48 IST, instrumented run): trials prove
+    plain-launched Helium allocates NVIDIA AB24 (0x300000000606014,
+    Intel-import FALSE) despite Intel-only feedback; --render-node-
+    override to renderD128 previously gave zero failures. RAM angle
+    confirmed by kernel: eswm page-allocation stall 10 s inside a
+    20.5 s frame (00:52:46 IST), swap-cache pressure, no OOM kill.
+    Fix: probe imports into surface state via import_buffer so prep
+    reuses it; per-buffer probed set replaces signature SkipGood;
+    TEMP flood logs removed. UAT: override launch, then plain.
+    Round 10 (live measurement): eswm RSS grew unbounded via
+    /dev/nvidiactl mappings (6.8 GB, ~780 x 9 MB) — smithay's
+    GlesRenderer cleanup (dmabuf-cache eviction + texture
+    destruction) only ever ran on the render device; foreign
+    devices never collect. Fix: cleanup_texture_cache() on
+    every GpuManager device at render entry. UAT plain launch
+    watching RSS plateau.
+    Round 11 (2026-12-12, UAT PASS, plain launch): live RSS
+    463 MB at 2:06 elapsed, /dev/nvidiactl 77 MB (vs 13.2 GB /
+    6.8 GB round-10 baseline), kernel quiet, frames 0.9 ms.
+    Residual non-blocking: prep BAD_MATCH warn noise for
+    foreign buffers (declining, zero probe failures);
+    --render-node-override eliminates wholly if desired.
+  fix_plan: |
+    (1) Gate loop paint attempts while a flip is in flight (paint
+    at vblank via frame_finish timer instead; watchdog still
+    clears a stuck flip in ~150-200 ms); dedupe the flip wake
+    timer to one pending source; skip foreign/ext snapshot
+    rebuild+sync when the borrowed window signature is unchanged.
+    (2) Advertise one dmabuf device, the scanout render node
+    (Hyprland model), and drop the NVIDIA tranche. Resolve each
+    buffer with a real GlesRenderer::import_dmabuf on the scanout
+    device first, then every GpuManager device (NVIDIA remains a
+    non-advertised fallback); first success sets the node, total
+    failure warns and calls notifier.failed() once (COSMIC model).
+    Remove format_nodes, dmabuf_sources and the format-table/fd
+    guesses; include the validated node in DmabufSignature.
+  verify: |
+    Unit tests for the paint-gate truth table, wake-timer dedupe,
+    snapshot signature, import-candidate ordering and terminal
+    resolution; full preflight (518 tests, clippy, build); nested
+    probe with single-device feedback (3 Intel AB24 CCS buffers,
+    zero import failures, 623 commits/22 s). Operator UAT: 5+ min
+    Helium video, deferred near zero per tick, zero BAD_MATCH and
+    zero failed-surface warns, smooth playback, desktop idle after
+    pause, switches and stuck-flip recovery intact.
