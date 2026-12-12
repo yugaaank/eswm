@@ -1485,6 +1485,69 @@ bug-2026-12-10-cross-gpu-dmabuf:
     Unit test fd->node matching; full preflight; operator UAT:
     5 min Helium video, ~zero BAD_MATCH lines, no import spikes,
     corners rounded at native res, stable RSS.
+bug-2026-12-11-layer-glass-family:
+  id: bug-2026-12-11-layer-glass-family
+  title: No blur behind kit (Quickshell) layer surfaces under eswm
+  severity: medium
+  status: open (fix on branch layer-glass-family-blur, operator UAT pending)
+  reported_by: operator
+  date: "2026-12-11"
+  file: specs/bugs/BUG-2026-12-11-LAYER-GLASS-FAMILY.md
+  files:
+    - src/backdrop.rs
+    - src/udev.rs
+    - src/wm.rs
+    - config.example.lua
+    - specs/bugs/BUG-2026-12-11-LAYER-GLASS-FAMILY.md
+  description: |
+    Kit's ~20 quickshell:* surfaces are translucent frost expecting
+    compositor layer blur (Hyprland-style). Under eswm they showed
+    raw wallpaper: glass_layers resolved exact namespaces only (no
+    family lever for a whole shell), the shared backdrop snapshot
+    captured only when a window was placed (bare desktops never
+    frosted), and no built-in plain-frost preset existed to point
+    a family entry at.
+  fix_plan: |
+    backdrop::layer_glass_for_namespace (exact, else longest
+    family with colon fence, mirroring layer_shadow_skipped);
+    layer loop records layer_glass_wanted and the capture gate
+    backdrop_capture_wanted includes layer-only frames; built-in
+    "frost" preset (identity optics) in DecorationConfig::standard.
+    Kit's installer writes set_backdrop_blur(24) + the quickshell
+    family entry into eswm configs.
+  verify: |
+    Unit tests for family resolution (fence, longest-wins) and the
+    capture gate; full preflight (clippy, 516 tests, build);
+    operator UAT on live DRM: kit frosted on bare desktop and with
+    windows open, exact namespaces still beat the family entry.
+bug-2026-12-11-layer-glass-input-clip:
+  id: bug-2026-12-11-layer-glass-input-clip
+  title: Layer glass quad frosts a mostly-transparent container surface
+  severity: medium
+  status: open (fix on branch layer-glass-family-blur, operator UAT pending)
+  reported_by: operator
+  date: "2026-12-11"
+  file: specs/bugs/BUG-2026-12-11-LAYER-GLASS-INPUT-CLIP.md
+  files:
+    - src/backdrop.rs
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-11-LAYER-GLASS-INPUT-CLIP.md
+  description: |
+    Family glass frosted kit's island whole: its window is a fixed
+    860x540 transparent host (exclusive zone -1/Ignore, so the band
+    clip returns the full rect) with only the notch chip drawn
+    inside. The opaque snapshot quad painted over every window
+    beneath the surround (operator screenshot 2026-12-11).
+  fix_plan: |
+    Clip the glass rect to the surface input-region bounds
+    (SurfaceAttributes.input_region via with_states; Add-rect hull
+    in backdrop::input_region_bounds, intersect in
+    clipped_layer_glass_rect). No mask keeps full-rect behaviour;
+    fullscreen-host guard unchanged and still first.
+  verify: |
+    Unit tests for bounds union and the island-shaped clip; full
+    preflight (518 tests); operator UAT: chip/sheet frosted,
+    surround over windows clear, bar/dock unchanged.
 bug-2026-12-11-video-lag-loop-churn:
   id: bug-2026-12-11-video-lag-loop-churn
   title: Video playback makes the compositor lag (loop churn, then repeated failed dmabuf imports at 31/s)
@@ -1564,3 +1627,74 @@ bug-2026-12-11-video-lag-loop-churn:
     Helium video, deferred near zero per tick, zero BAD_MATCH and
     zero failed-surface warns, smooth playback, desktop idle after
     pause, switches and stuck-flip recovery intact.
+
+bug-2026-12-12-game-launch-hang:
+  id: bug-2026-12-12-game-launch-hang
+  title: System strict-hangs when a Lutris Wine game starts (fullscreen first buffer)
+  severity: high
+  status: open (run 2 hung identically; trial/probe sites exonerated; cleanup/render breadcrumbs in tree, run 3 pending)
+  reported_by: operator
+  date: "2026-12-12"
+  file: specs/bugs/BUG-2026-12-12-GAME-LAUNCH-HANG.md
+  files:
+    - src/udev.rs
+    - specs/bugs/BUG-2026-12-12-GAME-LAUNCH-HANG.md
+  description: |
+    Launching Cyberpunk 2077 (Lutris, plain wine runner) in eswm
+    strict-hangs the laptop at the game's first fullscreen buffer
+    (window 17, 1920x1200, 2026-12-12 01:19:22 IST): eswm log stops
+    mid-dispatch with zero validation verdicts for that buffer, no
+    coredump (blocked, not crashed), kernel silent (no OOM, no
+    allocation stall, no GPU hang/Xid), orderly logind shutdown on
+    power key ~40 s later. Session cgroup peaked 12.9 GB (game
+    launch spike) but swap peak was 22 MB — RAM-exhaustion stall
+    ruled out; block is inside an NVIDIA driver call on eswm's main
+    thread under Cyberpunk VRAM pressure (4 GB RTX 2050). Same
+    block family as video-lag round 9's 20 s frame; the round-10
+    RAM leak does not recur (RSS 463 MB pre-crash).
+  fix_plan: |
+    Pinpoint logging first (in tree, uncommitted): trial-start and
+    probe-start INFO before each foreign import, slow-cleanup warn
+    >100 ms with device node. One diagnostic game launch names the
+    blocking call/device; fix follows evidence (candidates: skip or
+    bound foreign trial imports, throttle cleanup, gamescope route
+    per e23s02 established path).
+  verify: |
+    cargo test 521 passed, build green. Operator diagnostic run:
+    Cyberpunk launch in eswm — success is smooth start or a hang
+    whose final log line names the blocking call.
+
+bug-2026-12-12-helium-tearing:
+  id: bug-2026-12-12-helium-tearing
+  title: Helium tears after a while under eswm (foreign-GPU dmabuf hollow imports + panicdbg spam)
+  severity: medium
+  status: closed (operator UAT PASS 2026-12-12)
+  reported_by: operator
+  date: "2026-12-12"
+  file: specs/bugs/BUG-2026-12-12-HELIUM-TEARING.md
+  files:
+    - src/udev.rs
+    - src/main.rs
+    - specs/bugs/BUG-2026-12-12-HELIUM-TEARING.md
+  description: |
+    Helium tears after a while under eswm but never under Hyprland
+    (same flags file). Last-session log: UI buffers import cleanly on
+    Intel renderD128, but video/subsurface buffers on NVIDIA
+    (AB24 0x300000000606014) hollow-import (smithay never checks
+    EGLImageTargetTexture2DOES), then fail cross-device texture_copy
+    every frame — 10,726x Failed to import surface / 10,831x BAD_MATCH
+    in the final 15 min. Plus 743,488 panicdbg INFO lines per-commit
+    (arrange + configure-all-layers); input-to-present median 336 ms.
+  fix_plan: |
+    Round 3 (round-2 gate removed): dmabuf_trial_trusted manufactured
+    failures where a real import succeeded; smithay failed() on a
+    create_immed buffer post-errors InvalidWlBuffer (client death)
+    and Chromium only uses create_immed — Helium aborted on launch
+    13:59:30 IST. Trial verdict is the real import again; terminal
+    failed() only when every device's real import fails. Helium
+    pinned to Intel via --render-node-override=/dev/dri/renderD128
+    in ~/.config/helium-browser-flags.conf. panicdbg removal stands.
+  verify: |
+    cargo test 521 passed, clippy/build green. Operator UAT:
+    restart eswm, launch helium-browser, 5+ min video — starts
+    clean, smooth playback, zero NVIDIA AB24 trials in eswm.log.
