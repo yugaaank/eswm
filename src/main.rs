@@ -4517,6 +4517,10 @@ mod tests {
         file.seek(SeekFrom::Start(0)).expect("rewind keymap");
         // format 1 = wl_keyboard.keymap_format::xkb_v1, the only format smithay accepts.
         vk.keymap(1, file.as_fd(), KEYMAP.len() as u32);
+        // Shift depressed (xkb mask bit 0): wtype lowers/raises
+        // modifiers around shifted keys, so forwarding must carry
+        // the mask to the focused wl_keyboard, not drop it.
+        vk.modifiers(1, 0, 0, 0);
         vk.key(0, 30, 1); // evdev KEY_A press
         vk.key(0, 30, 0); // evdev KEY_A release
         let _ = conn.flush();
@@ -4531,6 +4535,11 @@ mod tests {
             fixture.keys.contains(&(30, false)),
             "virtual KEY_A release must reach the focused wl_keyboard (saw {:?})",
             fixture.keys
+        );
+        assert!(
+            fixture.modifiers_seen.iter().any(|mask| mask & 1 != 0),
+            "virtual Shift modifier must reach the focused wl_keyboard (saw {:?})",
+            fixture.modifiers_seen
         );
     }
 
@@ -5605,6 +5614,10 @@ mod tests {
         // (keycode, pressed) pairs seen on wl_keyboard — e28s01 asserts
         // virtual keys land here; other tests ignore the record.
         keys: Vec<(u32, bool)>,
+        // e28s01: depressed-modifier masks seen on wl_keyboard — wtype
+        // sends Shift through modifiers() for uppercase, so the test
+        // asserts the mask survives the trip to the focused client.
+        modifiers_seen: Vec<u32>,
     }
 
     impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()>
@@ -5740,18 +5753,25 @@ mod tests {
             _: &wayland_client::Connection,
             _: &wayland_client::QueueHandle<Self>,
         ) {
-            // e28s01: record key press/release; everything else
-            // (keymap, enter, leave, modifiers, repeat_info) is noise here.
-            if let wayland_client::protocol::wl_keyboard::Event::Key {
-                key,
-                state: key_state,
-                ..
-            } = event
-            {
-                state.keys.push((
+            // e28s01: record key press/release and depressed-modifier
+            // masks; everything else (keymap, enter, leave,
+            // repeat_info) is noise here.
+            match event {
+                wayland_client::protocol::wl_keyboard::Event::Key {
                     key,
-                    matches!(key_state, wayland_server::WEnum::Value(wayland_client::protocol::wl_keyboard::KeyState::Pressed)),
-                ));
+                    state: key_state,
+                    ..
+                } => {
+                    state.keys.push((
+                        key,
+                        matches!(key_state, wayland_server::WEnum::Value(wayland_client::protocol::wl_keyboard::KeyState::Pressed)),
+                    ));
+                }
+                wayland_client::protocol::wl_keyboard::Event::Modifiers {
+                    mods_depressed,
+                    ..
+                } => state.modifiers_seen.push(mods_depressed),
+                _ => {}
             }
         }
     }
