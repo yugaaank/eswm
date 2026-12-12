@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (diagnostic run 2 hung identically; all three first-pinpoint sites exonerated; breadcrumb logging in tree, run 3 pending)
+status: open (diagnostic run 2 hung identically; round-1 sites exonerated; run-3 breadcrumbs expanded, run 3 pending)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -112,9 +112,52 @@ renderer acquisition/queue. Run-3 breadcrumbs added:
 throttled `render_surface entry` and per-device
 `GPU cleanup start` (1/s/device). Built 01:32, 521 tests.
 
+## Diagnostic run 3 prep (2026-12-12, on main post-glass/vk merge)
+
+No run-3 attempt yet (last Lutris launch in spawn.log: run 2,
+01:29 IST). Code inspection this round:
+
+- `arm_syncobj_blocker` exonerated: `is_signaled` check +
+  `generate_blocker`, no wait anywhere in the commit prologue.
+- Call order in `render_surface`: entry breadcrumb → per-device
+  `cleanup_texture_cache` → renderer acquisition → backdrop
+  capture (`render_elements_from_surface_tree` preps surfaces
+  itself) → per-window probe/prep → `queue_frame`. Backdrop
+  capture runs BEFORE the probe log points, so a block there is
+  invisible to run-2 instrumentation. Game window as backdrop
+  source requires `!focused && !eligible` — focused fullscreen
+  is excluded, so H4 needs an unfocused/rival-surface trigger.
+- Smithay cross-device copy contains unbounded `sync.wait()`
+  (`dma_shadow_copy` existing-sync-point drain) — a wedged
+  NVIDIA fence blocks forever with a silent kernel.
+
+New breadcrumbs (warning >100 ms on return, INFO start throttled
+1/s): `surface commit`, `toplevel registered on first commit`
+(unthrottled, rare), `renderer acquire start` + slow warn,
+`backdrop capture start` + slow warns (snapshot, blur passes).
+Built 23:48, 522 tests green.
+
+Ranked hypotheses + falsification (last log line before hang):
+
+1. **H1 cleanup blocks** — entry + `GPU cleanup start`
+   node=57985 last, no slow warn.
+2. **H2 renderer acquisition blocks** — cleanup starts continue,
+   `renderer acquire start` last.
+3. **H3 commit chain blocks** — `surface commit` last, no render
+   entry after; `toplevel registered` splits register vs later.
+4. **H4 backdrop capture blocks** — `backdrop capture start`
+   last, no snapshot slow warn.
+5. **H5 prep/copy fence wait** — `dmabuf probe start` for the
+   game surface (node 57985) last, or acquire lines continue
+   but no frame completes.
+
+Run 3 protocol: restart eswm with the 23:48+ binary, Lutris →
+Cyberpunk (plain wine) fullscreen as before. Smooth start =
+timings bound the stall; hang = power-off, reboot, read the tail
+of `~/.local/state/eswm/eswm.log` against the table above.
+
 ## 5. Verify
 
-- `cargo test` 521 passed, build green (01:27 binary).
-- Operator diagnostic run: Cyberpunk launch in eswm; success =
-  either smooth start, or a hang whose final log line names the
-  blocking call/device.
+- `cargo test` 522 passed, build green (run-3 breadcrumb binary).
+- Operator diagnostic run 3: success = smooth start, or a hang
+  whose final breadcrumb names the blocking call/device.
