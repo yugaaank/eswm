@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (run 7: deferred apply_layout proven innocent (<1ms in loop); block downstream of commit — flush_events/dispatch/render-prep, run-8 step markers in tree)
+status: open (run 8: block between flush_events and dispatch of next tick; kernel stack via SysRq-T is next evidence, run 9 only if unavailable)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -374,9 +374,33 @@ flush_events; dispatch+flush-done absent = stuck in
 dispatch/flush_clients; both present + no render progress =
 prep/queue (warn names it if it ever returns).
 
+## Diagnostic run 8 (2026-12-13 00:52 IST) — block at flush_events/dispatch boundary
+
+Windowed, hung again (boot -1 ended 00:53:43 orderly). Last
+complete tick pair: flush_events done 19:23:07.737Z →
+dispatch+flush done .824863Z (oversized#2 inside) → deferred
+apply_layout .826614–.826795Z (all segments, <1 ms) → silence.
+Zero slow warns all session (dispatch/queue/prep/commit all
+<100 ms when they return). The shared 1 s tick throttle makes
+flush_events vs next-dispatch indistinguishable from logs
+alone: both inspect clean (broadcast non-blocking since run 6,
+hooks empty, syncs enqueue-only, flush MSG_DONTWAIT).
+
+## Next evidence: SysRq kernel stack (no new code)
+
+During the freeze the kernel still answers SysRq input.
+Operator: `sudo sysctl -w kernel.sysrq=1` before launch
+(current mask 16 lacks the keyboard bit), restart eswm is NOT
+needed (run-8 binary already running), launch Cyberpunk
+windowed, and on freeze press Alt+SysRq+T (stack dump to
+journal, kernel-level, works while compositor is stuck),
+wait ~5 s, then Alt+SysRq+O to reboot. Post-reboot:
+`journalctl -b -1` eswm thread stack names the wait
+(futex = lock deadlock, ioctl/wait = driver, pipe write =
+socket) in one shot. Fallback if SysRq combo unreachable:
+run 9 with per-step unthrottled markers.
+
 ## 5. Verify
 
 - `cargo test` 523 passed incl. stalled-subscriber regression.
-- Operator run 8: restart eswm with the run-8 binary, Lutris
-  → Cyberpunk windowed. Success = interactive. Hang = step
-  markers name the stuck loop step. Then fix + cleanup.
+- Operator SysRq capture on next hang; fix follows stack.
