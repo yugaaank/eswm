@@ -117,6 +117,10 @@ handoff:
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
   - story: BUG-2026-12-12-GAME-LAUNCH-HANG
+    note: "RUN 9 SYSRQ-T CAPTURED NO STACKS 2026-12-13: operator enabled sysrq=1 (00:57:25), froze at ~00:58:2x, Alt+SysRq+T fired (00:58:29 HELP in journal) — dump contains only per-CPU runnable lists (sched debug): eswm main thread absent from all runnable lists (blocked), GL threads idle S, zero call traces survived (ratelimit/flood). Next freeze: Alt+SysRq+W (blocked-tasks only, concise) then Alt+SysRq+O. W empty for eswm = S-state futex/lock wait; W stack = D-state ioctl/write site. Session peak 12.5G again."
+    verified_by: agent
+    added: "specs/bugs/BUG-2026-12-12-GAME-LAUNCH-HANG.md (run 9 SysRq-T outcome), specs/state.yaml"
+  - story: BUG-2026-12-12-GAME-LAUNCH-HANG
     note: "RUN 8 HUNG + SYSRQ PLAN 2026-12-13: windowed hang again (boot -1 ended 00:53:43 orderly, kernel incl i915 silent, zero slow warns). Last complete tick pair flush_events 19:23:07.737Z + dispatch+flush .824863Z, deferred apply_layout .826614-.826795 all segments <1ms, then silence — block in next tick's flush_events or dispatch (shared 1s throttle makes logs ambiguous; both inspect clean: broadcast nonblocking since run 6, hooks empty, syncs enqueue, flush MSG_DONTWAIT). Next evidence without new code: operator enables kernel.sysrq=1 (current mask 16 lacks keyboard bit), launches Cyberpunk windowed on the already-running run-8 binary, on freeze Alt+SysRq+T (kernel stack dump to journal) then Alt+SysRq+O reboot; host reads eswm thread wait state from boot -1 journal (futex vs ioctl vs write). Run-9 unthrottled markers only if SysRq unreachable."
     verified_by: agent
     added: "specs/bugs/BUG-2026-12-12-GAME-LAUNCH-HANG.md (run 8 + SysRq plan), specs/state.yaml"

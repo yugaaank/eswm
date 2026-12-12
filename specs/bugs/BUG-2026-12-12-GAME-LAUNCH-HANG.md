@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (run 8: block between flush_events and dispatch of next tick; kernel stack via SysRq-T is next evidence, run 9 only if unavailable)
+status: open (run 9 SysRq-T captured runnable lists only, no stacks; next freeze: SysRq-W blocked-tasks dump)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -400,7 +400,21 @@ wait ~5 s, then Alt+SysRq+O to reboot. Post-reboot:
 socket) in one shot. Fallback if SysRq combo unreachable:
 run 9 with per-step unthrottled markers.
 
+## Diagnostic run 9 (2026-12-13 00:54 IST) — SysRq-T fired, no stacks captured
+
+Operator enabled `kernel.sysrq=1` (00:57:25), launched
+windowed, froze, Alt+SysRq+T at 00:58:29 — dump fired in
+journal. But it contains only per-CPU runnable-task tables:
+eswm's main thread is absent from every runnable list
+(blocked ✓), its GL threads (eswm:sh0/gdrv0) idle in S, and
+NO per-task call traces survived (sched-debug flood /
+printk ratelimit dropped them). Session peak again 12.5G.
+Next freeze: Alt+SysRq+W (show-blocked-tasks) instead —
+blocked-only stacks, far less output, survives ratelimit.
+Empty W for eswm = S-state (futex/lock) wait, itself a
+valid discriminator vs D-state ioctl/write.
+
 ## 5. Verify
 
 - `cargo test` 523 passed incl. stalled-subscriber regression.
-- Operator SysRq capture on next hang; fix follows stack.
+- Operator SysRq-W capture on next hang; fix follows stack.
