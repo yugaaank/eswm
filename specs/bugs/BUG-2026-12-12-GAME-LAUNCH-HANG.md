@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (diagnostic run 2 hung identically; round-1 sites exonerated; run-3 breadcrumbs expanded, run 3 pending)
+status: open (run 3 hung identically; cleanup/acquire/backdrop/render exonerated — block in post-activation dispatch; run-4 breadcrumbs in tree)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -156,8 +156,64 @@ Cyberpunk (plain wine) fullscreen as before. Smooth start =
 timings bound the stall; hang = power-off, reboot, read the tail
 of `~/.local/state/eswm/eswm.log` against the table above.
 
+## Diagnostic run 3 (2026-12-12 23:52 IST) — hung again, render path exonerated
+
+Identical repro on the run-3 breadcrumb binary (boot -1:
+23:43:44–23:53:22 IST, orderly power-key shutdown, kernel
+silent). Session log (`eswm.log.old`, starts 18:22:29Z) stops
+dead at 18:23:08.598Z, 13.4 s before power-off, on
+`xdg activation focused window 4` — immediately after window
+4's fullscreen resize to 1920x1200, one completed Intel trial
+(AR24 860x540), and registration.
+
+Exonerated by breadcrumb order (all logged AFTER their sites):
+
+- **H1 cleanup**: all four `GPU cleanup start` lines (incl.
+  NVIDIA 57985) precede `renderer acquire start` — the loop
+  returned.
+- **H2 acquisition**: registration + trial + activation all
+  follow acquire start.
+- **H4 backdrop**: zero `backdrop capture start` in the whole
+  session (never wanted in this bare session).
+- **H5 render-internal prep**: no `render_surface entry` in
+  the 13.4 s of silence though it logs every ~1 s when the loop
+  reaches render — the loop never got there.
+
+Block is in the dispatch batch AFTER the activation handler
+(its last statement is the log line): the game client's next
+requests (old-buffer destroys → new create_immed → commit)
+never produce a commit-done/trial-start/import-entered line.
+
+## Diagnostic run 4 prep (2026-12-12, binary built 23:56)
+
+Prime suspect: **foreign wl_buffer destroy drop**. On
+fullscreen resize the client destroys old swapchain buffers;
+smithay drops each `Dmabuf` + cached `GlesTexture` right after
+`BufferHandler::buffer_destroyed` (a no-op in eswm) returns —
+`glDeleteTextures`/`eglDestroyImage` on the NVIDIA context,
+unlogged, under launch VRAM pressure.
+
+Breadcrumbs added: `dmabuf buffer destroyed` on handler entry
+(foreign node unthrottled, primary throttled 1/s; format/size/
+node logged), `dmabuf import entered` at handler top
+(unthrottled), `surface commit done` at `commit_inner` exit
+(per-surface 1/s, first commit logs immediately).
+
+Falsification for run 4:
+
+- Foreign `dmabuf buffer destroyed` last line → the drop after
+  the handler blocks (fix: defer/queue foreign texture drops
+  off the dispatch thread).
+- `surface commit` without `surface commit done` → inside
+  `commit_inner`.
+- Commit done present, no `dmabuf import entered` → block in
+  an intervening dispatch item (destroy/ack/attach handlers).
+- `dmabuf import entered` last → back inside trial import
+  (would contradict runs 2–3 absence).
+
 ## 5. Verify
 
-- `cargo test` 522 passed, build green (run-3 breadcrumb binary).
-- Operator diagnostic run 3: success = smooth start, or a hang
-  whose final breadcrumb names the blocking call/device.
+- `cargo test` 522 passed, build green (run-4 breadcrumb binary).
+- Operator diagnostic run 4: same Lutris/Cyberpunk protocol;
+  success = smooth start, or a hang whose final breadcrumb
+  names the blocking dispatch item.
