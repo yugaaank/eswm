@@ -184,6 +184,27 @@ Block is in the dispatch batch AFTER the activation handler
 requests (old-buffer destroys → new create_immed → commit)
 never produce a commit-done/trial-start/import-entered line.
 
+### Session metrics across runs (journal, 2026-12-12)
+
+Machine: 15 GiB RAM, RTX 2050 (4 GiB VRAM). No sar/atop on this
+system, so no per-second history exists; systemd session-scope
+summaries + kernel logs are the record:
+
+| Run | Boot wall | Session CPU consumed | Memory peak | Swap peak |
+|---|---|---|---|---|
+| 1 (01:19 IST) | 18m44s | 6m54s (~37% of a core) | 12.9G | 22.6M |
+| 2 (01:29 IST) | 9m19s | 6m56s (~74%) | 12.8G | — |
+| 3 (23:52 IST) | 9m23s | 3m52s (~41%) | 12.4G | — |
+
+Zero `memory pressure` / allocation-stall / OOM / Xid / hung-task
+lines in all three boots; final-minute kernel silence until the
+orderly power-key shutdown. Render stats in run 3 stayed healthy
+(0.7–1.7 ms avg) to the last tick before the stop. RAM is high
+(~82% at peak, game+Lutris+eswm) but reclaim is not stalling —
+the pressure that matters is driver/VRAM-side (4 GiB card), which
+leaves no kernel trace. Aggregates include the game's own launch
+load, so CPU% does not isolate eswm's thread.
+
 ## Diagnostic run 4 prep (2026-12-12, binary built 23:56)
 
 Prime suspect: **foreign wl_buffer destroy drop**. On
