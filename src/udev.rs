@@ -1043,8 +1043,34 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
                 // the same pattern anvil uses (NoIoDrop::get_mut is unsafe by design).
                 let display = unsafe { display.get_mut() };
                 tracing::debug!("wayland source fired");
+                // Game-hang RCA run 5: dispatch watchdog. Run 4 died inside
+                // a dispatch batch with no render entry after it; a start
+                // line (throttled 1/s) as the last word plus no slow warn
+                // on return = the batch never finished (handler or the
+                // per-client flush smithay does inside dispatch_clients).
+                thread_local! {
+                    static DISPATCH_LOG_AT: std::cell::Cell<Option<Instant>> =
+                        const { std::cell::Cell::new(None) };
+                }
+                let dispatch_due = DISPATCH_LOG_AT.with(|c| {
+                    let due = c.get().is_none_or(|t| {
+                        t.elapsed() >= Duration::from_secs(1)
+                    });
+                    if due {
+                        c.set(Some(Instant::now()));
+                    }
+                    due
+                });
+                if dispatch_due {
+                    info!("wayland dispatch start");
+                }
+                let dispatch_started = Instant::now();
                 if let Err(e) = display.dispatch_clients(data) {
                     tracing::warn!("failed to dispatch wayland clients: {e}");
+                }
+                let dispatch_ms = dispatch_started.elapsed().as_millis();
+                if dispatch_ms > 100 {
+                    warn!(ms = dispatch_ms, "slow wayland dispatch");
                 }
                 Ok(PostAction::Continue)
             },

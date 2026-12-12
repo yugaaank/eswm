@@ -2249,6 +2249,7 @@ impl State {
         if commit_due {
             tracing::info!(surface = ?surface.id(), "surface commit");
         }
+        let commit_started = Instant::now();
         // BUG-2026-12-08-GAME-FREEZE: explicit-sync blocker first, so a
         // not-yet-signalled buffer never becomes current (and never
         // reaches dmabuf import) on this commit.
@@ -2399,6 +2400,17 @@ impl State {
         }
         tracing::debug!("commit -> redraw");
         self.redraw_needed = true;
+        // Game-hang RCA run 5: duration watchdog — the run-4 exit line is
+        // throttled per surface, so a fast second commit can hide its own
+        // return; a >100 ms warn here cannot hide.
+        let commit_ms = commit_started.elapsed().as_millis();
+        if commit_ms > 100 {
+            tracing::warn!(
+                surface = ?surface.id(),
+                ms = commit_ms,
+                "slow surface commit"
+            );
+        }
         // Game-hang RCA run 4: commit-exit pair for the entry breadcrumb
         // at commit_inner top (per-surface 1/s, first commit logs at
         // once). Entry-without-exit after a fullscreen resize names
@@ -3060,11 +3072,22 @@ fn toplevel_configure_state(mode: wm::ClientMode, focused: bool) -> ToplevelConf
 
 // M5: push target rects to clients as xdg_toplevel size configures, then mark applied.
 pub(crate) fn apply_layout(state: &mut State) {
+    // Game-hang RCA run 5: duration watchdog (warn only on return; a
+    // start line lives in the dispatch watchdog in udev.rs).
+    let layout_started = Instant::now();
     apply_decoration_to_wm(state);
     // Refresh the dock entries cache (active + minimized windows on the active
     // workspace) so frontends can read it via es.dock.entries().
     let entries = state.wm.dock_entries();
+    // Run-4 hang died on the second oversized commit, whose next step is
+    // this layout pass: time the shared lock specifically — a futex wait
+    // here sleeps silently (no fan, no kernel trace), exactly the symptom.
+    let lock_started = Instant::now();
     *state.dock_entries.lock().unwrap() = entries;
+    let lock_ms = lock_started.elapsed().as_millis();
+    if lock_ms > 100 {
+        tracing::warn!(ms = lock_ms, "slow dock_entries lock in apply_layout");
+    }
     let windows = state
         .wm
         .window_ids()
@@ -3140,6 +3163,10 @@ pub(crate) fn apply_layout(state: &mut State) {
     state.update_keyboard_focus();
     // e05s04t1: apply_layout ran because something changed; mark for redraw.
     state.redraw_needed = true;
+    let layout_ms = layout_started.elapsed().as_millis();
+    if layout_ms > 100 {
+        tracing::warn!(ms = layout_ms, "slow apply_layout");
+    }
 }
 
 impl State {
