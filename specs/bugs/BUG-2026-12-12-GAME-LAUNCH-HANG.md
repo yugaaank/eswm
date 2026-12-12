@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (root cause found: blocking event-broadcast write froze flush_events; fix in tree, operator run-6 UAT pending)
+status: open (run 6: broadcast fix exonerated as hang cause — block is synchronous apply_layout inside commit handler; deferred-layout fix in tree, run-7 UAT pending)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -296,35 +296,64 @@ fast). Only the uninstrumented loop steps remained:
 `flush_clients` (exonerated: backend `send_msg` uses
 `MSG_DONTWAIT`) and next tick's `flush_events`.
 
-## Root cause (confirmed by regression test, 2026-12-13)
+## Run 6 (2026-12-13 00:28 IST) — broadcast fix exonerated; block inside commit
 
-`flush_events` → `EventBus::broadcast` (src/control.rs) ran
-blocking `writeln!` to subscriber UnixStreams (accepted
-blocking, never set non-blocking) while holding the
-subscribers lock, on the compositor thread before every
-dispatch+render. When the events subscriber (Tacit shell)
-stalled during the game-launch event burst, the write slept
-in the kernel forever: frozen frame on screen, dead VT,
-silent kernel, no fan. Regression test
-`event_socket_broadcast_never_blocks_on_stalled_subscriber`
-(non-reading client + 4 KiB buffers + 2000 distinct events)
-times out pre-fix (5 s), passes post-fix.
+Fix binary confirmed running (subscribers non-blocking).
+Windowed launch hung identically: first oversized commit
+returned + rendered; log stops after SECOND oversized
+commit's resend line (18:58:31.930Z), before its exit —
+inside `commit_inner` past the resend log, i.e. the
+synchronous `apply_layout` call (or commit tail). No slow
+warns (dispatch/dock-lock/commit durations all fast when
+they return). Boot -1 (00:14:03–00:28:36) orderly power-off.
 
-## Fix (in tree)
+### Side fix kept (real defect, not this hang)
 
-- Accepted event subscribers are set non-blocking in
-  `EventStream::start_at`.
-- `broadcast` writes one formatted buffer per event;
-  `WouldBlock` keeps the subscriber and skips its remaining
-  frames this round (never sleeps the compositor); other
-  errors drop it as before.
-- Run-4/5 breadcrumbs retained for the live confirmation
-  run; removal follows operator UAT pass (round-9 pattern).
+`EventBus::broadcast` blocking `writeln!` to blocking
+subscriber sockets on the compositor thread was a genuine
+freeze hazard (regression test timeouts pre-fix, passes
+post-fix; subscribers now non-blocking + WouldBlock-tolerant).
+Run 6 proves it was not the game-launch blocker. Kept as
+hardening.
+
+### Reference comparison (Hyprland + cosmic-comp, local trees)
+
+- Hyprland: never re-configures on size-mismatched commit;
+  accepts buffer, squishes oversized at render. Configure
+  sent at layout time, deferred to idle (`doLaterLock`),
+  never synchronously inside commit handling. No mutex held
+  across commit processing.
+- cosmic-comp: same — no mismatch re-configure in commit
+  chain; oversized SHM accepted and drawn at buffer size.
+  Configure only from layout/focus/resize/map paths. Code
+  comments explicitly drop locks before `set_focus`.
+- Esme was the outlier: synchronous `apply_layout`
+  (dock cache + per-window `send_pending_configure` +
+  `update_keyboard_focus`) inside `commit_inner` on every
+  oversized/undersized/no-buffer commit (budget 3, 100 ms
+  pacing). All smithay sub-steps inspect as enqueue-only,
+  so the exact sleeper inside that call during Wine's
+  launch burst remains unproven — but it is the only
+  reference-divergent synchronous work in the handler.
+
+## Fix (in tree, run-7 candidate)
+
+- Size-resend branches in `commit_inner` no longer call
+  `apply_layout` synchronously: they set `layout_due`, and
+  the main loop drains it before dispatch (outside any
+  handler) — Hyprland's deferred-configure shape. Budget,
+  pacing, logs, and fill-scale recording unchanged.
+- Broadcast hardening above kept.
+- Run-7 segment markers inside `apply_layout` retained for
+  the confirmation run; removal follows operator PASS
+  (round-9 pattern). If run 7 still hangs, markers name the
+  segment in loop context.
 
 ## 5. Verify
 
 - `cargo test` 523 passed incl. stalled-subscriber regression.
-- Operator run 6: restart eswm with the fix binary, Lutris →
-  Cyberpunk windowed. Success = game window interactive, no
-  freeze (a lagging event subscriber may desync events but
-  the desktop stays alive). Then breadcrumbs cleanup + close.
+- Operator run 7: restart eswm with the deferred-layout
+  binary, Lutris → Cyberpunk windowed. Success = game window
+  interactive, no freeze. Hang = segment markers in
+  `apply_layout` name the sub-step. Then breadcrumbs cleanup
+  + close.
