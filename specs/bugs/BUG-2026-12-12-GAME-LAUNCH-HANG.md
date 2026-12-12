@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (run 4 windowed hung identically; SHM presentation, destroy-drop dead — block in post-commit dispatch; run-5 watchdogs in tree)
+status: open (root cause found: blocking event-broadcast write froze flush_events; fix in tree, operator run-6 UAT pending)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -286,10 +286,45 @@ dock-lock warn absent + apply_layout warn present = inside
 layout past the lock; slow-commit warn = commit_inner itself
 took the stall and recovered (timings bound it).
 
+## Diagnostic run 5 (2026-12-13 00:12 IST) — commit returned, then silence
+
+Windowed again, hung again (boot -1 ended 00:13:50 orderly).
+Log stops at 18:42:43.548Z: second oversized SHM commit
+**returned** (`surface commit done` +0.2 ms, no slow warns
+anywhere — dispatch, dock lock, apply_layout, commit all
+fast). Only the uninstrumented loop steps remained:
+`flush_clients` (exonerated: backend `send_msg` uses
+`MSG_DONTWAIT`) and next tick's `flush_events`.
+
+## Root cause (confirmed by regression test, 2026-12-13)
+
+`flush_events` → `EventBus::broadcast` (src/control.rs) ran
+blocking `writeln!` to subscriber UnixStreams (accepted
+blocking, never set non-blocking) while holding the
+subscribers lock, on the compositor thread before every
+dispatch+render. When the events subscriber (Tacit shell)
+stalled during the game-launch event burst, the write slept
+in the kernel forever: frozen frame on screen, dead VT,
+silent kernel, no fan. Regression test
+`event_socket_broadcast_never_blocks_on_stalled_subscriber`
+(non-reading client + 4 KiB buffers + 2000 distinct events)
+times out pre-fix (5 s), passes post-fix.
+
+## Fix (in tree)
+
+- Accepted event subscribers are set non-blocking in
+  `EventStream::start_at`.
+- `broadcast` writes one formatted buffer per event;
+  `WouldBlock` keeps the subscriber and skips its remaining
+  frames this round (never sleeps the compositor); other
+  errors drop it as before.
+- Run-4/5 breadcrumbs retained for the live confirmation
+  run; removal follows operator UAT pass (round-9 pattern).
+
 ## 5. Verify
 
-- `cargo test` 522 passed, build green (run-5 watchdog binary).
-- Operator diagnostic run 5: same Lutris/Cyberpunk protocol
-  (windowed setting already in place); success = smooth
-  start, or a hang whose final breadcrumb + missing warn
-  names the blocking dispatch segment.
+- `cargo test` 523 passed incl. stalled-subscriber regression.
+- Operator run 6: restart eswm with the fix binary, Lutris →
+  Cyberpunk windowed. Success = game window interactive, no
+  freeze (a lagging event subscriber may desync events but
+  the desktop stays alive). Then breadcrumbs cleanup + close.
