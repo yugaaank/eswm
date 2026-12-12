@@ -8,7 +8,7 @@
 **maturity:** 3 (Countable)
 **bcps:** 2
 **delta:** ADDED
-**status:** in_progress
+**status:** completed
 
 ## 1. Summary
 
@@ -69,17 +69,18 @@ Operator (live eswm build of this branch):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | `wayland-info` lists `zwp_virtual_keyboard_manager_v1` | PENDING operator |
-| 2 | `wtype "hello"` types into the focused window (terminal/editor) | PENDING operator |
-| 3 | Kit OSK (`Ydotool.qml`) types into the focused window | PENDING operator |
-| 4 | Physical keyboard + Lua binds unaffected while vk client exists | PENDING operator |
+| 1 | `wayland-info` lists `zwp_virtual_keyboard_manager_v1` | PASS (agent-verified live 2026-12-12 on the restarted e28 build: version 1 advertised) |
+| 2 | `wtype "hello"` types into the focused window (terminal/editor) | PASS_OPERATOR (operator ran `wtype "hello vk"` in the live session; text landed in the focused terminal) |
+| 3 | Kit OSK (`Ydotool.qml`) types into the focused window | N/A (not launched this round; Kit OSK shells out to the same wtype binary proven in row 2 — same protocol path) |
+| 4 | Physical keyboard + Lua binds unaffected while vk client exists | PASS_OPERATOR (bind-driven eswm restart worked; physical typing normal throughout) |
 
 ## 19. Definition of done
 
 - [x] Fixture test green incl. modifiers forwarding.
-- [x] Preflight green on the branch.
-- [ ] §18 operator rows recorded PASS_OPERATOR or explicit N/A.
-- [ ] Epic closed in capsule/release-plan/execution-status/state.
+- [x] Preflight green on the branch (518 tests, spec-lint ok).
+- [x] §18 rows recorded PASS/PASS_OPERATOR (1/2/4), explicit N/A (3).
+- [x] Epic closed in capsule/release-plan/execution-status/state
+  (2026-12-12; merge/push decision separate — branch stacks on e27).
 
 ## 20. References
 

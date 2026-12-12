@@ -1,6 +1,6 @@
 active_flow: build_epic
-active_epic_id: e28
-active_story_id: e28s01
+active_epic_id: null
+active_story_id: null
 active_bug_id: null
 release:
   target_version: null
@@ -20,9 +20,9 @@ gates:
   audit: PASS
   security_review: PASS
 epic_cycle:
-  current_step: 5
-  next_skill: verify-work
-  completed_steps: [1, 2, 3, 4]
+  current_step: 8
+  next_skill: release-branch
+  completed_steps: [1, 2, 3, 4, 5, 6, 7]
 bug_cycle:
   current_step: null
   completed_steps: [1, 2, 3, 4, 5]
@@ -116,6 +116,10 @@ handoff:
   next_skill: survey-context
   last_bug: "BUG-2026-11-28T224500-PORTAL-BROKER-ENV FIXED AND LANDED 2026-11-29: durable stale-broker reconciliation merged locally into main as 9840390 after local gates green (357 tests, clippy, build, spec-lint, sweep verifier, diff check), audit PASS, dual-blind review PASS 4/5, UAT row 11 PASS_OPERATOR. Push authorized without CI watch; release.ci_verified stays false."
 decisions:
+  - story: e28s01
+    note: "E28S01 OPERATOR UAT PASS + EPIC E28 CLOSED 2026-12-12 (branch e28-virtual-keyboard, stacked on e27): agent-verified live wayland-info lists zwp_virtual_keyboard_manager_v1 v1 on the restarted e28 build; operator wtype 'hello vk' typed into focused terminal; Kit OSK row explicit N/A (same wtype mechanism); physical keys/binds PASS. Modifiers-forwarding coverage added (9797a20, green as-is). Capsule retro-fit + ledgers closed (e408967 + close-out docs). Audit: registration-only diff, permissive-filter risk accepted in story section 5. Merge/push pending operator word: branch stacks on unmerged e27 — options are push-as-is, cherry-pick vk commits onto main, or land e27 stack first."
+    verified_by: operator
+    added: "specs/epics/e28-virtual-keyboard/*, specs/release-plan.yaml, specs/execution-status.yaml, specs/state.yaml"
   - story: BUG-2026-12-12-HELIUM-TEARING
     note: "OPERATOR UAT PASS + CLOSED 2026-12-12: pixelation gone after full Helium restart. Round 3a miss found live: flags file lacked trailing newline so wrapper dropped --render-node-override (GPU process self-selected renderD129/NVIDIA; 4,044x BAD_MATCH in 5.5 min, 0 unimportable). Newline appended, override applied (renderD128), pixelation gone. Gate removal + panicdbg removal stand; bug closed in doc + registry. Everything committed (nested tacit/ repo excluded), merged to main and pushed per operator instruction; see git for final hash."
     verified_by: operator

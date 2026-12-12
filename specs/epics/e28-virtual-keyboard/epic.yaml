@@ -1,7 +1,7 @@
 id: e28
 slug: virtual-keyboard
 title: "Virtual Keyboard (zwp_virtual_keyboard_manager_v1)"
-status: in_progress
+status: completed
 wsjf_rank: 27
 bcps_total: 2
 core_value: |
@@ -17,7 +17,7 @@ stories:
     title: "Advertise zwp_virtual_keyboard_manager_v1 (wtype/OSK typing)"
     bcps: 2
     delta: ADDED
-    status: in_progress
+    status: completed
     spec: e28s01-virtual-keyboard.md
     tasks: e28s01-tasks.yaml
 deferred: |
