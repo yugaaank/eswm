@@ -221,6 +221,11 @@ impl EventStream {
                 let hello = hello_frame();
                 for accepted in listener.incoming() {
                     let Ok(stream) = accepted else { continue };
+                    // BUG-2026-12-12-GAME-LAUNCH-HANG: broadcast runs on
+                    // the compositor thread (flush_events, before every
+                    // dispatch+render). A blocking subscriber socket
+                    // freezes the whole desktop when one reader stalls.
+                    let _ = stream.set_nonblocking(true);
                     let Ok(mut writer) = stream.try_clone() else { continue };
                     // Registered before hello, so reading hello proves the
                     // accept loop has this subscriber in its list.
@@ -234,9 +239,23 @@ impl EventStream {
     pub fn broadcast(&self, events: &[Event]) {
         let mut subscribers = self.subscribers.lock().unwrap();
         subscribers.retain_mut(|stream| {
-            events
-                .iter()
-                .all(|event| writeln!(stream, "{}", event.frame()).is_ok())
+            for event in events {
+                let mut line = event.frame();
+                line.push('\n');
+                match stream.write_all(line.as_bytes()) {
+                    Ok(()) => {}
+                    // Stalled reader: skip the rest of this round for
+                    // this subscriber but keep it registered — the
+                    // compositor thread must never sleep on socket
+                    // space (game-launch hang RCA). Anything else is a
+                    // dead peer and drops as before.
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        return true;
+                    }
+                    Err(_) => return false,
+                }
+            }
+            true
         });
     }
 
@@ -1008,6 +1027,66 @@ mod tests {
         bus.queue(EventKind::ConfigReloaded, json!({}));
         stream.broadcast(&bus.flush());
         assert_eq!(stream.subscriber_count(), 0);
+    }
+
+    #[test]
+    fn event_socket_broadcast_never_blocks_on_stalled_subscriber() {
+        // BUG-2026-12-12-GAME-LAUNCH-HANG: broadcast ran blocking
+        // writeln! on the compositor thread (flush_events, before
+        // every dispatch+render). One subscriber that stopped
+        // reading froze the whole desktop at game launch.
+        let path = TempSocket::new("stalled");
+        let stream = EventStream::start_at(path.0.clone()).expect("bind event socket");
+        let (_client, mut reader) = client(&path.0); // never reads past hello
+        let _hello = read_line(&mut reader); // hello implies registration
+        {
+            use std::os::fd::{AsFd, AsRawFd};
+            let rcvbuf: libc::c_int = 4096;
+            let rc = unsafe {
+                libc::setsockopt(
+                    _client.as_fd().as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVBUF,
+                    &raw const rcvbuf as *const _,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc, 0, "setsockopt client SO_RCVBUF");
+        }
+        {
+            use std::os::fd::{AsFd, AsRawFd};
+            let subs = stream.subscribers.lock().unwrap();
+            assert_eq!(subs.len(), 1, "subscriber registered");
+            let sndbuf: libc::c_int = 4096;
+            let rc = unsafe {
+                libc::setsockopt(
+                    subs[0].as_fd().as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    &raw const sndbuf as *const _,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc, 0, "setsockopt SO_SNDBUF");
+        }
+        let stream2 = stream.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bus = EventBus::default();
+            for i in 0..2000u64 {
+                // Window* kinds dedupe by entity id; Ready would coalesce
+                // all 2000 into one frame and never fill the pipe.
+                bus.queue(
+                    EventKind::WindowActive,
+                    json!({"id": i, "pad": "x".repeat(200)}),
+                );
+            }
+            stream2.broadcast(&bus.flush());
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("broadcast must not block on a stalled subscriber");
+        assert_eq!(stream.subscriber_count(), 1, "stalled subscriber kept, not dropped");
     }
 
     #[test]
