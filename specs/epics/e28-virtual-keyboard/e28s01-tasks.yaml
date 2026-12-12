@@ -1,0 +1,51 @@
+spec: specs/epics/e28-virtual-keyboard/e28s01-virtual-keyboard.md
+story_id: e28s01
+title: 'Advertise zwp_virtual_keyboard_manager_v1 (wtype/OSK typing)'
+bcps: 2
+status: in_progress
+tasks:
+- id: e28s01t1
+  description: 'RED: fixture binds zwp_virtual_keyboard_manager_v1 + wl_keyboard key recording; virtual_keyboard_types_into_focused_window commits a toplevel, takes focus, sends keymap memfd + KEY_A press/release and must see both on wl_keyboard (fails: no global advertised)'
+  verify: cargo test --bin eswm virtual_keyboard_types_into_focused_window
+  risk: P2
+  security: 'permissive local-client filter accepted (see story section 5)'
+  status: passing
+  allure:
+    severity: normal
+    categories: [e28-virtual-keyboard, virtual-keyboard, tdd-red]
+- id: e28s01t2
+  description: 'GREEN: VirtualKeyboardManagerState registered in new_state (permissive filter, session-lock posture) + delegate_virtual_keyboard_manager!(State); smithay forwards key/modifiers/keymap to the focused seat keyboard'
+  verify: 'cargo test --bin eswm virtual_keyboard_types_into_focused_window && cargo clippy --all-targets'
+  risk: P2
+  security: 'permissive local-client filter accepted (see story section 5)'
+  status: passing
+  allure:
+    severity: normal
+    categories: [e28-virtual-keyboard, virtual-keyboard, tdd-green]
+- id: e28s01t3
+  description: 'GREEN: modifiers coverage — extend fixture with depressed-mask recording; test sends Shift (mask bit 0) via vk.modifiers before KEY_A and asserts the mask reaches the focused wl_keyboard (wtype raises shifted keys this way)'
+  verify: cargo test --bin eswm virtual_keyboard_types_into_focused_window
+  risk: P2
+  security: none
+  status: passing
+  allure:
+    severity: normal
+    categories: [e28-virtual-keyboard, virtual-keyboard, modifiers]
+- id: e28s01t4
+  description: 'OPERATOR UAT: wayland-info lists zwp_virtual_keyboard_manager_v1; wtype types into focused window; Kit OSK types; physical keyboard + Lua binds unaffected. Follow story section 18'
+  verify: 'verify-script: specs/epics/e28-virtual-keyboard/e28s01-virtual-keyboard.md §18'
+  risk: P2
+  security: 'permissive local-client filter accepted (see story section 5)'
+  status: pending
+  allure:
+    severity: normal
+    categories: [e28-virtual-keyboard, virtual-keyboard, uat]
+- id: e28s01t5
+  description: 'Full preflight on the branch: clippy, all inline tests and build'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build'
+  risk: P2
+  security: none
+  status: pending
+  allure:
+    severity: normal
+    categories: [e28-virtual-keyboard, virtual-keyboard, preflight]

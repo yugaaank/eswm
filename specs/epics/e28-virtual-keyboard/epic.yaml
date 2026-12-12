@@ -1,0 +1,28 @@
+id: e28
+slug: virtual-keyboard
+title: "Virtual Keyboard (zwp_virtual_keyboard_manager_v1)"
+status: in_progress
+wsjf_rank: 27
+bcps_total: 2
+core_value: |
+  OSK/automation typing works: advertise
+  zwp_virtual_keyboard_manager_v1 so wtype and Kit's on-screen
+  keyboard (services/Ydotool.qml) can send keymap/key/modifiers
+  events into the focused window, exactly as on wlroots
+  compositors. Smithay stores the client's keymap per seat and
+  forwards to the focused wl_keyboard; eswm adds registration
+  only, no input-path wiring.
+stories:
+  - id: e28s01
+    title: "Advertise zwp_virtual_keyboard_manager_v1 (wtype/OSK typing)"
+    bcps: 2
+    delta: ADDED
+    status: in_progress
+    spec: e28s01-virtual-keyboard.md
+    tasks: e28s01-tasks.yaml
+deferred: |
+  zwp_virtual_pointer_v1 (remote pointer injection) is a separate
+  protocol and a separate decision. Permission gating beyond the
+  permissive local-client filter (same posture as session lock)
+  is not planned: the protocol has no permission model and wtype
+  is a local user tool by design.

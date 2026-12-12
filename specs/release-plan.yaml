@@ -310,3 +310,17 @@ epics:
       manager, so portal-wlr and other ext-aware clients can
       enumerate windows for per-window screen sharing. Deferred:
       ext-image-capture-source window capture, native picker dialog.
+
+  - id: e28
+    slug: virtual-keyboard
+    title: "Virtual Keyboard (zwp_virtual_keyboard_manager_v1)"
+    wsjf_rank: 27
+    status: in_progress
+    stories: []
+    description: |
+      Advertise zwp_virtual_keyboard_manager_v1 so wtype and Kit's
+      on-screen keyboard can type into the focused window; smithay
+      forwards keymap/key/modifiers to the focused seat keyboard
+      (registration only, no eswm input wiring). Deferred:
+      zwp_virtual_pointer_v1, permission gating beyond the
+      permissive local-client filter.
