@@ -65,6 +65,13 @@ es.dsp.set_shadow_color(0, 0, 0, 150)              -- RGBA; alpha = peak edge op
 es.dsp.set_window_opacity_active(1.0)              -- focused window alpha; <1 makes active windows translucent too
 es.dsp.set_window_opacity_inactive(1.0)            -- unfocused window alpha; <1 dims inactive windows
 es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders; 0 = flat (titlebars are flat regardless)
+-- Window animation timing (ms) and pop-in scales; defaults shown. Open/close
+-- ride the Hyprland emphasizedDecel curve (front-loaded, snappy), moves too;
+-- workspace slides use menu_decel. The opening pop-in scale rides an
+-- overshooting bezier, so windows pass just past full size and settle.
+-- es.config { animation = { open_ms = 333, close_ms = 320, move_ms = 294,
+--   workspace_ms = 167, popin_open = 0.80, popin_close = 0.80 } }
+-- Closing rides the opening overshoot curve time-reversed: swell, then pop-out.
 es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px for dimmed inactive windows; 0 = off
 -- es.dsp.set_blur_app_ids({ "Alacritty" })        -- apps that always frost, even focused
 -- Liquid glass optics over the frost (all identity by default):
@@ -77,6 +84,14 @@ es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px
 --   fresnel = 0.3, specular = 0.4, tint = { 136, 153, 170, 17 } } },
 --   glass_apps = { ["kitty"] = "clear" },
 --   glass_layers = { ["waybar"] = "clear" } }
+-- glass_layers entries are namespace families: "quickshell" frosts the
+-- bare namespace and every quickshell:* descendant (colon fence), an
+-- exact entry wins over its family. The built-in "frost" preset is
+-- plain blur with identity optics — gaussian frost, nothing staged.
+-- Layer glass needs set_backdrop_blur > 0 and captures its snapshot
+-- even with no window open, so a bare desktop frosts its shell too:
+-- es.dsp.set_backdrop_blur(24)
+-- es.config { glass_layers = { ["quickshell"] = "frost" } }
 -- Layer surfaces (bars/panels) share this shadow, except skip-listed
 -- namespaces (their visible shape is a pill, not the rect). An entry
 -- skips its whole family (entry and entry:...). Replace via es.config;

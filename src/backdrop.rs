@@ -53,6 +53,97 @@ pub fn window_backdrop_blur_gates_on_config(
         && (blur_app_ids.iter().any(|listed| listed == app_id) || effective_opacity < 1.0)
 }
 
+/// The resolved glass for a layer namespace (e22s03 family lookup):
+/// an exact entry wins, otherwise the longest family entry —
+/// `quickshell` covers the bare namespace and every `quickshell:...`
+/// descendant, the same colon fence as `layer_shadow_skipped`. One
+/// config line frosts a whole shell; `quickshellian` keeps its
+/// sharp edges and its dignity, unfrosted.
+pub fn layer_glass_for_namespace<'a>(
+    namespace: &str,
+    resolved: &'a std::collections::HashMap<String, GlassSettings>,
+) -> Option<&'a GlassSettings> {
+    if let Some(exact) = resolved.get(namespace) {
+        return Some(exact);
+    }
+    resolved
+        .iter()
+        .filter(|(entry, _)| {
+            namespace
+                .strip_prefix(entry.as_str())
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+        .max_by_key(|(entry, _)| entry.len())
+        .map(|(_, glass)| glass)
+}
+
+/// Whether the shared backdrop snapshot is worth capturing this
+/// frame: a placed window wants frost, or a layer surface wants
+/// glass. Layer-only frames (bare desktop, kit shell up, no window
+/// yet) capture too — before this, the first window was the
+/// gatekeeper of all frost, and desktops without one stayed sharp.
+pub fn backdrop_capture_wanted(window_eligible: bool, layer_glass_wanted: bool) -> bool {
+    window_eligible || layer_glass_wanted
+}
+
+/// Bounding hull of a wl_surface input region's Add rects, in
+/// surface-local logical coords (BUG-2026-12-11-LAYER-GLASS-INPUT-CLIP).
+/// Subtract rects are ignored: the hull is the conservative union,
+/// holes and all — the glass quad it clips to may frost a hole's
+/// worth of nothing, but never a drawn pixel's worth of less.
+pub fn input_region_bounds(
+    rects: &[(smithay::wayland::compositor::RectangleKind, Rectangle<i32, Logical>)],
+) -> Option<Rectangle<i32, Logical>> {
+    use smithay::wayland::compositor::RectangleKind;
+    let mut hull: Option<Rectangle<i32, Logical>> = None;
+    for (kind, rect) in rects {
+        if !matches!(*kind, RectangleKind::Add) {
+            continue;
+        }
+        hull = Some(match hull {
+            None => *rect,
+            Some(h) => {
+                let x0 = h.loc.x.min(rect.loc.x);
+                let y0 = h.loc.y.min(rect.loc.y);
+                let x1 = (h.loc.x + h.size.w).max(rect.loc.x + rect.size.w);
+                let y1 = (h.loc.y + h.size.h).max(rect.loc.y + rect.size.h);
+                Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
+            }
+        });
+    }
+    hull
+}
+
+/// The glass rect for a layer surface, clipped to where it draws
+/// (`input_bounds`, surface-local, translated by `surface_loc`).
+/// No input bounds (client set no mask: the whole surface is
+/// sensitive) keeps the band rect as-is; an empty intersection
+/// frosts nothing. Container hosts — a small widget floating in a
+/// fixed transparent window — frost their widget, not their sea.
+pub fn clipped_layer_glass_rect(
+    glass_rect: crate::wm::Rect,
+    surface_loc: Point<i32, Logical>,
+    input_bounds: Option<Rectangle<i32, Logical>>,
+) -> Option<crate::wm::Rect> {
+    let Some(bounds) = input_bounds else {
+        return Some(glass_rect);
+    };
+    let band = Rectangle::new(
+        (glass_rect.x, glass_rect.y).into(),
+        (glass_rect.width as i32, glass_rect.height as i32).into(),
+    );
+    let drawn = Rectangle::new(
+        (bounds.loc.x + surface_loc.x, bounds.loc.y + surface_loc.y).into(),
+        bounds.size,
+    );
+    band.intersection(drawn).map(|r| crate::wm::Rect {
+        x: r.loc.x,
+        y: r.loc.y,
+        width: r.size.w.max(0) as u32,
+        height: r.size.h.max(0) as u32,
+    })
+}
+
 /// Snapshot texture dimensions for a `width`×`height` surface at
 /// `downscale`: ceil-divided, never zero, downscale < 1 means 1.
 pub fn backdrop_texture_size(width: u32, height: u32, downscale: i32) -> (u32, u32) {
@@ -490,6 +581,132 @@ mod tests {
         assert!(!window_backdrop_blur_gates_on_config(true, 1.0, 0.7, 24.0, "term", &listed));
         // List matching is exact.
         assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 1.0, 24.0, "Alacritty2", &listed));
+    }
+
+    #[test]
+    fn layer_glass_for_namespace_matches_family_with_colon_fence() {
+        let frost = GlassSettings::default();
+        let resolved: std::collections::HashMap<String, GlassSettings> =
+            [("quickshell".to_string(), frost)].into_iter().collect();
+        // Exact family name and every descendant frost alike.
+        assert_eq!(
+            layer_glass_for_namespace("quickshell", &resolved),
+            Some(&frost)
+        );
+        assert_eq!(
+            layer_glass_for_namespace("quickshell:island", &resolved),
+            Some(&frost)
+        );
+        assert_eq!(
+            layer_glass_for_namespace("quickshell:island:away", &resolved),
+            Some(&frost)
+        );
+        // The colon is the fence: a longer word sharing the prefix
+        // does not wear the family's frost.
+        assert_eq!(layer_glass_for_namespace("quickshellian", &resolved), None);
+        assert_eq!(layer_glass_for_namespace("myquickshell:x", &resolved), None);
+        assert_eq!(layer_glass_for_namespace("waybar", &resolved), None);
+        let empty: std::collections::HashMap<String, GlassSettings> =
+            std::collections::HashMap::new();
+        assert_eq!(layer_glass_for_namespace("quickshell:island", &empty), None);
+    }
+
+    #[test]
+    fn layer_glass_for_namespace_prefers_exact_then_longest_family() {
+        let family = GlassSettings::default();
+        let island = GlassSettings {
+            brightness: 0.5,
+            ..Default::default()
+        };
+        let resolved: std::collections::HashMap<String, GlassSettings> = [
+            ("quickshell".to_string(), family),
+            ("quickshell:island".to_string(), island),
+        ]
+        .into_iter()
+        .collect();
+        // Exact beats family; family beats nothing; the longest
+        // matching family wins for deeper descendants.
+        assert_eq!(
+            layer_glass_for_namespace("quickshell:island", &resolved),
+            Some(&island)
+        );
+        assert_eq!(
+            layer_glass_for_namespace("quickshell:dock", &resolved),
+            Some(&family)
+        );
+        assert_eq!(
+            layer_glass_for_namespace("quickshell:island:away", &resolved),
+            Some(&island)
+        );
+    }
+
+    #[test]
+    fn input_region_bounds_unions_add_rects() {
+        use smithay::wayland::compositor::RectangleKind;
+        let rects = vec![
+            (
+                RectangleKind::Add,
+                Rectangle::new((10, 20).into(), (100, 30).into()),
+            ),
+            (
+                RectangleKind::Add,
+                Rectangle::new((50, 5).into(), (80, 40).into()),
+            ),
+            (
+                RectangleKind::Subtract,
+                Rectangle::new((0, 0).into(), (500, 500).into()),
+            ),
+        ];
+        assert_eq!(
+            input_region_bounds(&rects),
+            Some(Rectangle::new((10, 5).into(), (120, 45).into()))
+        );
+        assert_eq!(input_region_bounds(&[]), None);
+        assert_eq!(
+            input_region_bounds(&[(
+                RectangleKind::Subtract,
+                Rectangle::new((0, 0).into(), (10, 10).into()),
+            )]),
+            None,
+            "subtract-only hulls nothing"
+        );
+    }
+
+    #[test]
+    fn clipped_layer_glass_rect_follows_the_drawn_area() {
+        // The island shape: 860x540 host at top-center, chip (input
+        // mask) a 300x34 strip in its middle.
+        let host = crate::wm::Rect {
+            x: 530,
+            y: 0,
+            width: 860,
+            height: 540,
+        };
+        let chip = Rectangle::new((280, 0).into(), (300, 34).into());
+        assert_eq!(
+            clipped_layer_glass_rect(host, (530, 0).into(), Some(chip)),
+            Some(crate::wm::Rect {
+                x: 810,
+                y: 0,
+                width: 300,
+                height: 34,
+            })
+        );
+        // No mask set: the whole surface is sensitive, frost as today.
+        assert_eq!(clipped_layer_glass_rect(host, (530, 0).into(), None), Some(host));
+        // Mask outside the band rect: nothing drawn, nothing frosted.
+        let away = Rectangle::new((0, 600).into(), (100, 100).into());
+        assert_eq!(clipped_layer_glass_rect(host, (530, 0).into(), Some(away)), None);
+    }
+
+    #[test]
+    fn backdrop_capture_wanted_includes_layer_only_frames() {
+        // Windows were the only reason to capture; a bare desktop
+        // whose layers want glass must capture too.
+        assert!(backdrop_capture_wanted(true, false));
+        assert!(backdrop_capture_wanted(false, true));
+        assert!(backdrop_capture_wanted(true, true));
+        assert!(!backdrop_capture_wanted(false, false));
     }
 
     #[test]

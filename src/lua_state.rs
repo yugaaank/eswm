@@ -133,6 +133,9 @@ pub struct GlassSettings {
     pub bevel: f64,
     /// Degrees clockwise from the top.
     pub bevel_angle: f64,
+    /// Layer-glass quad corner radius in px (windows take their frame
+    /// corners instead). 0 = square.
+    pub corner_radius: f64,
 }
 
 impl Default for GlassSettings {
@@ -156,6 +159,7 @@ impl Default for GlassSettings {
             xray: false,
             bevel: 0.0,
             bevel_angle: 315.0,
+            corner_radius: 0.0,
         }
     }
 }
@@ -196,6 +200,7 @@ pub fn resolve_glass_preset(
         xray: config.glass_xray,
         bevel: config.glass_bevel as f64,
         bevel_angle: config.glass_bevel_angle as f64,
+        corner_radius: 0.0,
     };
     let theme = config.glass_theme;
     for preset in glass_preset_chain(config, preset_name) {
@@ -304,6 +309,9 @@ fn apply_glass_values(out: &mut GlassSettings, values: &crate::wm::GlassValues) 
     }
     if let Some(v) = values.bevel_angle {
         out.bevel_angle = v as f64;
+    }
+    if let Some(v) = values.corner_radius {
+        out.corner_radius = v as f64;
     }
 }
 
@@ -751,6 +759,12 @@ struct ConfigValues {
     backdrop_blur: Option<f64>,
     blur_app_ids: Option<Vec<String>>,
     window_opacity_active: Option<f64>,
+    anim_open_ms: Option<u64>,
+    anim_close_ms: Option<u64>,
+    anim_move_ms: Option<u64>,
+    anim_workspace_ms: Option<u64>,
+    anim_popin_open: Option<f64>,
+    anim_popin_close: Option<f64>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -761,6 +775,7 @@ const CONFIG_KEYS: &[&str] = &[
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
+    "animation",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -822,6 +837,7 @@ const GLASS_VALUE_KEYS: &[&str] = &[
     "tint", "brightness", "contrast", "saturation", "vibrancy", "adaptive_dim",
     "adaptive_boost", "noise", "fresnel", "specular", "specular_angle", "chromatic",
     "refraction", "refraction_spread", "self_sample", "xray", "bevel", "bevel_angle",
+    "corner_radius",
 ];
 
 /// Optional glass values from one table (e22s03): theme variants and
@@ -879,6 +895,7 @@ fn parse_glass_values(
             }
             a.map(|v| v as f32)
         },
+        corner_radius: bounded("corner_radius", 0.0, 512.0)?,
     })
 }
 
@@ -1337,6 +1354,46 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         }
         values.touchpad_flip_x = config_bool(&touchpad, "flip_x")?;
         values.touchpad_flip_y = config_bool(&touchpad, "flip_y")?;
+    }
+
+    if let Some(animation) = config_table_field(table, "animation")? {
+        check_config_keys(
+            &animation,
+            &["open_ms", "close_ms", "move_ms", "workspace_ms", "popin_open", "popin_close"],
+            "animation.",
+        )?;
+        values.anim_open_ms = config_uint(&animation, "open_ms")?.map(|v| v as u64);
+        values.anim_close_ms = config_uint(&animation, "close_ms")?.map(|v| v as u64);
+        values.anim_move_ms = config_uint(&animation, "move_ms")?.map(|v| v as u64);
+        values.anim_workspace_ms = config_uint(&animation, "workspace_ms")?.map(|v| v as u64);
+        for (key, value) in [
+            ("animation.open_ms", values.anim_open_ms),
+            ("animation.close_ms", values.anim_close_ms),
+            ("animation.move_ms", values.anim_move_ms),
+            ("animation.workspace_ms", values.anim_workspace_ms),
+        ] {
+            if let Some(v) = value
+                && !(1..=2000).contains(&v)
+            {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key '{key}': {v} is outside 1..=2000"
+                )));
+            }
+        }
+        values.anim_popin_open = config_number(&animation, "popin_open")?;
+        values.anim_popin_close = config_number(&animation, "popin_close")?;
+        for (key, value) in [
+            ("animation.popin_open", values.anim_popin_open),
+            ("animation.popin_close", values.anim_popin_close),
+        ] {
+            if let Some(v) = value
+                && !(0.1..=1.0).contains(&v)
+            {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "config key '{key}': {v} is outside 0.1..=1.0"
+                )));
+            }
+        }
     }
 
     if let Some(pointer) = config_table_field(table, "pointer")? {
@@ -1847,6 +1904,25 @@ fn apply_config_values(
     if let Some(v) = values.touchpad_flip_y { cfg.touchpad_flip_y = Some(v); }
     if let Some(v) = values.devices { cfg.devices = v; }
     if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
+    // Window animation timing/scale: merge the provided fields onto the
+    // live config. Running motions keep their snapshotted values; only
+    // transitions started after this reload see the new numbers.
+    if values.anim_open_ms.is_some()
+        || values.anim_close_ms.is_some()
+        || values.anim_move_ms.is_some()
+        || values.anim_workspace_ms.is_some()
+        || values.anim_popin_open.is_some()
+        || values.anim_popin_close.is_some()
+    {
+        let mut anim = crate::anim::anim_config();
+        if let Some(v) = values.anim_open_ms { anim.open_ms = v; }
+        if let Some(v) = values.anim_close_ms { anim.close_ms = v; }
+        if let Some(v) = values.anim_move_ms { anim.move_ms = v; }
+        if let Some(v) = values.anim_workspace_ms { anim.workspace_ms = v; }
+        if let Some(v) = values.anim_popin_open { anim.popin_open = v as f32; }
+        if let Some(v) = values.anim_popin_close { anim.popin_close = v as f32; }
+        crate::anim::set_anim_config(anim);
+    }
     Ok(())
 }
 
@@ -3251,6 +3327,59 @@ mod tests {
     }
 
     #[test]
+    fn config_animation_validates_and_applies() {
+        let (lua, _keybinds, _input_config, _decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"es.config {
+                animation = {
+                    open_ms = 333, close_ms = 320, move_ms = 294, workspace_ms = 167,
+                    popin_open = 0.80, popin_close = 0.80,
+                },
+            }"#,
+        )
+        .exec()
+        .expect("animation config must apply");
+        {
+            let cfg = crate::anim::anim_config();
+            assert_eq!(cfg.open_ms, 333);
+            assert_eq!(cfg.close_ms, 320);
+            assert_eq!(cfg.move_ms, 294);
+            assert_eq!(cfg.workspace_ms, 167);
+            assert_eq!(cfg.popin_open, 0.80);
+            assert_eq!(cfg.popin_close, 0.80);
+        }
+
+        // A partial block merges onto the live values, it does not reset them.
+        lua.load(r#"es.config { animation = { move_ms = 200 } }"#)
+            .exec()
+            .expect("partial animation config must apply");
+        assert_eq!(crate::anim::anim_config().move_ms, 200);
+        assert_eq!(crate::anim::anim_config().open_ms, 333);
+
+        for (source, key) in [
+            (r#"es.config { animation = { open_ms = 0 } }"#, "open_ms"),
+            (r#"es.config { animation = { popin_open = 2.0 } }"#, "popin_open"),
+            (r#"es.config { animation = { bogus = 1 } }"#, "bogus"),
+        ] {
+            let err = lua
+                .load(source)
+                .exec()
+                .expect_err(&format!("expected rejection: {source}"));
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
+        }
+        assert_eq!(
+            crate::anim::anim_config().move_ms,
+            200,
+            "rejected reloads change nothing"
+        );
+
+        crate::anim::set_anim_config(crate::anim::AnimConfig::default());
+    }
+
+    #[test]
     fn config_pointer_touchpad_validates_and_applies() {
         let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
         lua.load(
@@ -3558,6 +3687,19 @@ mod tests {
             lua.load(r#"es.dsp.set_glass_fresnel(9.0)"#).exec().is_err(),
             "dsp fresnel enforces the same range"
         );
+    }
+
+    #[test]
+    fn builtin_frost_preset_is_plain_with_drawer_corners() {
+        let dec = DecorationConfig::standard();
+        let frost = resolve_glass_preset(&dec, Some("frost"));
+        // Identity optics: the gaussian does all the talking...
+        assert_eq!(frost.refraction, 0.0);
+        assert_eq!(frost.fresnel, 0.0);
+        assert_eq!(frost.bevel, 0.0);
+        // ...but the quad corners match the kit drawers' 30px token,
+        // so frost stops squaring off behind rounded surfaces.
+        assert_eq!(frost.corner_radius, 30.0);
     }
 
     // e22s03 — resolution order: defaults < preset chain (shared) <

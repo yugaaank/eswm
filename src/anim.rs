@@ -1,20 +1,68 @@
-// Fixed animation clock and interpolation helpers for e15. One duration keeps
-// open/close, geometry and workspace transitions on the same visual beat.
+// Animation clock and interpolation helpers for e15. Durations and pop-in
+// scales come from `AnimConfig` (defaults mirror the Hyprland setup in
+// ~/.config/hypr/port/hyprland/general.lua + port/tacit/general.lua;
+// `es.config { animation = {...} }` overrides them). Motions snapshot the
+// duration (and pop-in scale) in force when they start, so a config reload
+// mid-flight never changes a transition already on screen.
 // The interpolation helpers are called by later e15 renderer work; until then
 // the allowance keeps a shared API from looking like dead weight.
 #![allow(dead_code)]
 
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::wm::Rect;
 
-/// Fixed first-pass animation duration in milliseconds. No Lua or JSON config
-/// exists on purpose; this pass proves the shape before adding settings.
-pub const ANIM_DURATION_MS: u64 = 150;
+/// Animation durations (ms) and pop-in scales, one entry per Hyprland leaf:
+/// `open` = windowsIn/fadeIn (speed 3 -> 1000/3 ms, popin 80%), `move` =
+/// windowsMove (tacit speed 3.4 -> 294 ms), `workspace` = workspaces (tacit
+/// speed 6 -> 167 ms). Hyprland speed converts as duration_ms = 1000 / speed.
+/// `close` departs from the Hyprland windowsOut port (speed 2, popin 90%) at
+/// the user's request: a shorter 320 ms pop-out to 80% on the time-reversed
+/// expressive curve, mirroring the opening bounce.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnimConfig {
+    pub open_ms: u64,
+    pub close_ms: u64,
+    pub move_ms: u64,
+    pub workspace_ms: u64,
+    pub popin_open: f32,
+    pub popin_close: f32,
+}
 
-/// The fixed animation duration as a `Duration`.
+impl Default for AnimConfig {
+    fn default() -> Self {
+        Self {
+            open_ms: 333,
+            close_ms: 320,
+            move_ms: 294,
+            workspace_ms: 167,
+            popin_open: 0.80,
+            popin_close: 0.80,
+        }
+    }
+}
+
+static ANIM_CONFIG: OnceLock<RwLock<AnimConfig>> = OnceLock::new();
+
+fn anim_config_store() -> &'static RwLock<AnimConfig> {
+    ANIM_CONFIG.get_or_init(|| RwLock::new(AnimConfig::default()))
+}
+
+/// The animation config currently in force. Motions snapshot what they need
+/// from it at creation; this is the live value between reloads.
+pub fn anim_config() -> AnimConfig {
+    *anim_config_store().read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Replace the live animation config (called from `es.config` apply).
+pub fn set_anim_config(config: AnimConfig) {
+    *anim_config_store().write().unwrap_or_else(|e| e.into_inner()) = config;
+}
+
+/// The window-move duration as a `Duration` (geometry/maximize transitions).
 pub fn anim_duration() -> Duration {
-    Duration::from_millis(ANIM_DURATION_MS)
+    Duration::from_millis(anim_config().move_ms)
 }
 
 /// Clamp a normalized progress value into [0, 1]. Non-finite values fall back
@@ -87,11 +135,54 @@ pub fn almost_linear(t: f32) -> f32 {
     cubic_bezier(0.5, 0.5, 0.75, 1.0, t)
 }
 
-/// Progress from `start` to `now` over the fixed duration. A `now` before
-/// `start` is a clock mismatch, not a negative animation, so it reads as 0.
-pub fn progress(start: Instant, now: Instant) -> f32 {
+/// Hyprland `emphasizedDecel`: bezier `(0.05, 0.7, 0.1, 1)`. Front-loaded:
+/// ~62% of the travel is done by t=0.1, ~95% by t=0.5 — the snappy decel
+/// behind windowsIn/fadeIn/windowsMove in the Hyprland setup.
+pub fn emphasized_decel(t: f32) -> f32 {
+    cubic_bezier(0.05, 0.7, 0.1, 1.0, t)
+}
+
+/// Hyprland `menu_decel`: bezier `(0.1, 1, 0, 1)`. Even more front-loaded;
+/// drives workspace slides.
+pub fn menu_decel(t: f32) -> f32 {
+    cubic_bezier(0.1, 1.0, 0.0, 1.0, t)
+}
+
+/// Hyprland `expressiveDefaultSpatial` (tacit's `islandOvershoot`):
+/// bezier `(0.38, 1.21, 0.22, 1)`. Overshoots past 1.0 mid-flight (peak
+/// ~1.014) before settling — a slight bounce when used for pop-in scale.
+pub fn expressive_default_spatial(t: f32) -> f32 {
+    cubic_bezier(0.38, 1.21, 0.22, 1.0, t)
+}
+
+/// Time-reversed `expressive_default_spatial` for closing: starts at 0,
+/// dips slightly negative mid-flight (the reverse of the opening overshoot
+/// — a closing window swells a touch past full size), then rises to 1 with
+/// the shrink/fade accelerating into the exit. No long faint tail.
+pub fn expressive_reverse(t: f32) -> f32 {
+    1.0 - expressive_default_spatial(1.0 - linear(t))
+}
+
+/// Progress from `start` to `now` over `duration_ms` milliseconds. A `now`
+/// before `start` is a clock mismatch, not a negative animation, so it reads
+/// as 0. A zero duration is clamped to 1 ms so progress can never divide by
+/// zero into a non-finite value `linear` would read as "not started".
+pub fn progress_ms(start: Instant, now: Instant, duration_ms: u64) -> f32 {
     let elapsed = now.saturating_duration_since(start);
-    linear(elapsed.as_secs_f32() * 1000.0 / ANIM_DURATION_MS as f32)
+    linear(elapsed.as_secs_f32() * 1000.0 / duration_ms.max(1) as f32)
+}
+
+/// Progress over the live window-move duration (geometry transitions).
+pub fn progress(start: Instant, now: Instant) -> f32 {
+    progress_ms(start, now, anim_config().move_ms)
+}
+
+/// Interpolation without the [0, 1] clamp `lerp_f32` applies: overshooting
+/// curves (pop-in scale) must be allowed past the endpoint. Non-finite
+/// progress falls back to `from`.
+pub fn lerp_unclamped(from: f32, to: f32, progress: f32) -> f32 {
+    let progress = if progress.is_finite() { progress } else { 0.0 };
+    from + (to - from) * progress
 }
 
 /// Linear interpolation between two `f32` values.
@@ -139,29 +230,43 @@ impl Lerp for Rect {
     }
 }
 
-/// One linear animation from `from` to `to`, starting at `start`.
+/// One animation from `from` to `to`, starting at `start`, over a duration
+/// snapshotted at creation. Values ride `emphasized_decel` (Hyprland's
+/// windowsMove curve): most of the travel happens up front, then it settles.
 #[derive(Clone, Copy, Debug)]
 pub struct Animation<T: Lerp> {
     pub start: Instant,
     pub from: T,
     pub to: T,
+    pub duration_ms: u64,
 }
 
 impl<T: Lerp> Animation<T> {
     pub fn new(from: T, to: T, start: Instant) -> Self {
-        Self { start, from, to }
+        Self::with_duration(from, to, start, anim_config().move_ms)
+    }
+
+    pub fn with_duration(from: T, to: T, start: Instant, duration_ms: u64) -> Self {
+        Self {
+            start,
+            from,
+            to,
+            duration_ms,
+        }
     }
 
     pub fn progress_at(&self, now: Instant) -> f32 {
-        progress(self.start, now)
+        progress_ms(self.start, now, self.duration_ms)
     }
 
     pub fn value_at(&self, now: Instant) -> T {
-        self.from.lerp(self.to, self.progress_at(now))
+        self.from
+            .lerp(self.to, emphasized_decel(self.progress_at(now)))
     }
 
-    /// True only after the fixed duration has elapsed. An animation that has
-    /// not started yet is not done — a clock skew is not a finished transition.
+    /// True only after the snapshotted duration has elapsed. An animation
+    /// that has not started yet is not done — a clock skew is not a finished
+    /// transition.
     pub fn is_done(&self, now: Instant) -> bool {
         self.progress_at(now) >= 1.0
     }
@@ -272,28 +377,45 @@ pub struct PresenceMotion {
     pub direction: Presence,
     pub kind: PresenceKind,
     pub start: Instant,
+    /// Duration snapshotted at creation (open_ms opening, close_ms closing).
+    pub duration_ms: u64,
+    /// Pop-in scale endpoint snapshotted at creation (popin_open/popin_close).
+    pub popin: f32,
 }
 
 impl PresenceMotion {
     pub fn new(direction: Presence, start: Instant) -> Self {
-        Self {
-            direction,
-            kind: PresenceKind::Fade,
-            start,
-        }
+        Self::sized(direction, PresenceKind::Fade, start)
     }
 
     /// A minimize/restore motion: vertical slide, no fade and no scale.
     pub fn new_slide(direction: Presence, start: Instant) -> Self {
+        Self::sized(direction, PresenceKind::SlideDown, start)
+    }
+
+    fn sized(direction: Presence, kind: PresenceKind, start: Instant) -> Self {
+        let cfg = anim_config();
+        let (duration_ms, popin) = match direction {
+            Presence::Opening => (cfg.open_ms, cfg.popin_open),
+            Presence::Closing => (cfg.close_ms, cfg.popin_close),
+        };
         Self {
             direction,
-            kind: PresenceKind::SlideDown,
+            kind,
             start,
+            duration_ms,
+            popin,
         }
     }
 
+    /// Override the snapshotted duration (tests pin their own clock).
+    pub fn with_duration(mut self, duration_ms: u64) -> Self {
+        self.duration_ms = duration_ms;
+        self
+    }
+
     pub fn progress_at(&self, now: Instant) -> f32 {
-        progress(self.start, now)
+        progress_ms(self.start, now, self.duration_ms)
     }
 
     pub fn is_done(&self, now: Instant) -> bool {
@@ -309,7 +431,9 @@ impl PresenceMotion {
 
     pub fn scale_at(&self, now: Instant) -> f32 {
         match self.kind {
-            PresenceKind::Fade => presence_scale(self.direction, self.progress_at(now)),
+            PresenceKind::Fade => {
+                presence_scale(self.direction, self.progress_at(now), self.popin)
+            }
             PresenceKind::SlideDown => slide_scale(self.direction, self.progress_at(now)),
         }
     }
@@ -331,22 +455,26 @@ impl PresenceMotion {
     }
 }
 
-/// Alpha for a presence transition at `progress`: opening fades in, closing
-/// fades out using Hyprland's `almostLinear` curve.
+/// Alpha for a presence transition at `progress`: opening fades in on
+/// Hyprland's `emphasizedDecel` (most of the fade lands up front); closing
+/// fades on the time-reversed expressive curve — fully opaque through the
+/// swell, then fading accelerating into the pop-out, with no ghost tail.
 pub fn presence_alpha(transition: Presence, progress: f32) -> f32 {
-    let p = almost_linear(progress);
     match transition {
-        Presence::Opening => lerp_f32(0.0, 1.0, p),
-        Presence::Closing => lerp_f32(1.0, 0.0, p),
+        Presence::Opening => lerp_f32(0.0, 1.0, emphasized_decel(progress)),
+        Presence::Closing => lerp_f32(1.0, 0.0, expressive_reverse(progress)),
     }
 }
 
-/// Scale for a presence transition at `progress`: Hyprland `popin 87%`
-/// (`0.87` at the visual endpoint, `1.0` when complete).
-pub fn presence_scale(transition: Presence, progress: f32) -> f32 {
+/// Scale for a presence transition at `progress` towards/at `popin`:
+/// opening rides `expressiveDefaultSpatial`, whose slight overshoot past
+/// 1.0 gives the pop-in its bounce; closing rides the same curve reversed
+/// — a slight swell past full size, then an accelerating shrink to `popin`
+/// that mirrors the opening pop.
+pub fn presence_scale(transition: Presence, progress: f32, popin: f32) -> f32 {
     match transition {
-        Presence::Opening => lerp_f32(0.87, 1.0, ease_out_quint(progress)),
-        Presence::Closing => lerp_f32(1.0, 0.87, linear(progress)),
+        Presence::Opening => lerp_unclamped(popin, 1.0, expressive_default_spatial(progress)),
+        Presence::Closing => lerp_unclamped(1.0, popin, expressive_reverse(progress)),
     }
 }
 
@@ -386,7 +514,7 @@ pub fn workspace_direction(from: usize, to: usize, total: usize) -> i32 {
 pub fn workspace_offsets(direction: i32, output_width: i32, progress: f32) -> (i32, i32) {
     let dir = if direction < 0 { -1 } else { 1 };
     let width = output_width.max(0);
-    let p = almost_linear(progress);
+    let p = menu_decel(progress);
     let outgoing = lerp_i32_clamped(0, -dir * width, p);
     let incoming = lerp_i32_clamped(dir * width, 0, p);
     (outgoing, incoming)
@@ -398,64 +526,145 @@ mod tests {
 
     #[test]
     fn linear_progress_endpoints() {
-        assert_eq!(ANIM_DURATION_MS, 150);
+        // Defaults mirror the Hyprland setup: speed -> ms is 1000 / speed
+        // (windowsIn 3, windowsMove 3.4, workspaces 6); closing is custom.
+        let cfg = AnimConfig::default();
+        assert_eq!(cfg.open_ms, 333);
+        assert_eq!(cfg.close_ms, 320);
+        assert_eq!(cfg.move_ms, 294);
+        assert_eq!(cfg.workspace_ms, 167);
+        assert_eq!(cfg.popin_open, 0.80);
+        assert_eq!(cfg.popin_close, 0.80);
 
         let start = Instant::now();
-        let half = start + anim_duration() / 2;
-        let full = start + anim_duration();
+        let half = start + Duration::from_millis(75);
+        let full = start + Duration::from_millis(150);
         let expired = full + Duration::from_secs(1);
 
         assert_eq!(linear(-1.0), 0.0);
         assert_eq!(linear(0.5), 0.5);
         assert_eq!(linear(2.0), 1.0);
 
-        assert_eq!(progress(start, start), 0.0);
-        assert_eq!(progress(start, half), 0.5);
-        assert_eq!(progress(start, full), 1.0);
-        assert_eq!(progress(start, expired), 1.0);
+        assert_eq!(progress_ms(start, start, 150), 0.0);
+        assert_eq!(progress_ms(start, half, 150), 0.5);
+        assert_eq!(progress_ms(start, full, 150), 1.0);
+        assert_eq!(progress_ms(start, expired, 150), 1.0);
+        assert_eq!(
+            progress_ms(start, full, 0),
+            1.0,
+            "a zero duration clamps to 1 ms instead of dividing by zero"
+        );
+    }
+
+    #[test]
+    fn hyprland_curves_shape() {
+        for curve in [emphasized_decel, menu_decel] as [fn(f32) -> f32; 2] {
+            assert_eq!(curve(0.0), 0.0);
+            assert_eq!(curve(1.0), 1.0);
+        }
+        // emphasizedDecel is front-loaded: most travel lands early.
+        assert!(emphasized_decel(0.1) > 0.6, "snappy head");
+        assert!(emphasized_decel(0.5) > 0.94);
+        // menu_decel is further ahead still.
+        assert!(menu_decel(0.5) > 0.98);
+        // expressiveDefaultSpatial overshoots just past 1.0, then settles.
+        assert_eq!(expressive_default_spatial(0.0), 0.0);
+        assert_eq!(expressive_default_spatial(1.0), 1.0);
+        assert!(expressive_default_spatial(0.5) > 1.0, "mid-flight overshoot");
+        for i in 0..=100 {
+            let v = expressive_default_spatial(i as f32 / 100.0);
+            assert!(v <= 1.02, "overshoot stays a little bounce, got {v}");
+        }
+        // Reversed for closing: 0 -> 1 overall, dipping just below 0
+        // mid-flight (the swell), never far.
+        assert_eq!(expressive_reverse(0.0), 0.0);
+        assert_eq!(expressive_reverse(1.0), 1.0);
+        assert!(expressive_reverse(0.5) < 0.0, "mid-flight swell");
+        for i in 0..=100 {
+            let v = expressive_reverse(i as f32 / 100.0);
+            assert!(v >= -0.02, "swell stays a little bounce, got {v}");
+        }
+    }
+
+    #[test]
+    fn anim_config_set_and_get() {
+        let custom = AnimConfig {
+            open_ms: 200,
+            ..AnimConfig::default()
+        };
+        set_anim_config(custom);
+        assert_eq!(anim_config().open_ms, 200);
+        set_anim_config(AnimConfig::default());
+        assert_eq!(anim_config(), AnimConfig::default());
     }
 
     #[test]
     fn animation_restart_uses_current_value() {
         let start = Instant::now();
-        let mut anim = Animation::new(0.0, 10.0, start);
+        let mut anim = Animation::with_duration(0.0, 10.0, start, 150);
         let mid = start + Duration::from_millis(50);
         let mid_value = anim.value_at(mid);
 
         anim.restart_from(mid_value, 20.0, mid);
-        let later = mid + anim_duration() / 2;
+        let later = mid + Duration::from_millis(75);
+        let end = mid + Duration::from_millis(150);
 
         assert!(!anim.is_done(later));
-        assert!((anim.value_at(later) - 11.666_667).abs() < 0.001);
-        assert!(anim.is_done(later + anim_duration()));
-        assert_eq!(anim.value_at(later + anim_duration()), 20.0);
+        let later_value = anim.value_at(later);
+        assert!(
+            later_value > mid_value && later_value < 20.0,
+            "restarted animation travels on from the current value"
+        );
+        assert!(anim.is_done(end));
+        assert_eq!(anim.value_at(end), 20.0);
     }
 
     #[test]
     fn open_close_alpha_and_scale() {
         assert_eq!(presence_alpha(Presence::Opening, 0.0), 0.0);
-        assert!((presence_alpha(Presence::Opening, 0.5) - 0.5).abs() < 0.1);
+        assert!(presence_alpha(Presence::Opening, 0.5) > 0.9, "decel fade lands early");
         assert_eq!(presence_alpha(Presence::Opening, 1.0), 1.0);
         assert_eq!(presence_alpha(Presence::Closing, 0.0), 1.0);
-        assert!((presence_alpha(Presence::Closing, 0.5) - 0.5).abs() < 0.1);
+        assert_eq!(
+            presence_alpha(Presence::Closing, 0.5),
+            1.0,
+            "closing stays opaque through the swell"
+        );
+        let late_alpha = presence_alpha(Presence::Closing, 0.9);
+        assert!(
+            late_alpha > 0.2 && late_alpha < 0.45,
+            "fade accelerates into the pop-out, got {late_alpha}"
+        );
         assert_eq!(presence_alpha(Presence::Closing, 1.0), 0.0);
 
-        assert_eq!(presence_scale(Presence::Opening, 0.0), 0.87);
-        assert!(presence_scale(Presence::Opening, 0.5) > 0.935);
-        assert_eq!(presence_scale(Presence::Opening, 1.0), 1.0);
-        assert_eq!(presence_scale(Presence::Closing, 0.0), 1.0);
-        assert!((presence_scale(Presence::Closing, 0.5) - 0.935).abs() < 0.000_001);
-        assert_eq!(presence_scale(Presence::Closing, 1.0), 0.87);
+        // Opening pop-in (80%): overshoots just past full size, then settles.
+        assert_eq!(presence_scale(Presence::Opening, 0.0, 0.80), 0.80);
+        let mid_open = presence_scale(Presence::Opening, 0.5, 0.80);
+        assert!(
+            mid_open > 1.0 && mid_open < 1.01,
+            "a little bounce past full size, got {mid_open}"
+        );
+        assert_eq!(presence_scale(Presence::Opening, 1.0, 0.80), 1.0);
+        // Closing pop-out (80%) on the reversed expressive curve: a slight
+        // swell past full size mid-flight, then the shrink settles at popin.
+        assert_eq!(presence_scale(Presence::Closing, 0.0, 0.80), 1.0);
+        let mid_close = presence_scale(Presence::Closing, 0.5, 0.80);
+        assert!(
+            mid_close > 1.0 && mid_close < 1.01,
+            "a little swell before the pop-out, got {mid_close}"
+        );
+        assert!((presence_scale(Presence::Closing, 0.9, 0.80) - 0.865).abs() < 0.01);
+        assert_eq!(presence_scale(Presence::Closing, 1.0, 0.80), 0.80);
     }
 
     #[test]
     fn slide_presence_offset_endpoints() {
         let start = Instant::now();
-        let half = start + anim_duration() / 2;
-        let full = start + anim_duration();
+        let half = start + Duration::from_millis(75);
+        let full = start + Duration::from_millis(150);
         let travel = 1080;
 
-        let closing = PresenceMotion::new_slide(Presence::Closing, start);
+        let closing = PresenceMotion::new_slide(Presence::Closing, start).with_duration(150);
         assert_eq!(closing.kind, PresenceKind::SlideDown);
         assert_eq!(closing.offset_at(start, travel), 0);
         assert!(closing.offset_at(half, travel) > 0);
@@ -470,7 +679,7 @@ mod tests {
         assert!(closing.scale_at(half) > 0.2);
         assert!((closing.scale_at(full) - 0.2).abs() < 1e-6, "it ends as a small remainder");
 
-        let opening = PresenceMotion::new_slide(Presence::Opening, start);
+        let opening = PresenceMotion::new_slide(Presence::Opening, start).with_duration(150);
         assert_eq!(opening.offset_at(start, travel), travel);
         assert!(opening.offset_at(half, travel) < travel);
         assert!(opening.offset_at(half, travel) > 0);
@@ -479,12 +688,14 @@ mod tests {
         assert!(opening.scale_at(half) > 0.2 && opening.scale_at(half) < 1.0);
         assert!((opening.scale_at(full) - 1.0).abs() < 1e-6);
 
-        let fade = PresenceMotion::new(Presence::Closing, start);
+        let fade = PresenceMotion::new(Presence::Closing, start).with_duration(150);
         assert_eq!(fade.kind, PresenceKind::Fade);
         assert_eq!(fade.offset_at(half, travel), 0, "fade does not slide");
 
         assert_eq!(
-            PresenceMotion::new_slide(Presence::Closing, start).offset_at(full, -50),
+            PresenceMotion::new_slide(Presence::Closing, start)
+                .with_duration(150)
+                .offset_at(full, -50),
             0,
             "a negative travel cannot push a window upward"
         );
@@ -515,7 +726,8 @@ mod tests {
             "damage must cover the old content while scaling"
         );
 
-        let opening_start = animated_transform(rect, 0.0, presence_scale(Presence::Opening, 0.0));
+        let opening_start =
+            animated_transform(rect, 0.0, presence_scale(Presence::Opening, 0.0, 0.87));
         assert_eq!(opening_start.alpha, 0.0);
         assert_eq!(
             opening_start.visual_rect,
@@ -539,8 +751,9 @@ mod tests {
     #[test]
     fn rect_lerp_midflight_and_restart() {
         let start = Instant::now();
-        let half = start + anim_duration() / 2;
-        let full = start + anim_duration();
+        let quarter = start + Duration::from_millis(37);
+        let half = start + Duration::from_millis(75);
+        let full = start + Duration::from_millis(150);
 
         let from = Rect {
             x: 0,
@@ -554,17 +767,22 @@ mod tests {
             width: 800,
             height: 600,
         };
-        let mut anim = Animation::new(from, to, start);
+        let mut anim = Animation::with_duration(from, to, start, 150);
 
         assert_eq!(anim.value_at(start), from);
-        assert_eq!(
-            anim.value_at(half),
-            Rect {
-                x: 50,
-                y: 25,
-                width: 600,
-                height: 450,
-            }
+        // emphasizedDecel is ahead of linear: a quarter of the time is most
+        // of the travel, and by half time the rect is nearly settled.
+        let at_quarter = anim.value_at(quarter);
+        assert!(
+            at_quarter.x > 25 && at_quarter.x < 100,
+            "decel travels early, got x={}",
+            at_quarter.x
+        );
+        let at_half = anim.value_at(half);
+        assert!(
+            at_half.x > 90 && at_half.x <= 100,
+            "decel nearly settles by half time, got x={}",
+            at_half.x
         );
         assert_eq!(anim.value_at(full), to);
         assert!(anim.is_done(full));
@@ -582,8 +800,8 @@ mod tests {
         anim.restart_to(third, mid);
         assert_eq!(anim.from, mid_rect);
         assert_eq!(anim.value_at(mid), mid_rect);
-        assert!(!anim.is_done(mid + anim_duration() / 2));
-        assert_eq!(anim.value_at(mid + anim_duration()), third);
+        assert!(!anim.is_done(mid + Duration::from_millis(75)));
+        assert_eq!(anim.value_at(mid + Duration::from_millis(150)), third);
     }
 
     #[test]
@@ -598,21 +816,22 @@ mod tests {
         assert_eq!(workspace_direction(0, 3, 4), -1);
 
         let start = Instant::now();
-        let half = start + anim_duration() / 2;
-        let full = start + anim_duration();
+        let half = start + Duration::from_millis(83);
+        let full = start + Duration::from_millis(167);
+        let at = |when: Instant| progress_ms(start, when, 167);
 
         // Forward over 1000px width: outgoing 0 -> -1000, incoming +1000 -> 0
-        assert_eq!(workspace_offsets(1, 1000, progress(start, start)), (0, 1000));
-        let (out_mid, in_mid) = workspace_offsets(1, 1000, progress(start, half));
+        assert_eq!(workspace_offsets(1, 1000, at(start)), (0, 1000));
+        let (out_mid, in_mid) = workspace_offsets(1, 1000, at(half));
         assert!(out_mid < -500 && out_mid > -1000);
         assert!(in_mid > 0 && in_mid < 500);
-        assert_eq!(workspace_offsets(1, 1000, progress(start, full)), (-1000, 0));
+        assert_eq!(workspace_offsets(1, 1000, at(full)), (-1000, 0));
 
         // Backward over 1000px width: outgoing 0 -> +1000, incoming -1000 -> 0
-        assert_eq!(workspace_offsets(-1, 1000, progress(start, start)), (0, -1000));
-        let (out_back, in_back) = workspace_offsets(-1, 1000, progress(start, half));
+        assert_eq!(workspace_offsets(-1, 1000, at(start)), (0, -1000));
+        let (out_back, in_back) = workspace_offsets(-1, 1000, at(half));
         assert!(out_back > 500 && out_back < 1000);
         assert!(in_back < 0 && in_back > -500);
-        assert_eq!(workspace_offsets(-1, 1000, progress(start, full)), (1000, 0));
+        assert_eq!(workspace_offsets(-1, 1000, at(full)), (1000, 0));
     }
 }

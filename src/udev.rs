@@ -486,6 +486,13 @@ impl DmabufHandler for State {
         // (its glEGLImageTargetTexture2DOES result is never checked),
         // so a green trial is not proof the texture works — this log
         // is how we tell a real import from a hollow one.
+        // BUG-2026-12-12-HELIUM-TEARING round 3: the trust gate that
+        // lived here euthanized Chromium — smithay's failed() on a
+        // create_immed buffer post-errors InvalidWlBuffer (client
+        // death), and Chromium only ever asks via create_immed. A
+        // hollow foreign import can tear; a dead browser just haunts
+        // the terminal. Trial verdict is the real import again.
+        use smithay::backend::renderer::ImportDma as _;
         let mut trials: Vec<(DrmNode, bool)> = Vec::new();
         let found = resolve_dmabuf_import(candidates.iter().copied(), |node| {
             let ok = (|| {
@@ -497,6 +504,9 @@ impl DmabufHandler for State {
                 };
                 // A real import, not a PRIME-handle probe: the GlesRenderer
                 // caches the texture, so the draw path reuses this verdict.
+                // Game-launch hang RCA: log BEFORE the import — a hang
+                // here otherwise vanishes without a forwarding address.
+                info!(?node, ?format, ?size, "dmabuf trial start");
                 device.renderer_mut().import_dmabuf(&dmabuf, None).is_ok()
             })();
             trials.push((node, ok));
@@ -2149,6 +2159,14 @@ fn dmabuf_import_bad_for_surface(
         DmabufProbe::Probe => {}
     }
     let started = Instant::now();
+    // Game-launch hang RCA: same deal as the trial log — announce the
+    // import before making it, so a block here is attributable.
+    info!(
+        surface = ?surface.id(),
+        buffer = ?buffer.id(),
+        node = ?dmabuf.node(),
+        "dmabuf probe start"
+    );
     // Round 9: import through the surface (import_buffer) so a success
     // lands a render-ready texture in the surface state and prep reuses
     // it. The old import_dmabuf probe discarded its texture, so prep
@@ -5421,6 +5439,23 @@ impl State {
                 surface.output.current_mode().map(|m| m.size),
             )
         };
+        // Game-hang RCA: throttled render-entry breadcrumb. If the last
+        // line before a hang is this, render was entered; silence since
+        // the previous breadcrumb means dispatch/flush blocked instead.
+        thread_local! {
+            static RENDER_ENTRY_AT: std::cell::Cell<Option<Instant>> =
+                const { std::cell::Cell::new(None) };
+        }
+        let render_entry_due = RENDER_ENTRY_AT.with(|c| {
+            let due = c.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            if due {
+                c.set(Some(Instant::now()));
+            }
+            due
+        });
+        if render_entry_due {
+            info!(?node, ?crtc, "render_surface entry");
+        }
         // Round 8 finding: quit only sets a flag and the loop
         // re-renders before rechecking it — if a frame ever runs after
         // quit, say so (the "cannot close" hang left no trace at all).
@@ -5444,9 +5479,32 @@ impl State {
         {
             use smithay::backend::renderer::multigpu::ApiDevice as _;
             use smithay::backend::renderer::Renderer as _;
+            thread_local! {
+                static CLEANUP_LOG_AT: std::cell::RefCell<std::collections::HashMap<DrmNode, Instant>> =
+                    std::cell::RefCell::new(std::collections::HashMap::new());
+            }
             if let Ok(mut devices) = udev.gpus.devices_mut() {
                 for device in devices {
+                    let node = *device.node();
+                    // Game-hang RCA: announce before cleanup (throttled
+                    // 1/s/device) — the slow-warn below can only fire on
+                    // return, so a block here would hang anonymously.
+                    CLEANUP_LOG_AT.with(|m| {
+                        let mut m = m.borrow_mut();
+                        let last = m.entry(node).or_insert_with(Instant::now);
+                        if last.elapsed() >= Duration::from_secs(1) {
+                            *last = Instant::now();
+                            info!(?node, "GPU cleanup start");
+                        }
+                    });
+                    // Game-launch hang RCA: a cleanup that blocks under
+                    // driver-wide VRAM pressure must name itself.
+                    let started = Instant::now();
                     let _ = device.renderer_mut().cleanup_texture_cache();
+                    let ms = started.elapsed().as_millis();
+                    if ms > 100 {
+                        warn!(node = ?device.node(), ms, "slow GPU cleanup");
+                    }
                 }
             }
         }
@@ -5640,6 +5698,10 @@ impl State {
             })
             .collect();
         let blur_app_ids = dec.blur_app_ids.clone();
+        // Floor for layer-glass quad corners: a preset may name its own
+        // radius (the built-in frost's 30px drawer token); otherwise the
+        // decoration radius rounds the quad like every window frame.
+        let decoration_corner_radius = dec.corner_radius;
         drop(dec);
 
         // Layer surfaces (wallpapers, fuzzel): positioned by their LayerMap
@@ -5649,6 +5711,10 @@ impl State {
         let mut layer_elements_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         // BUG-2026-12-09-LAYER-GLASS-STACKING: per-band decoration scratch
         // vecs, appended after every tree via append_layer_decorations.
+        // Set in the layer loop when any surface wants glass (texture
+        // or not); wakes the shared snapshot capture below so a
+        // windows-less desktop frosts its layers too.
+        let mut layer_glass_wanted = false;
         let mut layer_glass_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_glass_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_shadow_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
@@ -5747,9 +5813,56 @@ impl State {
                     ),
                     output_frame,
                 );
+                let layer_glass_setting = crate::backdrop::layer_glass_for_namespace(
+                    layer.namespace(),
+                    &glass_layers_resolved,
+                );
+                // BUG-2026-12-11-LAYER-GLASS-INPUT-CLIP: frost only where the
+                // surface draws (its input mask), not its whole host rect.
+                // The band clip is the exclusive-zone strip (rune-bar's
+                // surface is full-height for drawers, but only its reserved
+                // strip may frost); the input clip is the drawn widget
+                // inside the host (the island's chip in its 860x540 sea).
+                let band_rect = layer_glass_rect(
+                    wm::Rect {
+                        x: global_loc.x,
+                        y: global_loc.y,
+                        width: geom.size.w.max(0) as u32,
+                        height: geom.size.h.max(0) as u32,
+                    },
+                    layer_cached.anchor,
+                    layer_zone,
+                );
+                let input_bounds = smithay::wayland::compositor::with_states(
+                    layer.wl_surface(),
+                    |states| {
+                        states
+                            .cached_state
+                            .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                            .current()
+                            .input_region
+                            .as_ref()
+                            .and_then(|region| {
+                                crate::backdrop::input_region_bounds(&region.rects)
+                            })
+                    },
+                );
+                let clipped_rect = crate::backdrop::clipped_layer_glass_rect(
+                    band_rect,
+                    global_loc,
+                    input_bounds,
+                );
                 if backdrop_blur > 0.0
                     && !fullscreen_glass
-                    && let Some(layer_glass) = glass_layers_resolved.get(layer.namespace())
+                    && layer_glass_setting.is_some()
+                    && clipped_rect.is_some()
+                {
+                    layer_glass_wanted = true;
+                }
+                if backdrop_blur > 0.0
+                    && !fullscreen_glass
+                    && let Some(layer_glass) = layer_glass_setting
+                    && let Some(glass_rect) = clipped_rect
                     && let Some(snapshot_tex) = udev
                         .backdrop_blur_texture
                         .clone()
@@ -5760,21 +5873,6 @@ impl State {
                     } else {
                         backdrop_blur
                     };
-                    // Clip to the exclusive-zone band: rune-bar's
-                    // surface is full-height for drawers, but only
-                    // its reserved strip may frost (the rest of the
-                    // surface is transparent and must stay invisible).
-                    let cached = layer.cached_state();
-                    let glass_rect = layer_glass_rect(
-                        wm::Rect {
-                            x: global_loc.x,
-                            y: global_loc.y,
-                            width: geom.size.w.max(0) as u32,
-                            height: geom.size.h.max(0) as u32,
-                        },
-                        cached.anchor,
-                        i32::from(cached.exclusive_zone).max(0) as u32,
-                    );
                     let loc_phys = Point::<i32, Physical>::from((
                         (glass_rect.x as f64 * out_scale).round() as i32,
                         (glass_rect.y as f64 * out_scale).round() as i32,
@@ -5810,7 +5908,16 @@ impl State {
                         &mut renderer,
                         tex_elem,
                         Rectangle::new(loc_phys, size_phys),
-                        crate::rounding::Corners::default(),
+                        // Rounded like the surface it frosts: preset radius
+                        // (frost = the drawers' 30px token), floored by the
+                        // decoration radius — never the old square quad,
+                        // whose naked corners frosted bare wallpaper.
+                        crate::rounding::Corners::all(
+                            layer_glass
+                                .corner_radius
+                                .max(decoration_corner_radius as f64)
+                                .max(0.0) as u32,
+                        ),
                         layer_radius,
                         layer_glass,
                     );
@@ -5926,8 +6033,10 @@ impl State {
                     snapshot_excluded.insert(t.3);
                 }
             }
-            if !blur_eligible.is_empty()
-                && let Some(out_size) = mode_size
+            if crate::backdrop::backdrop_capture_wanted(
+                !blur_eligible.is_empty(),
+                layer_glass_wanted,
+            ) && let Some(out_size) = mode_size
             {
                 let mut key = crate::backdrop::BackdropKey::default();
                 for t in &placed {

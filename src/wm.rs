@@ -165,16 +165,18 @@ impl InputRegion {
 }
 
 /// One maximize or restore transition: when it started and which direction.
-/// Progress is time-derived, so no cleanup pass is needed when it expires.
+/// Progress is time-derived (window-move duration, decel-eased like the
+/// geometry move it accompanies), so no cleanup pass is needed at expiry.
 #[derive(Clone, Copy, Debug)]
 pub struct MaximizeMotion {
     pub start: Instant,
     pub maximizing: bool,
+    pub duration_ms: u64,
 }
 
 impl MaximizeMotion {
     pub fn progress_at(&self, now: Instant) -> f32 {
-        crate::anim::progress(self.start, now)
+        anim::emphasized_decel(anim::progress_ms(self.start, now, self.duration_ms))
     }
 
     pub fn is_done(&self, now: Instant) -> bool {
@@ -620,18 +622,19 @@ impl TilingSplits {
 }
 
 /// One bounded workspace switch animation on an output: the outgoing
-/// workspace slides off while the incoming workspace slides in over 150 ms.
+/// workspace slides off while the incoming workspace slides in.
 #[derive(Clone, Copy, Debug)]
 pub struct WorkspaceSwitchMotion {
     pub from: WorkspaceId,
     pub to: WorkspaceId,
     pub direction: i32,
     pub start: Instant,
+    pub duration_ms: u64,
 }
 
 impl WorkspaceSwitchMotion {
     pub fn is_done(&self, now: Instant) -> bool {
-        anim::progress(self.start, now) >= 1.0
+        anim::progress_ms(self.start, now, self.duration_ms) >= 1.0
     }
 }
 
@@ -1261,6 +1264,9 @@ pub struct GlassValues {
     pub xray: Option<bool>,
     pub bevel: Option<f32>,
     pub bevel_angle: Option<f32>,
+    /// Quad corner radius in px (layer glass only; windows take their
+    /// frame corners). 0 = square corners.
+    pub corner_radius: Option<f32>,
 }
 
 /// A named glass look (e22s03): shared values plus per-theme
@@ -1342,7 +1348,22 @@ impl DecorationConfig {
             glass_default_preset: String::new(),
             glass_dark: GlassValues::default(),
             glass_light: GlassValues::default(),
-            glass_presets: HashMap::new(),
+            // Built-in plain frost: identity optics, so the gaussian
+            // does all the talking and no refraction showboats behind
+            // a shell's translucent panels (glass_layers family entry
+            // points here; see backdrop::layer_glass_for_namespace).
+            // Its 30px quad corners are the kit drawers' token, so the
+            // frost does not square off behind their rounded rects.
+            glass_presets: HashMap::from([(
+                "frost".to_string(),
+                GlassPreset {
+                    shared: GlassValues {
+                        corner_radius: Some(30.0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )]),
             glass_apps: HashMap::new(),
             glass_layers: HashMap::new(),
         }
@@ -1968,6 +1989,7 @@ impl WindowManager {
                 to: workspace,
                 direction,
                 start: Instant::now(),
+                duration_ms: anim::anim_config().workspace_ms,
             })
         } else {
             None
@@ -2608,6 +2630,7 @@ impl WindowManager {
                         w.maximize_motion = Some(MaximizeMotion {
                             start: Instant::now(),
                             maximizing: false,
+                            duration_ms: anim::anim_config().move_ms,
                         });
                         w.animate_target_rect(saved, Instant::now());
                         // Deliberately leave `rect` at the maximized size: it is
@@ -2818,11 +2841,13 @@ impl WindowManager {
             window.maximize_motion = Some(MaximizeMotion {
                 start: Instant::now(),
                 maximizing: true,
+                duration_ms: anim::anim_config().move_ms,
             });
         } else if was_maximized && !is_maximized {
             window.maximize_motion = Some(MaximizeMotion {
                 start: Instant::now(),
                 maximizing: false,
+                duration_ms: anim::anim_config().move_ms,
             });
         } else if !is_maximized {
             window.maximize_motion = None;
@@ -5541,11 +5566,11 @@ mod tests {
     fn maximize_flattens_bottom_corners_then_restore_grows_them_back() {
         let (mut manager, output) = manager();
         let window = manager.add_window(output, "kitty", "one").unwrap();
-        let full = crate::anim::anim_duration();
 
         assert!(manager.toggle_maximized(window));
         let w = manager.window(window).unwrap();
-        let start = w.maximize_motion.unwrap().start;
+        let motion = w.maximize_motion.unwrap();
+        let (start, full) = (motion.start, Duration::from_millis(motion.duration_ms));
         assert_eq!(w.bottom_corner_scale_at(start), 1.0);
         let mid = w.bottom_corner_scale_at(start + full / 2);
         assert!(mid < 1.0 && mid > 0.0, "bottom corners flatten gradually");
@@ -5553,7 +5578,8 @@ mod tests {
 
         assert!(manager.toggle_maximized(window));
         let w = manager.window(window).unwrap();
-        let start = w.maximize_motion.unwrap().start;
+        let motion = w.maximize_motion.unwrap();
+        let (start, full) = (motion.start, Duration::from_millis(motion.duration_ms));
         assert_eq!(w.bottom_corner_scale_at(start), 0.0);
         assert_eq!(w.bottom_corner_scale_at(start + full), 1.0, "restore rounds them again");
     }
@@ -5562,23 +5588,27 @@ mod tests {
     fn leaving_maximize_by_any_path_restores_the_bottom_corners() {
         let (mut manager, output) = manager();
         let window = manager.add_window(output, "kitty", "one").unwrap();
-        let full = crate::anim::anim_duration();
+        // Each leg reads its own motion's duration: motions snapshot the
+        // live config at creation, so a global re-read could disagree.
+        let motion_of = |manager: &WindowManager, window: super::WindowId| {
+            let motion = manager.window(window).unwrap().maximize_motion.unwrap();
+            (motion.start, Duration::from_millis(motion.duration_ms))
+        };
 
         // Keybind/titlebar path.
         assert!(manager.toggle_maximized(window));
-        let start = manager.window(window).unwrap().maximize_motion.unwrap().start;
+        let (start, full) = motion_of(&manager, window);
         assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 0.0);
         assert!(manager.toggle_maximized(window));
-        let start = manager.window(window).unwrap().maximize_motion.unwrap().start;
+        let (start, full) = motion_of(&manager, window);
         assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 1.0);
 
         // Control-socket path: set_mode straight to a normal mode must not
         // leave a stale flatten record behind.
         assert!(manager.set_mode(window, ClientMode::maximized()));
         assert!(manager.set_mode(window, ClientMode::floating()));
-        let w = manager.window(window).unwrap();
-        let start = w.maximize_motion.unwrap().start;
-        assert_eq!(w.bottom_corner_scale_at(start + full), 1.0);
+        let (start, full) = motion_of(&manager, window);
+        assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 1.0);
 
         // Maximize -> fullscreen -> normal also clears it.
         assert!(manager.set_mode(window, ClientMode::maximized()));

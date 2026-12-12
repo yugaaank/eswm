@@ -446,7 +446,7 @@ pub(crate) fn workspace_render_offset(
         let (outgoing_dx, incoming_dx) = anim::workspace_offsets(
             motion.direction,
             output.geometry.width as i32,
-            anim::progress(motion.start, now),
+            anim::progress_ms(motion.start, now, motion.duration_ms),
         );
         if workspace == motion.to {
             return Some(incoming_dx);
@@ -1095,17 +1095,62 @@ fn foreign_snapshot(state: &State) -> Vec<foreign_toplevel::ForeignSnapshot> {
 /// One tick, one batch. Frames are numbered at flush, then fanned out to every
 /// subscriber. Without a socket the queue still drains; no frame loiters until
 /// the next tick like an unpaid intern waiting for a bus.
+/// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: borrowed-field signature compare —
+/// true when the live window rows still equal the last synced snapshot, so
+/// `flush_events` can skip owned clones and both smithay syncs on the
+/// thousands of no-change wakes a trickling video client produces.
+fn snapshot_rows_match<'a>(
+    live: impl Iterator<Item = (wm::WindowId, &'a str, &'a str, bool, bool, bool, bool)>,
+    cached: &[foreign_toplevel::ForeignSnapshot],
+) -> bool {
+    let mut live = live;
+    for row in cached {
+        match live.next() {
+            Some((id, title, app_id, maximized, minimized, activated, fullscreen))
+                if row.id == id
+                    && row.title == title
+                    && row.app_id == app_id
+                    && row.maximized == maximized
+                    && row.minimized == minimized
+                    && row.activated == activated
+                    && row.fullscreen == fullscreen => {}
+            _ => return false,
+        }
+    }
+    live.next().is_none()
+}
+
 pub(crate) fn flush_events(state: &mut State) {
     // e17s01: wlr foreign-toplevel clients track the window set here,
     // before the empty-queue return below — sync is diff-based and
     // must run even on ticks with no IPC events to broadcast.
-    let snapshot = foreign_snapshot(state);
-    state.foreign_toplevel_state.sync::<State>(&snapshot);
-    // e26s01: ext list rides the same snapshot (window enumeration
-    // for portal-wlr sharing pickers; titles/app_ids only).
-    state
-        .ext_toplevel_sync
-        .sync::<State>(&mut state.ext_foreign_toplevel_list_state, &snapshot);
+    // BUG-2026-12-11: "run" only when the signature actually changed;
+    // an unchanged snapshot syncs to a no-op, so skip the rebuild too.
+    let live_ids = state.wm.window_ids();
+    let live_rows = live_ids
+        .iter()
+        .filter_map(|id| state.wm.window(*id))
+        .map(|window| {
+            (
+                window.id,
+                window.title.as_str(),
+                window.app_id.as_str(),
+                window.mode.presentation == wm::Presentation::Maximized,
+                window.minimized,
+                window.focused,
+                window.mode.presentation == wm::Presentation::Fullscreen,
+            )
+        });
+    if !snapshot_rows_match(live_rows, &state.last_foreign_snapshot) {
+        let snapshot = foreign_snapshot(state);
+        state.last_foreign_snapshot = snapshot.clone();
+        state.foreign_toplevel_state.sync::<State>(&snapshot);
+        // e26s01: ext list rides the same snapshot (window enumeration
+        // for portal-wlr sharing pickers; titles/app_ids only).
+        state
+            .ext_toplevel_sync
+            .sync::<State>(&mut state.ext_foreign_toplevel_list_state, &snapshot);
+    }
     let events = state.wm.events.flush();
     if events.is_empty() {
         return;
@@ -2156,6 +2201,7 @@ impl State {
             .iter()
             .any(|l| l.wl_surface() == surface);
         if is_layer_surface {
+            // panicdbg retired here: 743k lines of commit diary was the stutter writing its memoirs.
             // e06s03: run layer mapping/configuration only for layer surfaces.
             self.map_layer_surfaces();
             // BUG-2026-12-08-LAYER-KEYBOARD-STEAL: layer commits used
@@ -2383,6 +2429,9 @@ pub(crate) struct State {
         smithay::wayland::foreign_toplevel_list::ForeignToplevelListState,
     /// e26s01: ext handle sync bookkeeping (one handle per window).
     ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync,
+    /// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: last synced foreign snapshot;
+    /// flush_events skips rebuild+sync while the live signature matches.
+    last_foreign_snapshot: Vec<foreign_toplevel::ForeignSnapshot>,
     /// e25s01: wlr screencopy manager (grim screenshots; dmabuf in s02).
     screencopy_state: screen_capture::ScreencopyState,
     /// e19s01: fractional-scale manager (preferred-scale hints).
@@ -2706,6 +2755,7 @@ fn new_state(
         foreign_toplevel_state,
         ext_foreign_toplevel_list_state,
         ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync::default(),
+        last_foreign_snapshot: Vec::new(),
         screencopy_state,
         fractional_scale_state,
         cursor_shape_state,
@@ -3298,6 +3348,35 @@ mod tests {
     use super::*;
     // Imported here, not at module scope: only the tests construct a Display,
     // so a crate-level import is dead weight (and clippy --fix deletes it).
+
+    #[test]
+    fn snapshot_rows_match_borrowed_signature() {
+        // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: flush_events must be able to
+        // tell "nothing changed" from borrowed fields alone, without
+        // cloning every title/app_id on every loop wake.
+        let cached = vec![foreign_toplevel::ForeignSnapshot {
+            id: 7,
+            title: "Video".into(),
+            app_id: "helium".into(),
+            maximized: false,
+            minimized: false,
+            activated: true,
+            fullscreen: false,
+        }];
+        let live = |title: &'static str, extra: bool| {
+            let mut rows: Vec<(wm::WindowId, &str, &str, bool, bool, bool, bool)> =
+                vec![(7, title, "helium", false, false, true, false)];
+            if extra {
+                rows.push((8, "term", "alacritty", false, false, false, false));
+            }
+            rows.into_iter()
+        };
+        assert!(snapshot_rows_match(live("Video", false), &cached), "identical signature: skip sync");
+        assert!(!snapshot_rows_match(live("Other", false), &cached), "retitle: sync");
+        assert!(!snapshot_rows_match(live("Video", true), &cached), "new window: sync");
+        assert!(!snapshot_rows_match(live("Video", false).take(0), &cached), "window gone: sync");
+        assert!(snapshot_rows_match(live("Video", false).take(0), &[]), "both empty: skip sync");
+    }
     use smithay::reexports::wayland_server::Display;
     use crate::control::{EventKind, EventStream, handle_request};
     use serde_json::{Value, json};
@@ -3511,10 +3590,11 @@ mod tests {
         assert_eq!(state.close_snapshots.len(), 1, "close keeps a fading snapshot");
 
         let start = state.close_snapshots[0].motion.start;
-        state.prune_close_snapshots(start + crate::anim::anim_duration() / 2);
-        assert_eq!(state.close_snapshots.len(), 1, "snapshot lives for the full 150 ms");
+        let full = Duration::from_millis(state.close_snapshots[0].motion.duration_ms);
+        state.prune_close_snapshots(start + full / 2);
+        assert_eq!(state.close_snapshots.len(), 1, "snapshot lives for the full close animation");
 
-        state.prune_close_snapshots(start + crate::anim::anim_duration());
+        state.prune_close_snapshots(start + full);
         assert!(state.close_snapshots.is_empty(), "snapshot is dropped after the animation");
         assert!(!state.animations_going(), "expired close animation stops repaint");
     }
@@ -3549,8 +3629,9 @@ mod tests {
             "minimize slides down instead of fading"
         );
         assert_eq!(closing.offset_at(closing.start, travel), 0);
+        let close_full = Duration::from_millis(closing.duration_ms);
         assert_eq!(
-            closing.offset_at(closing.start + crate::anim::anim_duration(), travel),
+            closing.offset_at(closing.start + close_full, travel),
             travel,
             "the decorated top edge ends below the output bottom"
         );
@@ -3566,13 +3647,13 @@ mod tests {
             minimized_window.mapped,
             minimized_window.minimized,
             Some(closing),
-            start + crate::anim::anim_duration() / 2,
+            start + close_full / 2,
         ));
         assert!(!window_is_renderable(
             minimized_window.mapped,
             minimized_window.minimized,
             Some(closing),
-            start + crate::anim::anim_duration(),
+            start + close_full,
         ));
 
         assert!(state.wm.focus_window_or_restore(id));
@@ -3581,7 +3662,10 @@ mod tests {
         assert_eq!(opening.kind, crate::anim::PresenceKind::SlideDown);
         assert_eq!(opening.offset_at(opening.start, travel), travel);
         assert_eq!(
-            opening.offset_at(opening.start + crate::anim::anim_duration(), travel),
+            opening.offset_at(
+                opening.start + Duration::from_millis(opening.duration_ms),
+                travel
+            ),
             0
         );
         let restored_window = state.wm.window(id).unwrap();
@@ -3609,10 +3693,11 @@ mod tests {
         assert!(!state.animations_going());
 
         let now = Instant::now();
-        state.animations.push(crate::anim::Animation::new(
+        state.animations.push(crate::anim::Animation::with_duration(
             0.0,
             1.0,
-            now - crate::anim::anim_duration() - Duration::from_millis(5),
+            now - Duration::from_millis(155),
+            150,
         ));
         assert!(!state.animations_going(), "expired animations stop repaint");
 
@@ -3779,8 +3864,9 @@ mod tests {
 
         let motion = state.wm.workspace_motion(output_id).unwrap();
         let width = state.wm.output(output_id).unwrap().geometry.width as i32;
-        let half = motion.start + crate::anim::anim_duration() / 2;
-        let full = motion.start + crate::anim::anim_duration();
+        let full_dur = Duration::from_millis(motion.duration_ms);
+        let half = motion.start + full_dur / 2;
+        let full = motion.start + full_dur;
 
         let out = state.wm.output(output_id).unwrap();
         assert_eq!(workspace_render_offset(out, ws1, motion.start), Some(0));
