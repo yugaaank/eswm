@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (run 6: broadcast fix exonerated as hang cause — block is synchronous apply_layout inside commit handler; deferred-layout fix in tree, run-7 UAT pending)
+status: open (run 7: deferred apply_layout proven innocent (<1ms in loop); block downstream of commit — flush_events/dispatch/render-prep, run-8 step markers in tree)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -349,11 +349,34 @@ hardening.
   (round-9 pattern). If run 7 still hangs, markers name the
   segment in loop context.
 
+## Diagnostic run 7 (2026-12-13 00:46 IST) — apply_layout innocent, block downstream
+
+Windowed, hung again (boot -1 ended 00:47:26 orderly, kernel
+silent incl. i915). Log stops 19:17:12.699Z. Deferral proven:
+both deferred `apply_layout` runs complete ALL segments in
+<1 ms in loop context (enter→decoration→dock lock→configures
+→focus), commit#2 returns, render#2 begins (entry throttle-
+suppressed from there). Zero slow warns all session; render
+stats healthy (1–2 ms) to 1.5 s before the stop. Block is in
+a loop step after commit#2 with no surviving marker:
+`flush_events` (snapshot syncs / broadcast fixed / Lua hooks
+empty — all inspect clean), next dispatch batch remainder,
+`flush_clients` (MSG_DONTWAIT), or render#2 prep/queue
+frame (throttle-blind zone).
+
+## Diagnostic run 8 prep (2026-12-13, binary built 00:51)
+
+Step markers (1/s pair): `tick flush_events done` /
+`tick dispatch+flush done`; warns: `slow queue_frame`
+(>100 ms), `slow surface prep` per window (>100 ms, both
+bands). Discrimination: flush_events-done absent = stuck in
+flush_events; dispatch+flush-done absent = stuck in
+dispatch/flush_clients; both present + no render progress =
+prep/queue (warn names it if it ever returns).
+
 ## 5. Verify
 
 - `cargo test` 523 passed incl. stalled-subscriber regression.
-- Operator run 7: restart eswm with the deferred-layout
-  binary, Lutris → Cyberpunk windowed. Success = game window
-  interactive, no freeze. Hang = segment markers in
-  `apply_layout` name the sub-step. Then breadcrumbs cleanup
-  + close.
+- Operator run 8: restart eswm with the run-8 binary, Lutris
+  → Cyberpunk windowed. Success = interactive. Hang = step
+  markers name the stuck loop step. Then fix + cleanup.
