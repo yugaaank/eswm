@@ -1214,6 +1214,25 @@ if state.layout_due {
 // their say. Late arrivals wait for the next bus instead of sneaking into
 // an already-numbered batch.
 crate::flush_events(&mut state);
+// Game-hang RCA run 8 step markers (1/s pair): flush_events-done
+// without dispatch+flush-done = stuck in dispatch/flush_clients;
+// both present then silence = stuck in render prep/queue.
+thread_local! {
+    static TICK_LOG_AT: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+let tick_due = TICK_LOG_AT.with(|c| {
+    let due = c
+        .get()
+        .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+    if due {
+        c.set(Some(Instant::now()));
+    }
+    due
+});
+if tick_due {
+    info!("tick flush_events done");
+}
 
         // A hitch with fast frames means the loop sat on a pending redraw. Time
         // the blocking dispatch: nothing pending = idle wait, work pending =
@@ -1229,6 +1248,9 @@ crate::flush_events(&mut state);
                 // client dispatch happens in the display-source callback; only
                 // flush our outgoing events here.
                 display_handle.flush_clients()?;
+                if tick_due {
+                    info!("tick dispatch+flush done");
+                }
                 // e05s04t1: skip idle page-flips — only render when something
                 // changed since the last frame (commit, cursor motion, layout).
                 if !state.redraw_needed {
@@ -6557,6 +6579,7 @@ impl State {
                 // BUG-2026-12-08: skip surfaces whose current dmabuf
                 // buffer already failed import once (no per-frame
                 // retry storm / log spam).
+                let prep_started = Instant::now();
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     if surface_buffer_import_bad(
                         &mut renderer,
@@ -6577,6 +6600,10 @@ impl State {
                             Kind::Unspecified,
                         )
                     };
+                let prep_ms = prep_started.elapsed().as_millis();
+                if prep_ms > 100 {
+                    warn!(surface = ?ws.id(), ms = prep_ms, "slow surface prep");
+                }
                 if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
                     let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
                     let (last_capture, commit_changed, size_changed) = {
@@ -6977,6 +7004,7 @@ impl State {
                 // BUG-2026-12-08: skip surfaces whose current dmabuf
                 // buffer already failed import once (no per-frame
                 // retry storm / log spam).
+                let prep_started = Instant::now();
                 let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
                     if surface_buffer_import_bad(
                         &mut renderer,
@@ -6997,6 +7025,10 @@ impl State {
                             Kind::Unspecified,
                         )
                     };
+                let prep_ms = prep_started.elapsed().as_millis();
+                if prep_ms > 100 {
+                    warn!(surface = ?ws.id(), ms = prep_ms, "slow surface prep");
+                }
                 if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
                     let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
                     let (last_capture, commit_changed, size_changed) = {
@@ -7461,6 +7493,9 @@ impl State {
                     }
                 };
                 stat_queue_ms = queue_started.elapsed().as_secs_f64() * 1000.0;
+                if stat_queue_ms > 100.0 {
+                    warn!(ms = stat_queue_ms, "slow queue_frame");
+                }
                 let outcome = frame_outcome(empty_error, queued);
                 pending_animation_wake = empty_frame_keeps_animation(outcome, animations_live);
                 if queued {
