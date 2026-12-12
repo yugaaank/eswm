@@ -1,7 +1,7 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (run 3 hung identically; cleanup/acquire/backdrop/render exonerated — block in post-activation dispatch; run-4 breadcrumbs in tree)
+status: open (run 4 windowed hung identically; SHM presentation, destroy-drop dead — block in post-commit dispatch; run-5 watchdogs in tree)
 severity: high
 risk: low (logging only, uncommitted)
 scope: src/udev.rs dmabuf validation/probe/cleanup call sites
@@ -243,9 +243,53 @@ Falsification for run 4:
 - `dmabuf import entered` last → back inside trial import
   (would contradict runs 2–3 absence).
 
+## Diagnostic run 4 (2026-12-13 00:03 IST, windowed) — hung again, dispatch narrowed
+
+Windowed launch (UserSettings WindowMode=Windowed) hung
+identically as soon as the game window opened — fullscreen
+resize is NOT required. No fan ramp this time (sleeping wait,
+not spin). Boot -1 ended 00:07:04 orderly.
+
+Findings from `eswm.log.old` (starts 18:33:52Z):
+
+- Game window 6 registered 18:36:46.986Z, activation focused
+  it .991593Z. First oversized commit (1920x1280 SHM buffer vs
+  1190x789 target) at .201660Z **returned** — `surface commit
+  done` @42 at .255539Z after `apply_layout`.
+- Second oversized commit at .774646Z: log stops dead. Its
+  exit line is throttle-suppressed (<1 s after the first), so
+  commit_inner return is unproven — but no render entry in
+  the ~16 s to power-off proves the loop never left dispatch.
+- NO `dmabuf import entered` for any 1920x1280 buffer in the
+  whole session: the game presents via **wl_shm**, never
+  dmabuf (Wine wayland driver fallback vs eswm's Intel-only
+  dmabuf device). Foreign-destroy-drop suspect is dead for
+  the game path (its destroys are SHM, unlogged, no GL).
+- Only 6 buffer destroys logged all session (1/s throttle,
+  primary node) — no destroy activity near the stop.
+
+Remaining suspects in post-commit dispatch: `apply_layout`
+(dock_entries mutex shared with Lua frontends — a futex wait
+sleeps silently, no fan, no kernel trace: fits run 4 exactly),
+per-client flush inside `dispatch_clients`, or an unlogged
+handler between commit and next render.
+
+## Diagnostic run 5 prep (2026-12-13, binary built 00:11)
+
+Watchdogs (warn >100 ms on return, start lines throttled 1/s):
+`slow wayland dispatch` around `dispatch_clients` in the
+Generic source callback (udev.rs), `slow dock_entries lock in
+apply_layout` + `slow apply_layout` (main.rs), `slow surface
+commit` at commit_inner exit. Falsification: dispatch-start
+last + no slow warn = never returned (flush or handler);
+dock-lock warn absent + apply_layout warn present = inside
+layout past the lock; slow-commit warn = commit_inner itself
+took the stall and recovered (timings bound it).
+
 ## 5. Verify
 
-- `cargo test` 522 passed, build green (run-4 breadcrumb binary).
-- Operator diagnostic run 4: same Lutris/Cyberpunk protocol;
-  success = smooth start, or a hang whose final breadcrumb
-  names the blocking dispatch item.
+- `cargo test` 522 passed, build green (run-5 watchdog binary).
+- Operator diagnostic run 5: same Lutris/Cyberpunk protocol
+  (windowed setting already in place); success = smooth
+  start, or a hang whose final breadcrumb + missing warn
+  names the blocking dispatch segment.
