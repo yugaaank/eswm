@@ -5511,6 +5511,23 @@ impl State {
         // e08s01t5: renderer acquisition can fail (GPU reset, device hotplug).
         // Panicking here took down the compositor on every frame; log and skip
         // this frame instead so the retry timer can try again later.
+        // Game-hang RCA run 3: announce acquisition (throttled 1/s) — binding
+        // a display/EGL context is a driver call that can block anonymously.
+        thread_local! {
+            static ACQUIRE_LOG_AT: std::cell::Cell<Option<Instant>> =
+                const { std::cell::Cell::new(None) };
+        }
+        let acquire_due = ACQUIRE_LOG_AT.with(|c| {
+            let due = c.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            if due {
+                c.set(Some(Instant::now()));
+            }
+            due
+        });
+        if acquire_due {
+            info!(?node, ?crtc, "renderer acquire start");
+        }
+        let acquire_started = Instant::now();
         let mut renderer = match if primary_gpu == render_node {
             udev.gpus.single_renderer(&render_node)
         } else {
@@ -5522,6 +5539,10 @@ impl State {
                 return false;
             }
         };
+        let acquire_ms = acquire_started.elapsed().as_millis();
+        if acquire_ms > 100 {
+            warn!(?node, ?crtc, ms = acquire_ms, "slow renderer acquisition");
+        }
         tracing::debug!("render debug2: output_mode={:?} scale={:?} mode_size={:?} pointer=({:.0},{:.0}) cursor_buffer={}",
             mode_size.map(|s| (s.w, s.h)),
             output.current_scale(),
@@ -6087,6 +6108,25 @@ impl State {
                             Scale { x: deco_scale, y: deco_scale },
                         ));
                     }
+                    // Game-hang RCA run 3: backdrop capture preps
+                    // surfaces itself (render_elements_from_surface_tree)
+                    // before the per-window probe ever logs — announce it
+                    // (throttled 1/s) so a block here cannot hide.
+                    thread_local! {
+                        static CAPTURE_LOG_AT: std::cell::Cell<Option<Instant>> =
+                            const { std::cell::Cell::new(None) };
+                    }
+                    let capture_due = CAPTURE_LOG_AT.with(|c| {
+                        let due = c.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+                        if due {
+                            c.set(Some(Instant::now()));
+                        }
+                        due
+                    });
+                    if capture_due {
+                        info!("backdrop capture start");
+                    }
+                    let capture_started = Instant::now();
                     snapshot_shared_backdrop(
                         &mut renderer,
                         &mut udev.backdrop_texture,
@@ -6094,6 +6134,11 @@ impl State {
                         out_size,
                         &below,
                     );
+                    let capture_ms = capture_started.elapsed().as_millis();
+                    if capture_ms > 100 {
+                        warn!(ms = capture_ms, "slow backdrop snapshot");
+                    }
+                    let capture_started = Instant::now();
                     // e22s02: two shared blur passes over the fresh
                     // snapshot, paid once here instead of per window
                     // per frame. Failure just leaves the raw snapshot
@@ -6123,6 +6168,10 @@ impl State {
                             let _ = blurred;
                             udev.backdrop_blurred_key = key.clone();
                         }
+                    }
+                    let blur_ms = capture_started.elapsed().as_millis();
+                    if blur_ms > 100 {
+                        warn!(ms = blur_ms, "slow backdrop blur passes");
                     }
                     udev.backdrop_key = key.clone();
                     udev.backdrop_last_refresh = Some(Instant::now());

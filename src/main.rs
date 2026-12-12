@@ -2190,6 +2190,24 @@ impl CompositorHandler for State {
 
 impl State {
     fn commit_inner(&mut self, surface: &WlSurface) {
+        // BUG-2026-12-12-GAME-LAUNCH-HANG run-3 breadcrumb (throttled
+        // 1/s): if the last log line before a hang is this and no
+        // render_surface entry follows, the block is inside this
+        // handler chain — the quietest place a compositor can die.
+        thread_local! {
+            static COMMIT_LOG_AT: std::cell::Cell<Option<Instant>> =
+                const { std::cell::Cell::new(None) };
+        }
+        let commit_due = COMMIT_LOG_AT.with(|c| {
+            let due = c.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            if due {
+                c.set(Some(Instant::now()));
+            }
+            due
+        });
+        if commit_due {
+            tracing::info!(surface = ?surface.id(), "surface commit");
+        }
         // BUG-2026-12-08-GAME-FREEZE: explicit-sync blocker first, so a
         // not-yet-signalled buffer never becomes current (and never
         // reaches dmabuf import) on this commit.
@@ -2197,7 +2215,13 @@ impl State {
         on_commit_buffer_handler::<Self>(surface);
         // e09s05t1: registration waits for the first commit. A toplevel that
         // dies before that point must not leave a WindowOpen event behind.
-        register_toplevel_on_first_commit(self, surface);
+        if register_toplevel_on_first_commit(self, surface) {
+            tracing::info!(
+                surface = ?surface.id(),
+                window = ?window_id_of(surface),
+                "toplevel registered on first commit"
+            );
+        }
         let is_layer_surface = self
             .layer_wrappers
             .iter()
