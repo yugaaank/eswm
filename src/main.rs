@@ -189,7 +189,48 @@ impl FractionalScaleHandler for State {
 }
 
 impl BufferHandler for State {
-    fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &wl_buffer::WlBuffer) {
+        // BUG-2026-12-12-GAME-LAUNCH-HANG run-4 breadcrumb: smithay drops
+        // the Dmabuf (and its cached GlesTexture — glDeleteTextures /
+        // eglDestroyImage on the owning device) right after this handler
+        // returns. Logging foreign-node destroys on entry names the exact
+        // drop that never comes back; primary-node churn stays throttled.
+        if let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(buffer) {
+            use smithay::backend::allocator::Buffer as _;
+            let node = dmabuf.node();
+            let primary = self
+                .udev
+                .as_ref()
+                .map(|u| u.dmabuf_primary_gpu);
+            let foreign = node.is_some_and(|n| Some(n) != primary);
+            let due = if foreign {
+                true
+            } else {
+                thread_local! {
+                    static DESTROY_LOG_AT: std::cell::Cell<Option<Instant>> =
+                        const { std::cell::Cell::new(None) };
+                }
+                DESTROY_LOG_AT.with(|c| {
+                    let due = c.get().is_none_or(|t| {
+                        t.elapsed() >= Duration::from_secs(1)
+                    });
+                    if due {
+                        c.set(Some(Instant::now()));
+                    }
+                    due
+                })
+            };
+            if due {
+                tracing::info!(
+                    buffer = ?buffer.id(),
+                    ?node,
+                    format = ?dmabuf.format(),
+                    size = ?dmabuf.size(),
+                    "dmabuf buffer destroyed"
+                );
+            }
+        }
+    }
 }
 
 /// Run destroyed-handler cleanup guarded. Smithay invokes these handlers
@@ -2358,6 +2399,33 @@ impl State {
         }
         tracing::debug!("commit -> redraw");
         self.redraw_needed = true;
+        // Game-hang RCA run 4: commit-exit pair for the entry breadcrumb
+        // at commit_inner top (per-surface 1/s, first commit logs at
+        // once). Entry-without-exit after a fullscreen resize names
+        // commit_inner itself; exit-without-trial-start moves the hunt
+        // to whatever dispatch item follows.
+        thread_local! {
+            static COMMIT_EXIT_AT: std::cell::RefCell<
+                std::collections::HashMap<
+                    smithay::reexports::wayland_server::backend::ObjectId,
+                    Instant,
+                >,
+            > = std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        let exit_due = COMMIT_EXIT_AT.with(|m| {
+            let mut m = m.borrow_mut();
+            let last = m
+                .entry(surface.id())
+                .or_insert_with(|| Instant::now() - Duration::from_secs(2));
+            let due = last.elapsed() >= Duration::from_secs(1);
+            if due {
+                *last = Instant::now();
+            }
+            due
+        });
+        if exit_due {
+            tracing::info!(surface = ?surface.id(), "surface commit done");
+        }
     }
 }
 

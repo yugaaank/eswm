@@ -456,6 +456,12 @@ impl DmabufHandler for State {
         use smithay::backend::allocator::Buffer as _;
         let format = dmabuf.format();
         let size = dmabuf.size();
+        // Game-hang RCA run 4: handler-entry line (unthrottled, bounded
+        // per buffer creation like the trial starts below). Its absence
+        // after a fullscreen resize acquits import entirely — the block
+        // sits in an earlier dispatch item (destroy/commit) that never
+        // let this handler run.
+        info!(?format, ?size, "dmabuf import entered");
         // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: the allocating GPU is not
         // knowable from a protocol buffer (smithay leaves node=None), and
         // a format table only proves what a device *advertises*, never
