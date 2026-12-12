@@ -193,6 +193,17 @@ smithay drops each `Dmabuf` + cached `GlesTexture` right after
 `glDeleteTextures`/`eglDestroyImage` on the NVIDIA context,
 unlogged, under launch VRAM pressure.
 
+Operator observation (2026-12-12, post-run-3): the hang hits
+as soon as the game window opens — the window appears not
+fully opaque/complete — and the laptop fan slowly ramps up.
+Fan ramp means sustained active work (driver userspace
+fence-wait spin, or a destroy/create dispatch flood from
+swapchain recreation), not a sleeping D-state thread.
+Run-4 falsification adds: dense `dmabuf buffer destroyed` /
+`dmabuf import entered` lines (timestamps milliseconds apart)
+= client flood starving the loop; a single foreign destroy
+entry then silence = the drop itself spins in the driver.
+
 Breadcrumbs added: `dmabuf buffer destroyed` on handler entry
 (foreign node unthrottled, primary throttled 1/s; format/size/
 node logged), `dmabuf import entered` at handler top
