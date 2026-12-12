@@ -1203,6 +1203,13 @@ if channel_opt.is_some() {
     }
 }
 state.commands = channel_opt;
+// BUG-2026-12-12-GAME-LAUNCH-HANG: layout deferred from commit handlers
+// (size-resend branches) runs here, outside dispatch — configure is
+// never sent synchronously mid-commit (Hyprland idle-configure model).
+if state.layout_due {
+    state.layout_due = false;
+    crate::apply_layout(&mut state);
+}
 // e09s03t9: publish the tick's transitions after control commands have had
 // their say. Late arrivals wait for the next bus instead of sneaking into
 // an already-numbered batch.

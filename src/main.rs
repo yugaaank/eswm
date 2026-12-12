@@ -2337,7 +2337,10 @@ impl State {
                             buffer.0, buffer.1, client.0, client.1, direction, target.width, target.height
                         );
                         self.wm.note_size_resend(id);
-                        crate::apply_layout(self);
+                        // Defer layout out of the commit handler (game-hang
+                        // RCA): Hyprland sends configure from idle/layout
+                        // time, never synchronously mid-commit.
+                        self.layout_due = true;
                     }
                     wm::SizeAction::ResetBudget => {
                         // Client was resending, now matches — acknowledge the configure.
@@ -2372,7 +2375,7 @@ impl State {
                         id, target.width, target.height
                     );
                     self.wm.note_size_resend(id);
-                    crate::apply_layout(self);
+                    self.layout_due = true;
                 }
             }
         }
@@ -2538,6 +2541,11 @@ pub(crate) struct State {
     /// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: last synced foreign snapshot;
     /// flush_events skips rebuild+sync while the live signature matches.
     last_foreign_snapshot: Vec<foreign_toplevel::ForeignSnapshot>,
+    /// BUG-2026-12-12-GAME-LAUNCH-HANG: size-resend branches in
+    /// commit_inner set this instead of running apply_layout inside the
+    /// commit handler (Hyprland defers configure to idle; cosmic never
+    /// reconfigures on mismatch). The loop drains it before dispatch.
+    layout_due: bool,
     /// e25s01: wlr screencopy manager (grim screenshots; dmabuf in s02).
     screencopy_state: screen_capture::ScreencopyState,
     /// e19s01: fractional-scale manager (preferred-scale hints).
@@ -2872,6 +2880,7 @@ fn new_state(
         ext_foreign_toplevel_list_state,
         ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync::default(),
         last_foreign_snapshot: Vec::new(),
+        layout_due: false,
         screencopy_state,
         fractional_scale_state,
         cursor_shape_state,
@@ -3075,7 +3084,12 @@ pub(crate) fn apply_layout(state: &mut State) {
     // Game-hang RCA run 5: duration watchdog (warn only on return; a
     // start line lives in the dispatch watchdog in udev.rs).
     let layout_started = Instant::now();
+    // Game-hang RCA run 7 (TEMP, remove after pinpoint): segment markers,
+    // unthrottled for one diagnostic run — the blocking segment is the
+    // last marker printed.
+    tracing::info!("apply_layout enter");
     apply_decoration_to_wm(state);
+    tracing::info!("apply_layout decoration done");
     // Refresh the dock entries cache (active + minimized windows on the active
     // workspace) so frontends can read it via es.dock.entries().
     let entries = state.wm.dock_entries();
@@ -3088,6 +3102,7 @@ pub(crate) fn apply_layout(state: &mut State) {
     if lock_ms > 100 {
         tracing::warn!(ms = lock_ms, "slow dock_entries lock in apply_layout");
     }
+    tracing::info!("apply_layout dock lock done");
     let windows = state
         .wm
         .window_ids()
@@ -3157,10 +3172,12 @@ pub(crate) fn apply_layout(state: &mut State) {
             state.wm.set_mode_sent(id, window.mode);
         }
     }
+    tracing::info!("apply_layout configures done");
     // e06s03: keep wl_keyboard focus in sync with state changes via policy,
     // not on every commit. update_keyboard_focus prefers interactive layers
     // and otherwise follows focused toplevel.
     state.update_keyboard_focus();
+    tracing::info!("apply_layout focus done");
     // e05s04t1: apply_layout ran because something changed; mark for redraw.
     state.redraw_needed = true;
     let layout_ms = layout_started.elapsed().as_millis();
