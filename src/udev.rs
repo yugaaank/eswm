@@ -1919,9 +1919,11 @@ fn layer_glass_mask_texture(
         }
     }
     drop(elements);
-    // Rim falloff band matches the shader's 5%-of-min-side band.
-    let band = (size.w.min(size.h) as f32 * 0.05).max(2.0);
-    let radius = band * 0.5;
+    // Rim falloff width matches the shader bezel (hyprlerp:
+    // 26px * clamp(minDim/180, 0.45, 1.0)); two blur passes at
+    // radius ~0.35*bezel make the blurred mask fall off across it.
+    let bezel = 26.0 * (size.w.min(size.h) as f32 / 180.0).clamp(0.45, 1.0);
+    let radius = bezel * 0.35;
     let mut entry = LayerGlassMask {
         commit,
         size,

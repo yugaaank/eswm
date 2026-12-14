@@ -125,6 +125,12 @@ void main() {
     float rim = edge * edge;
     vec2 to_center = normalize(geo_size * 0.5 - coords + vec2(0.0001));
     vec2 outward = normalize(coords - geo_size * 0.5 + vec2(0.0001));
+    // hyprlerp liquidEffect outputs, filled by the mask branch below:
+    // Snell-profile refraction displacement (px), its slope for the
+    // dispersion gate, and the rim highlight amount.
+    vec2 refr_disp_px = vec2(0.0);
+    float refr_slope = 0.0;
+    float mask_rim = 0.0;
 
     // Alpha-mask override: coverage is the surface's own alpha, rim
     // peaks inside the outline where the blurred alpha still falls
@@ -168,30 +174,73 @@ void main() {
             // outward normal is its negation in the same space.
             outward = normalize(vec2(-gx, -gy));
         }
+
+        // hyprlerp bezel optics (liquidEffect.glsl): u_depth is the
+        // blurred-mask stand-in for SDF distance / bezel width (0 at
+        // the outline, 1 at bezel depth). The circular-bezel slope
+        // profile bends hardest at the edge and flattens inside;
+        // Snell refraction through that normal displaces the backdrop
+        // sample by up to ~thickness px at the rim, 0 in the interior.
+        float u_depth = clamp((mbn - 0.5) * 2.0, 0.0, 1.0);
+        float om = 1.0 - u_depth;
+        float slope = min((om * sqrt(om)) / sqrt(max(u_depth * (2.0 - u_depth), 0.0001)), 4.0);
+        vec2 g_in = -outward;
+        vec3 nrm = normalize(vec3(g_in * slope, 1.0));
+        vec3 rd = refract(vec3(0.0, 0.0, -1.0), nrm, 1.0 / 1.52);
+        refr_disp_px = (rd.xy / max(-rd.z, 0.30))
+            * (38.0 * refraction_strength * refraction_spread) * 1.35;
+        refr_slope = slope;
+
+        // Rim: hairline on the AA edge + fresnel bevel splay decaying
+        // over the bezel, directionally lit from the top-left.
+        float bezel_px = 26.0 * clamp(min(geo_size.x, geo_size.y) / 180.0, 0.45, 1.0);
+        float dist_in = u_depth * bezel_px;
+        float fres = pow(1.0 - clamp(nrm.z, 0.0, 1.0), 2.6);
+        float decay = mix(2.2, max(bezel_px * 0.42, 6.0), 0.4);
+        float bevel_splay = exp(-max(dist_in - 0.5, 0.0) / decay) * fres;
+        float hairline = 4.0 * cov * (1.0 - cov);
+        float ldot = dot(g_in, vec2(-0.70710678, -0.70710678));
+        float dir_spec = pow(max(ldot, 0.0), 2.8) + pow(max(-ldot, 0.0), 3.2) * 0.6;
+        mask_rim = clamp((hairline * 0.18 + bevel_splay * 0.55)
+            * (0.35 + dir_spec) * (0.25 + fresnel_strength), 0.0, 0.9);
     }
 
     vec2 uv = clamp(v_coords, 0.001, 0.999);
-    // Refraction: sample pulled toward the center near the rim,
-    // like light bending through a thick glass edge. Quadratic in
-    // edge so the bend concentrates at the border itself. The pull
-    // is in absolute pixels, NOT scaled by the band: a 36px bar
-    // strip must bend as visibly as a tall window, or the lens
-    // effect vanishes with min(size).
-    // 38px at rim=1 mirrors hyprlerp's default liquid thickness.
-    float refr_px = refraction_strength * refraction_spread * rim * 38.0;
-    vec2 sample_uv = clamp(uv + to_center * refr_px / max(geo_size, vec2(1.0)), 0.001, 0.999);
-
     vec4 color;
-    if (chromatic_aberration > 0.001 && edge > 0.001) {
-        vec2 off = to_center * (chromatic_aberration * rim * 10.0) / max(geo_size, vec2(1.0));
-        vec4 mid = blur_sample(sample_uv);
-        color = vec4(
-            blur_sample(clamp(sample_uv + off, 0.001, 0.999)).r,
-            mid.g,
-            blur_sample(clamp(sample_uv - off, 0.001, 0.999)).b,
-            mid.a);
+    if (use_mask == 1) {
+        // Snell-displaced sample (hyprlerp liquidEffect): flat in the
+        // interior (slope -> 0), bent at the bezel; dispersion splits
+        // RGB across the displacement like their multi-tap version.
+        vec2 gsz = max(geo_size, vec2(1.0));
+        vec2 base_uv = clamp(uv + refr_disp_px / gsz, 0.001, 0.999);
+        float disperse = clamp(chromatic_aberration, 0.0, 0.5) * refraction_strength;
+        if (disperse > 0.001 && refr_slope > 0.001) {
+            vec4 mid = blur_sample(base_uv);
+            color = vec4(
+                blur_sample(clamp(uv + refr_disp_px * (1.0 - disperse) / gsz, 0.001, 0.999)).r,
+                mid.g,
+                blur_sample(clamp(uv + refr_disp_px * (1.0 + disperse) / gsz, 0.001, 0.999)).b,
+                mid.a);
+        } else {
+            color = blur_sample(base_uv);
+        }
     } else {
-        color = blur_sample(sample_uv);
+        // Rect path (windows): sample pulled toward the center near
+        // the rim, quadratic in edge so the bend concentrates at the
+        // border itself. Absolute pixels, NOT scaled by the band.
+        float refr_px = refraction_strength * refraction_spread * rim * 38.0;
+        vec2 sample_uv = clamp(uv + to_center * refr_px / max(geo_size, vec2(1.0)), 0.001, 0.999);
+        if (chromatic_aberration > 0.001 && edge > 0.001) {
+            vec2 off = to_center * (chromatic_aberration * rim * 10.0) / max(geo_size, vec2(1.0));
+            vec4 mid = blur_sample(sample_uv);
+            color = vec4(
+                blur_sample(clamp(sample_uv + off, 0.001, 0.999)).r,
+                mid.g,
+                blur_sample(clamp(sample_uv - off, 0.001, 0.999)).b,
+                mid.a);
+        } else {
+            color = blur_sample(sample_uv);
+        }
     }
 
     // Color grading (premultiplied space; backdrop alpha is ~1 in
@@ -211,10 +260,19 @@ void main() {
     // max, specular as a narrow streak — a lit glass line, not a
     // white wash inside the border.
     color.rgb = mix(color.rgb, tint_color.rgb, tint_color.a);
-    color.rgb += vec3(fresnel_strength * 0.35) * rim;
-    vec2 centered = coords / max(geo_size, vec2(1.0)) - 0.5;
-    float spec_t = clamp(dot(centered, specular_dir) * 2.0 + 0.5, 0.0, 1.0);
-    color.rgb += vec3(specular_strength * pow(spec_t, 6.0) * rim);
+    if (use_mask == 1) {
+        // hyprlerp spill rim: hairline + bevel splay blended toward a
+        // near-white rim color tinted by the backdrop itself.
+        vec3 spill = mix(vec3(0.98, 0.99, 1.0),
+                         clamp(color.rgb * 1.45 + 0.22, 0.0, 1.0), 0.34);
+        color.rgb = mix(color.rgb, spill, mask_rim * 0.4)
+            + spill * mask_rim * 0.6 * (1.0 - clamp(color.rgb, vec3(0.0), vec3(1.0)) * 0.4);
+    } else {
+        color.rgb += vec3(fresnel_strength * 0.35) * rim;
+        vec2 centered = coords / max(geo_size, vec2(1.0)) - 0.5;
+        float spec_t = clamp(dot(centered, specular_dir) * 2.0 + 0.5, 0.0, 1.0);
+        color.rgb += vec3(specular_strength * pow(spec_t, 6.0) * rim);
+    }
 
     // Bevel (e22 follow-up): a thin lit line exactly on the border,
     // bright on the light side, shadowed on the far side — the
