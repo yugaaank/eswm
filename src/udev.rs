@@ -303,6 +303,9 @@ struct PerWindowBackdrop {
 struct LayerGlassMask {
     commit: CommitCounter,
     size: Size<i32, Physical>,
+    /// Tight alpha bounds inside the mask (physical px, y down) —
+    /// layer shadows frame this, not the transparent host rect.
+    bounds: Rectangle<i32, Physical>,
     mask: GlesTexture,
     blur: Option<GlesTexture>,
     blur_mid: Option<GlesTexture>,
@@ -1840,6 +1843,8 @@ fn layer_glass_mask_texture(
                 return None;
             }
         };
+    let mut coverage = 0f32;
+    let mut mask_bounds = Rectangle::new(Point::from((0, 0)), size);
     {
         let damage = [Rectangle::from_size(size)];
         let rendered = (|| -> Result<(), String> {
@@ -1852,6 +1857,48 @@ fn layer_glass_mask_texture(
             let _ = frame.clear(Color32F::TRANSPARENT, &damage);
             draw_render_elements(&mut frame, 1.0, &elements, &damage)
                 .map_err(|e| format!("draw: {e:?}"))?;
+            // UAT diagnostic (remove once mask sampling is confirmed):
+            // alpha coverage of the freshly rendered mask, so the log
+            // says whether the mask content or the shader sampling is
+            // wrong when glass is missing/mirrored.
+            let total = (size.w.max(0) as usize) * (size.h.max(0) as usize);
+            if total > 0 && total <= 16_777_216 {
+                let mut px = vec![0u8; total * 4];
+                let _ = frame.with_context(|gl| unsafe {
+                    gl.ReadPixels(
+                        0,
+                        0,
+                        size.w,
+                        size.h,
+                        smithay::backend::renderer::gles::ffi::RGBA,
+                        smithay::backend::renderer::gles::ffi::UNSIGNED_BYTE,
+                        px.as_mut_ptr() as *mut std::ffi::c_void,
+                    );
+                });
+                let w_row = size.w.max(1) as usize;
+                let (mut minx, mut miny, mut maxx, mut maxy) =
+                    (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                let mut hit = 0usize;
+                for (i, a) in px.iter().skip(3).step_by(4).enumerate() {
+                    if *a > 10 {
+                        hit += 1;
+                        let x = (i % w_row) as i32;
+                        // GL row 0 is the framebuffer bottom = logical bottom.
+                        let y = size.h - 1 - (i / w_row) as i32;
+                        minx = minx.min(x);
+                        maxx = maxx.max(x);
+                        miny = miny.min(y);
+                        maxy = maxy.max(y);
+                    }
+                }
+                coverage = hit as f32 / total as f32;
+                if maxx >= minx {
+                    mask_bounds = Rectangle::new(
+                        Point::from((minx, miny)),
+                        Size::from((maxx - minx + 1, maxy - miny + 1)),
+                    );
+                }
+            }
             let _sync = frame.finish().map_err(|e| format!("finish: {e:?}"))?;
             Ok(())
         })();
@@ -1869,6 +1916,7 @@ fn layer_glass_mask_texture(
     let mut entry = LayerGlassMask {
         commit,
         size,
+        bounds: mask_bounds,
         mask: mask_tex.clone(),
         blur: None,
         blur_mid: None,
@@ -1899,7 +1947,10 @@ fn layer_glass_mask_texture(
         return None;
     };
     if noisy {
-        tracing::debug!("layer glass mask: generated {size:?} scale {scale}");
+        warn!(
+            "layer glass mask: generated {size:?} scale {scale} alpha coverage {:.1}%",
+            coverage * 100.0
+        );
     }
     if masks.len() >= 64 {
         masks.clear();
@@ -6187,15 +6238,17 @@ impl State {
                         );
                         if let Some((mask, mask_blur)) = mask_pair {
                             // smithay v_coords fraction for this fragment:
-                            // the snapshot sub-rect (src_rect, in downscaled
-                            // px) over the whole snapshot texture.
+                            // src_rect is already in downscaled snapshot
+                            // px, so origin/scale over the snapshot size
+                            // are plain fractions (an extra *ds here once
+                            // pushed every sample outside the mask).
                             let uv_origin = [
-                                (src_rect.loc.x * ds / snap_size.w.max(1) as f64) as f32,
-                                (src_rect.loc.y * ds / snap_size.h.max(1) as f64) as f32,
+                                (src_rect.loc.x / snap_size.w.max(1) as f64) as f32,
+                                (src_rect.loc.y / snap_size.h.max(1) as f64) as f32,
                             ];
                             let uv_scale = [
-                                (src_rect.size.w * ds / snap_size.w.max(1) as f64) as f32,
-                                (src_rect.size.h * ds / snap_size.h.max(1) as f64) as f32,
+                                (src_rect.size.w / snap_size.w.max(1) as f64) as f32,
+                                (src_rect.size.h / snap_size.h.max(1) as f64) as f32,
                             ];
                             elem = elem.with_mask(
                                 mask,
@@ -6223,6 +6276,32 @@ impl State {
                     width: geom.size.w.max(0) as u32,
                     height: geom.size.h.max(0) as u32,
                 };
+                // Frame the shadow on the painted alpha (mask bounds),
+                // not the transparent host rect: a dock pill gets a pill
+                // shadow, not a full-width strip halo floating around
+                // empty margins. Radius caps at half height (capsule).
+                let (shadow_frame, shadow_radius) =
+                    match udev.layer_glass_masks.get(&layer.wl_surface().id()) {
+                        Some(cached) => {
+                            let b = cached.bounds;
+                            let h_logical =
+                                ((b.size.h as f64 / out_scale).round() as i32).max(0);
+                            (
+                                wm::Rect {
+                                    x: global_loc.x
+                                        + (b.loc.x as f64 / out_scale).round() as i32,
+                                    y: global_loc.y
+                                        + (b.loc.y as f64 / out_scale).round() as i32,
+                                    width: ((b.size.w as f64 / out_scale).round()
+                                        as i32)
+                                        .max(0) as u32,
+                                    height: h_logical.max(0) as u32,
+                                },
+                                (h_logical / 2).clamp(0, 40) as u32,
+                            )
+                        }
+                        None => (shadow_frame, 0),
+                    };
                 if let Some(shadow_geom) = crate::shadow::layer_shadow_geometry(
                     shadow_frame,
                     output_frame,
@@ -6231,6 +6310,7 @@ impl State {
                     shadow_enabled,
                     shadow_blur,
                     shadow_offset,
+                    shadow_radius,
                 ) && let Some(elem) = crate::shadow::shadow_element(
                     &mut renderer,
                     &shadow_geom,

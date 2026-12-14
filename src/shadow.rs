@@ -176,6 +176,7 @@ pub fn layer_spans_near_full_height(frame: Rect, output: Rect) -> bool {
 /// otherwise the square-cornered geometry behind the surface.
 /// Keeping every gate here means the render loop never branches on
 /// policy — it just asks, and draws what it is given.
+#[allow(clippy::too_many_arguments)]
 pub fn layer_shadow_geometry(
     frame: Rect,
     output: Rect,
@@ -184,6 +185,7 @@ pub fn layer_shadow_geometry(
     enabled: bool,
     blur: u32,
     offset: (i32, i32),
+    corner_radius: u32,
 ) -> Option<ShadowGeometry> {
     if !enabled
         || layer_shadow_skipped(namespace, skip)
@@ -192,7 +194,7 @@ pub fn layer_shadow_geometry(
     {
         return None;
     }
-    shadow_geometry(frame, Corners::all(0), blur, offset)
+    shadow_geometry(frame, Corners::all(corner_radius), blur, offset)
 }
 
 /// The shader inputs for one shadow. Pure, so it can be checked without a GL
@@ -384,37 +386,37 @@ mod tests {
         let bar = Rect { x: 0, y: 0, width: 1920, height: 32 };
         let skip: Vec<String> = vec!["quickshell:island".to_string()];
 
-        let g = layer_shadow_geometry(bar, output, "waybar", &skip, true, 20, (0, 8))
+        let g = layer_shadow_geometry(bar, output, "waybar", &skip, true, 20, (0, 8), 0)
             .expect("a bar layer earns its shadow");
         assert_eq!(g.radius, [0.0, 0.0, 0.0, 0.0], "layer shadows are square");
         assert_eq!(g.blur, 20.0);
 
         assert!(
-            layer_shadow_geometry(bar, output, "quickshell:island", &skip, true, 20, (0, 8))
+            layer_shadow_geometry(bar, output, "quickshell:island", &skip, true, 20, (0, 8), 0)
                 .is_none(),
             "a skipped namespace gets no square halo around its pill"
         );
         assert!(
-            layer_shadow_geometry(output, output, "waybar", &skip, true, 20, (0, 8)).is_none(),
+            layer_shadow_geometry(output, output, "waybar", &skip, true, 20, (0, 8), 0).is_none(),
             "a wallpaper covering the output gets no offscreen halo"
         );
         assert!(
-            layer_shadow_geometry(bar, output, "waybar", &skip, false, 20, (0, 8)).is_none(),
+            layer_shadow_geometry(bar, output, "waybar", &skip, false, 20, (0, 8), 0).is_none(),
             "the global shadow switch governs layers too"
         );
         assert!(
-            layer_shadow_geometry(bar, output, "waybar", &skip, true, 0, (0, 8)).is_none(),
+            layer_shadow_geometry(bar, output, "waybar", &skip, true, 0, (0, 8), 0).is_none(),
             "zero blur draws nothing, same as windows"
         );
         assert!(
-            layer_shadow_geometry(bar, output, "quickshell:island", &[], true, 20, (0, 8))
+            layer_shadow_geometry(bar, output, "quickshell:island", &[], true, 20, (0, 8), 0)
                 .is_some(),
             "an empty skip list shadows even the island"
         );
 
         let full_height_strip = Rect { x: 1620, y: 0, width: 300, height: 1080 };
         assert!(
-            layer_shadow_geometry(full_height_strip, output, "somepanel", &[], true, 20, (0, 8))
+            layer_shadow_geometry(full_height_strip, output, "somepanel", &[], true, 20, (0, 8), 0)
                 .is_none(),
             "a frame spanning the full height gets no vertical shadow band, whatever its namespace"
         );
@@ -426,23 +428,23 @@ mod tests {
         // around the reservoir bands the whole vertical screen.
         let drawer_reservoir = Rect { x: 1520, y: 40, width: 400, height: 1040 };
         assert!(
-            layer_shadow_geometry(drawer_reservoir, output, "somedrawer", &[], true, 20, (0, 8))
+            layer_shadow_geometry(drawer_reservoir, output, "somedrawer", &[], true, 20, (0, 8), 0)
                 .is_none(),
             "a near-full-height drawer reservoir touching the bottom gets no shadow band"
         );
         let floating_tall_panel = Rect { x: 1400, y: 100, width: 400, height: 900 };
         assert!(
-            layer_shadow_geometry(floating_tall_panel, output, "somedrawer", &[], true, 20, (0, 8))
+            layer_shadow_geometry(floating_tall_panel, output, "somedrawer", &[], true, 20, (0, 8), 0)
                 .is_some(),
             "a tall panel floating clear of both edges still earns its shadow"
         );
         let drawer_460 = Rect { x: 1400, y: 48, width: 340, height: 472 };
         assert!(
-            layer_shadow_geometry(drawer_460, output, "somedrawer", &[], true, 20, (0, 8)).is_some(),
+            layer_shadow_geometry(drawer_460, output, "somedrawer", &[], true, 20, (0, 8), 0).is_some(),
             "a genuinely short drawer (460 px class) still earns its shadow"
         );
         assert!(
-            layer_shadow_geometry(bar, output, "somepanel", &[], true, 20, (0, 8)).is_some(),
+            layer_shadow_geometry(bar, output, "somepanel", &[], true, 20, (0, 8), 0).is_some(),
             "a full-width short bar still earns its shadow"
         );
     }
