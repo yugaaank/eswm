@@ -109,8 +109,10 @@ dock minimize/restore, lock screen, screenshot region, overview previews.
   outside the surface rect is clipped in the mask; backdrop snapshot
   does not track layer commits yet (`src/backdrop.rs` BackdropKey) —
   frost can lag one commit behind animating layer glass. First live
-  UAT must confirm mask V orientation (shader flips Y; one-line fix
-  if the shape lands upside down).
+  UAT (2026-12-14) caught the mask V axis mirrored inside the surface
+  rect — glass drawn a surface-height away from its pane — because the
+  shader flipped Y against smithay's flip180 offscreen projection;
+  fixed same day by sampling v with coords.y (gradient Y negated).
 - Lerp switcher commits on key-release upstream; Lua binds have no
   release hook, so eswm-native Alt+Tab remains the daily driver and the
   Lerp switcher is bound to Super+Tab by press.
