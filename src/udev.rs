@@ -1798,11 +1798,20 @@ fn layer_glass_mask_texture(
     size: Size<i32, Physical>,
     scale: f64,
 ) -> Option<(GlesTexture, GlesTexture)> {
+    let id = ws.id();
+    // Live-UAT debugging (2026-12-14): a silently-None mask falls back
+    // to rect glass, which reads as "glass displaced from its pane".
+    // Warn on generation failure until one ever succeeds for a surface.
+    let noisy = !masks.contains_key(&id);
     let gl = renderer.gl_renderer();
     let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         render_elements_from_surface_tree(gl, ws, (0, 0), scale, 1.0, Kind::Unspecified);
-    let commit = elements.first().map(|e| e.current_commit())?;
-    let id = ws.id();
+    let Some(commit) = elements.first().map(|e| e.current_commit()) else {
+        if noisy {
+            warn!("layer glass mask: empty surface tree for size {size:?}");
+        }
+        return None;
+    };
     if let Some(cached) = masks.get(&id) {
         // Steady surface: exact-commit hit. Animating surface (new
         // commit at the same size): serve the last mask for up to
@@ -1818,19 +1827,40 @@ fn layer_glass_mask_texture(
         }
     }
     let mut mask_tex: GlesTexture =
-        Offscreen::<GlesTexture>::create_buffer(
+        match Offscreen::<GlesTexture>::create_buffer(
             gl,
             Fourcc::Abgr8888,
             Size::<i32, smithay::utils::Buffer>::from((size.w, size.h)),
-        )
-        .ok()?;
+        ) {
+            Ok(t) => t,
+            Err(err) => {
+                if noisy {
+                    warn!("layer glass mask: create_buffer failed: {err:?}");
+                }
+                return None;
+            }
+        };
     {
         let damage = [Rectangle::from_size(size)];
-        let mut target = gl.bind(&mut mask_tex).ok()?;
-        let mut frame = gl.render(&mut target, size, Transform::Normal).ok()?;
-        let _ = frame.clear(Color32F::TRANSPARENT, &damage);
-        draw_render_elements(&mut frame, 1.0, &elements, &damage).ok()?;
-        let _sync = frame.finish().ok()?;
+        let rendered = (|| -> Result<(), String> {
+            let mut target = gl
+                .bind(&mut mask_tex)
+                .map_err(|e| format!("bind: {e:?}"))?;
+            let mut frame = gl
+                .render(&mut target, size, Transform::Normal)
+                .map_err(|e| format!("render: {e:?}"))?;
+            let _ = frame.clear(Color32F::TRANSPARENT, &damage);
+            draw_render_elements(&mut frame, 1.0, &elements, &damage)
+                .map_err(|e| format!("draw: {e:?}"))?;
+            let _sync = frame.finish().map_err(|e| format!("finish: {e:?}"))?;
+            Ok(())
+        })();
+        if let Err(err) = rendered {
+            if noisy {
+                warn!("layer glass mask: offscreen render failed: {err}");
+            }
+            return None;
+        }
     }
     drop(elements);
     // Rim falloff band matches the shader's 5%-of-min-side band.
@@ -1862,7 +1892,15 @@ fn layer_glass_mask_texture(
     ) {
         entry.blur = Some(blurred);
     }
-    let blur = entry.blur.clone()?;
+    let Some(blur) = entry.blur.clone() else {
+        if noisy {
+            warn!("layer glass mask: blur passes failed for size {size:?}");
+        }
+        return None;
+    };
+    if noisy {
+        tracing::debug!("layer glass mask: generated {size:?} scale {scale}");
+    }
     if masks.len() >= 64 {
         masks.clear();
     }
@@ -6061,6 +6099,11 @@ impl State {
                     } else {
                         backdrop_blur
                     };
+                    let snap_size = if udev.backdrop_blur_texture.is_some() {
+                        udev.backdrop_blur_size
+                    } else {
+                        udev.backdrop_size
+                    };
                     // Alpha-mask shape first: the surface's own rendered
                     // alpha decides where glass draws (dock pill, popover
                     // bubble), so no frost leaks onto bare wallpaper in
@@ -6143,7 +6186,24 @@ impl State {
                             layer_glass,
                         );
                         if let Some((mask, mask_blur)) = mask_pair {
-                            elem = elem.with_mask(mask, mask_blur, surf_size_phys);
+                            // smithay v_coords fraction for this fragment:
+                            // the snapshot sub-rect (src_rect, in downscaled
+                            // px) over the whole snapshot texture.
+                            let uv_origin = [
+                                (src_rect.loc.x * ds / snap_size.w.max(1) as f64) as f32,
+                                (src_rect.loc.y * ds / snap_size.h.max(1) as f64) as f32,
+                            ];
+                            let uv_scale = [
+                                (src_rect.size.w * ds / snap_size.w.max(1) as f64) as f32,
+                                (src_rect.size.h * ds / snap_size.h.max(1) as f64) as f32,
+                            ];
+                            elem = elem.with_mask(
+                                mask,
+                                mask_blur,
+                                surf_size_phys,
+                                uv_origin,
+                                uv_scale,
+                            );
                         }
                         let glass_target = match layer.layer() {
                             WlrLayer::Overlay | WlrLayer::Top => &mut layer_glass_above,

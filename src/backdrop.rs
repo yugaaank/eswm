@@ -219,6 +219,12 @@ pub struct GlassUniforms {
     pub use_mask: i32,
     /// Mask texture size in physical px (the surface rect it covers).
     pub mask_size: [f32; 2],
+    /// Element fraction from smithay's `v_coords`: the inner snapshot
+    /// element samples a sub-rect of the snapshot texture, so mask UVs
+    /// derive from `(v_coords - origin) / scale` — the exact mapping
+    /// smithay itself used for this fragment's dst rect.
+    pub mask_uv_origin: [f32; 2],
+    pub mask_uv_scale: [f32; 2],
 }
 
 /// Map a resolved glass look onto shader uniforms. `geometry` is the
@@ -274,6 +280,8 @@ pub fn glass_uniforms(
             geometry.size.w.max(0) as f32,
             geometry.size.h.max(0) as f32,
         ],
+        mask_uv_origin: [0.0, 0.0],
+        mask_uv_scale: [1.0, 1.0],
     }
 }
 
@@ -313,6 +321,8 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("mask_blur_tex", 2i32),
         Uniform::new("use_mask", u.use_mask),
         Uniform::new("mask_size", u.mask_size),
+        Uniform::new("mask_uv_origin", u.mask_uv_origin),
+        Uniform::new("mask_uv_scale", u.mask_uv_scale),
     ]
 }
 
@@ -415,6 +425,8 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("mask_blur_tex", UniformType::_1i),
                 UniformName::new("use_mask", UniformType::_1i),
                 UniformName::new("mask_size", UniformType::_2f),
+                UniformName::new("mask_uv_origin", UniformType::_2f),
+                UniformName::new("mask_uv_scale", UniformType::_2f),
             ],
         )
         .map_err(|err| tracing::warn!(?err, "backdrop-blur shader compile failed"))
@@ -482,12 +494,18 @@ impl BlurElement {
         mask: GlesTexture,
         mask_blur: GlesTexture,
         mask_size: Size<i32, Physical>,
+        mask_uv_origin: [f32; 2],
+        mask_uv_scale: [f32; 2],
     ) -> Self {
         for u in &mut self.uniforms {
             if u.name == "use_mask" {
                 u.value = 1i32.into();
             } else if u.name == "mask_size" {
                 u.value = [mask_size.w.max(0) as f32, mask_size.h.max(0) as f32].into();
+            } else if u.name == "mask_uv_origin" {
+                u.value = mask_uv_origin.into();
+            } else if u.name == "mask_uv_scale" {
+                u.value = mask_uv_scale.into();
             }
         }
         self.mask = Some(mask);
