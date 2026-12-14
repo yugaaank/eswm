@@ -130,13 +130,14 @@ void main() {
     // peaks inside the outline where the blurred alpha still falls
     // off, and the bevel normal comes from the mask gradient. Mask UV
     // derives from v_coords (smithay's own dst mapping, fraction 0 at
-    // the element's top-left) rather than fragcoord math, whose
-    // projection flips made the mask land mirrored/displaced in live
-    // UAT; FBO texel v=0 is the logical bottom, hence 1.0 - mf.y.
+    // the element's top-left) rather than fragcoord math. Empirically
+    // (live UAT, two rounds): smithay's offscreen FBO row 0 is the
+    // logical top in this pipeline, so v runs with mf.y unflipped —
+    // flipping here mirrored the shape inside the surface rect.
     if (use_mask == 1) {
         vec2 msize = max(mask_size, vec2(1.0));
         vec2 mf = (v_coords - mask_uv_origin) / max(mask_uv_scale, vec2(0.0001));
-        vec2 muv = vec2(mf.x, 1.0 - mf.y);
+        vec2 muv = vec2(mf.x, mf.y);
         vec2 mc = clamp(muv, 0.0, 1.0);
         float ma = texture2D(mask_tex, mc).a;
         if (ma <= 0.001) {
@@ -152,9 +153,9 @@ void main() {
         float gy = texture2D(mask_tex, clamp(muv + vec2(0.0, e.y), 0.0, 1.0)).a
                  - texture2D(mask_tex, clamp(muv - vec2(0.0, e.y), 0.0, 1.0)).a;
         if (length(vec2(gx, gy)) > 0.0001) {
-            // Gradient measured in mask UV space (v up): outward in
-            // coords space (y down) negates x and keeps y.
-            outward = normalize(vec2(-gx, gy));
+            // Gradient measured in mask UV space (v down with mf.y):
+            // outward normal is its negation in the same space.
+            outward = normalize(vec2(-gx, -gy));
         }
     }
 

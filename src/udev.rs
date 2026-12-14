@@ -6319,8 +6319,28 @@ impl State {
                 // not the transparent host rect: a dock pill gets a pill
                 // shadow, not a full-width strip halo floating around
                 // empty margins. Radius caps at half height (capsule).
+                // Shadow framing prefers the input-region hull: it is
+                // the widget rect the client itself reports, updated
+                // per commit with no throttle — mask alpha bounds step
+                // at the 50 ms regeneration cadence and read as shadow
+                // flicker while a panel animates open.
+                let hull_shadow = input_bounds.map(|ib| {
+                    let h_logical = ib.size.h.max(0);
+                    (
+                        wm::Rect {
+                            x: global_loc.x + ib.loc.x,
+                            y: global_loc.y + ib.loc.y,
+                            width: ib.size.w.max(0) as u32,
+                            height: h_logical.max(0) as u32,
+                        },
+                        (h_logical / 2).clamp(0, 40) as u32,
+                        true,
+                    )
+                });
                 let (shadow_frame, shadow_radius, shadow_enabled_here) =
-                    match udev.layer_glass_masks.get(&layer.wl_surface().id()) {
+                    match hull_shadow {
+                        Some(hull) => hull,
+                        None => match udev.layer_glass_masks.get(&layer.wl_surface().id()) {
                         // Empty mask (panel still closed / first commit):
                         // no shadow until the mask has painted content,
                         // else the full-rect fallback halo flashes on
@@ -6348,6 +6368,7 @@ impl State {
                             )
                         }
                         None => (shadow_frame, 0, true),
+                        },
                     };
                 if let Some(shadow_geom) = crate::shadow::layer_shadow_geometry(
                     shadow_frame,
