@@ -144,8 +144,19 @@ void main() {
             discard;
         }
         float mb = texture2D(mask_blur_tex, mc).a;
-        coverage = ma;
-        rim = clamp(ma * (1.0 - mb) * 2.5, 0.0, 1.0);
+        // hyprlerp semantics: inside is binary, not the pane's own
+        // alpha. Their SDF seeds from alpha>threshold with coverage
+        // normalized to 1 inside (shape-color panes paint alpha
+        // ~0.24 yet glass there is fully opaque); using raw ma as
+        // coverage left the sharp backdrop 58% visible and put the
+        // "rim" across the whole pane interior. Normalize both
+        // masks by the same ramp: cov reaches 1 just inside the AA
+        // edge, rim peaks only in the bezel band where the blurred
+        // mask still falls off.
+        float cov = smoothstep(0.01, 0.25, ma);
+        float mbn = smoothstep(0.01, 0.25, mb);
+        coverage = cov;
+        rim = clamp(cov * (1.0 - mbn) * 1.6, 0.0, 1.0);
         edge = rim;
         vec2 e = vec2(1.0 / msize.x, 1.0 / msize.y);
         float gx = texture2D(mask_tex, clamp(muv + vec2(e.x, 0.0), 0.0, 1.0)).a
@@ -166,7 +177,8 @@ void main() {
     // is in absolute pixels, NOT scaled by the band: a 36px bar
     // strip must bend as visibly as a tall window, or the lens
     // effect vanishes with min(size).
-    float refr_px = refraction_strength * refraction_spread * rim * 26.0;
+    // 38px at rim=1 mirrors hyprlerp's default liquid thickness.
+    float refr_px = refraction_strength * refraction_spread * rim * 38.0;
     vec2 sample_uv = clamp(uv + to_center * refr_px / max(geo_size, vec2(1.0)), 0.001, 0.999);
 
     vec4 color;
