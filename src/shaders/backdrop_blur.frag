@@ -124,14 +124,17 @@ void main() {
     vec2 to_center = normalize(geo_size * 0.5 - coords + vec2(0.0001));
     vec2 outward = normalize(coords - geo_size * 0.5 + vec2(0.0001));
 
-    // Alpha-mask override: coverage is the surface's own alpha (v is
-    // flipped: texture row 0 is the logical bottom, coords.y=0 is the
-    // top), rim peaks inside the outline where the blurred alpha still
-    // falls off, and the bevel normal comes from the mask gradient.
+    // Alpha-mask override: coverage is the surface's own alpha, rim
+    // peaks inside the outline where the blurred alpha still falls
+    // off, and the bevel normal comes from the mask gradient. UV v
+    // runs with coords.y (down): smithay's flip180 projection puts
+    // logical-top texels at v=0 in its offscreen targets — flipping
+    // here mirrored the mask inside the surface rect (glass drawn a
+    // surface-height away from its pane, caught in live UAT).
     if (use_mask == 1) {
         vec2 msize = max(mask_size, vec2(1.0));
         vec2 muv = vec2((coords.x + 0.5) / msize.x,
-                        1.0 - (coords.y + 0.5) / msize.y);
+                        (coords.y + 0.5) / msize.y);
         vec2 mc = clamp(muv, 0.0, 1.0);
         float ma = texture2D(mask_tex, mc).a;
         if (ma <= 0.001) {
@@ -147,7 +150,9 @@ void main() {
         float gy = texture2D(mask_tex, clamp(muv + vec2(0.0, e.y), 0.0, 1.0)).a
                  - texture2D(mask_tex, clamp(muv - vec2(0.0, e.y), 0.0, 1.0)).a;
         if (length(vec2(gx, gy)) > 0.0001) {
-            outward = normalize(vec2(-gx, gy));
+            // Gradient measured in UV space (v down with coords.y):
+            // outward normal is its negation in the same space.
+            outward = normalize(vec2(-gx, -gy));
         }
     }
 
