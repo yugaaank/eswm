@@ -30,7 +30,14 @@ static BACKDROP_BLUR_SHADER: &str = include_str!("shaders/backdrop_blur.frag");
 /// Snapshot downscale factor: the backdrop texture is this many times
 /// smaller than the window it frosts (rune's pyramid discipline —
 /// blur at reduced res, upscale once).
-pub const BACKDROP_DOWNSCALE: i32 = 4;
+///
+/// 1 (full res) since the Lerp liquid-glass UAT: at 4x the snapshot
+/// destroyed thin backdrop detail (wallpaper veins went sub-texel)
+/// and, after blur+tint, glass read as flat black instead of liquid
+/// — hyprlerp blurs the live framebuffer at full res for the same
+/// reason. Cost is bounded by the key-change gate + 100 ms capture
+/// throttle; window frost gets the fidelity too.
+pub const BACKDROP_DOWNSCALE: i32 = 1;
 
 /// Whether a window gets a frosted backdrop (e18s02): blur must be
 /// enabled (radius > 0) and the window either listed by app_id or
