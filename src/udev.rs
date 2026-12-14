@@ -101,7 +101,8 @@ type UdevRenderer<'a> = MultiRenderer<
 
 /// A below-band layer surface kept for backdrop snapshots (e18s02):
 /// its wl_surface, output location and size in logical px.
-type BelowLayerSurface = (WlSurface, Point<i32, Logical>, Size<i32, Logical>);
+type BelowLayerSurface =
+    (WlSurface, Point<i32, Logical>, Size<i32, Logical>, CommitCounter);
 
 render_elements! {
     pub EswmRenderElements<R> where
@@ -5154,9 +5155,15 @@ impl State {
             key.windows
                 .push((t.3, commit, t.1, t.2, t.5.width as i32, t.5.height as i32));
         }
-        for (surf, loc, size) in below_layers {
-            key.layers
-                .push((surf.id().protocol_id(), loc.x, loc.y, size.w, size.h));
+        for (surf, loc, size, commit) in below_layers {
+            key.layers.push((
+                surf.id().protocol_id(),
+                *commit,
+                loc.x,
+                loc.y,
+                size.w,
+                size.h,
+            ));
         }
         let entry = backdrops.entry(id).or_default();
         if entry.texture.is_none()
@@ -5176,7 +5183,7 @@ impl State {
                     },
                 ));
             }
-            for (surf, loc, _size) in below_layers {
+            for (surf, loc, _size, _commit) in below_layers {
                 below.push((
                     surf.clone(),
                     Point::from((
@@ -6058,10 +6065,6 @@ impl State {
                     origin.x + geom.loc.x,
                     origin.y + geom.loc.y,
                 ));
-                if matches!(layer.layer(), WlrLayer::Bottom | WlrLayer::Background) {
-                    below_layer_surfaces
-                        .push((layer.wl_surface().clone(), global_loc, geom.size));
-                }
                 let tree = render_elements_from_surface_tree(
                     &mut renderer,
                     layer.wl_surface(),
@@ -6070,6 +6073,18 @@ impl State {
                     1.0,
                     Kind::Unspecified,
                 );
+                if matches!(layer.layer(), WlrLayer::Bottom | WlrLayer::Background) {
+                    let commit = tree
+                        .first()
+                        .map(|e: &WaylandSurfaceRenderElement<_>| e.current_commit())
+                        .unwrap_or_default();
+                    below_layer_surfaces.push((
+                        layer.wl_surface().clone(),
+                        global_loc,
+                        geom.size,
+                        commit,
+                    ));
+                }
                 let target = match layer.layer() {
                     WlrLayer::Overlay | WlrLayer::Top => &mut layer_elements_above,
                     WlrLayer::Bottom | WlrLayer::Background => &mut layer_elements_below,
@@ -6484,9 +6499,15 @@ impl State {
                     key.windows
                         .push((t.3, commit, t.1, t.2, t.5.width as i32, t.5.height as i32));
                 }
-                for (surf, loc, size) in &below_layer_surfaces {
-                    key.layers
-                        .push((surf.id().protocol_id(), loc.x, loc.y, size.w, size.h));
+                for (surf, loc, size, commit) in &below_layer_surfaces {
+                    key.layers.push((
+                        surf.id().protocol_id(),
+                        *commit,
+                        loc.x,
+                        loc.y,
+                        size.w,
+                        size.h,
+                    ));
                 }
                 let needs = (udev.backdrop_texture.is_none()
                     || crate::backdrop::backdrop_needs_refresh(&udev.backdrop_key, &key))
@@ -6510,7 +6531,7 @@ impl State {
                             },
                         ));
                     }
-                    for (surf, loc, _size) in &below_layer_surfaces {
+                    for (surf, loc, _size, _commit) in &below_layer_surfaces {
                         below.push((
                             surf.clone(),
                             Point::from((
@@ -6616,7 +6637,7 @@ impl State {
                 {
                     let mut below_xray: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
-                    for (surf, loc, _size) in &below_layer_surfaces {
+                    for (surf, loc, _size, _commit) in &below_layer_surfaces {
                         below_xray.push((
                             surf.clone(),
                             Point::from((

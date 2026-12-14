@@ -163,8 +163,12 @@ pub fn backdrop_texture_size(width: u32, height: u32, downscale: i32) -> (u32, u
 pub struct BackdropKey {
     /// (window id, surface commit seq, x, y, w, h) in logical px.
     pub windows: Vec<(u64, u64, i32, i32, i32, i32)>,
-    /// (surface protocol id, x, y, w, h) in logical px.
-    pub layers: Vec<(u32, i32, i32, i32, i32)>,
+    /// (surface protocol id, commit counter, x, y, w, h) in logical px.
+    /// The commit counter is load-bearing: without it a layer surface
+    /// that only changes content (awww wallpaper swap, same rect)
+    /// never invalidates the snapshot and glass frosts a stale
+    /// startup frame forever.
+    pub layers: Vec<(u32, CommitCounter, i32, i32, i32, i32)>,
 }
 
 /// Whether a placed window contributes its surface to the shared
@@ -814,7 +818,7 @@ mod tests {
         // rect change in the below-stack invalidates it.
         let base = BackdropKey {
             windows: vec![(7, 42, 100, 50, 800, 600)],
-            layers: vec![(3, 0, 0, 1920, 40)],
+            layers: vec![(3, CommitCounter::default(), 0, 0, 1920, 40)],
         };
         assert!(
             !backdrop_needs_refresh(&base, &base.clone()),
