@@ -1609,9 +1609,31 @@ fn snapshot_shared_backdrop(
             px.iter().skip(i).step_by(4).map(|v| *v as f32).sum::<f32>() / 16.0
         };
         let (mr, mg, mb, ma) = (mean(0), mean(1), mean(2), mean(3));
-        if ma < 12.0 || (mr + mg + mb) < 24.0 {
+        // Bottom strip (dock region) + top strip (bar region): a
+        // capture can have centre content yet empty edges if the
+        // wallpaper element landed offset/scaled wrong in the FBO.
+        let mut strip = |y: i32| -> (f32, f32) {
+            let mut buf = [0u8; 4 * 64];
+            let _ = frame.with_context(|gl| unsafe {
+                gl.ReadPixels(
+                    0,
+                    y,
+                    64,
+                    1,
+                    smithay::backend::renderer::gles::ffi::RGBA,
+                    smithay::backend::renderer::gles::ffi::UNSIGNED_BYTE,
+                    buf.as_mut_ptr() as *mut std::ffi::c_void,
+                );
+            });
+            let lum: f32 = buf.iter().skip(0).step_by(4).map(|v| *v as f32).sum();
+            let alp: f32 = buf.iter().skip(3).step_by(4).map(|v| *v as f32).sum();
+            (lum / 64.0, alp / 64.0)
+        };
+        let (bot_lum, bot_a) = strip(tex_size.h.saturating_sub(1));
+        let (top_lum, top_a) = strip(0);
+        if ma < 12.0 || (mr + mg + mb) < 24.0 || bot_a < 12.0 || top_a < 12.0 {
             warn!(
-                "backdrop snapshot near-empty: centre mean rgba=({mr:.0},{mg:.0},{mb:.0},{ma:.0}) below={} tex={tex_size:?}",
+                "backdrop snapshot content: centre rgba=({mr:.0},{mg:.0},{mb:.0},{ma:.0}) top lum/a=({top_lum:.0}/{top_a:.0}) bottom lum/a=({bot_lum:.0}/{bot_a:.0}) below={} tex={tex_size:?}",
                 elements.len(),
             );
         }
