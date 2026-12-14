@@ -6146,6 +6146,8 @@ impl State {
                 // UAT diagnostic (once per surface): which gate keeps
                 // bar/dock hosts out of mask generation entirely.
                 if backdrop_blur > 0.0
+                    && geom.size.w > 0
+                    && geom.size.h > 0
                     && !udev.glass_gate_seen.contains(&layer.wl_surface().id())
                 {
                     udev.glass_gate_seen.insert(layer.wl_surface().id());
@@ -6195,6 +6197,15 @@ impl State {
                         surf_size_phys,
                         out_scale,
                     );
+                    if !udev.layer_glass_masks.contains_key(&layer.wl_surface().id()) {
+                        warn!(
+                            "layer glass block: ns={} size={:?} mask={} fullscreen={}",
+                            layer.namespace(),
+                            surf_size_phys,
+                            mask_pair.is_some(),
+                            fullscreen_glass,
+                        );
+                    }
                     // Fullscreen hosts (bar/dock panels anchored on all
                     // edges) were excluded wholesale by the pre-mask
                     // guard: an opaque quad would lens the whole output.
