@@ -212,6 +212,13 @@ pub struct GlassUniforms {
     pub bevel: f32,
     /// Bevel light direction, same convention as specular_dir.
     pub bevel_dir: [f32; 2],
+    /// Alpha-mask mode (layer glass): 1 samples `mask_tex`/`mask_blur_tex`
+    /// for coverage and rim instead of the rounded-rect SDF. The mask is
+    /// the surface's own rendered alpha, so glass follows the painted
+    /// shape (pill, bubble) rather than its bounding rect.
+    pub use_mask: i32,
+    /// Mask texture size in physical px (the surface rect it covers).
+    pub mask_size: [f32; 2],
 }
 
 /// Map a resolved glass look onto shader uniforms. `geometry` is the
@@ -262,6 +269,11 @@ pub fn glass_uniforms(
             let a = settings.bevel_angle.to_radians() as f32;
             [a.sin(), -a.cos()]
         },
+        use_mask: 0,
+        mask_size: [
+            geometry.size.w.max(0) as f32,
+            geometry.size.h.max(0) as f32,
+        ],
     }
 }
 
@@ -297,6 +309,10 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("refraction_spread", u.refraction_spread),
         Uniform::new("bevel_strength", u.bevel),
         Uniform::new("bevel_dir", u.bevel_dir),
+        Uniform::new("mask_tex", 1i32),
+        Uniform::new("mask_blur_tex", 2i32),
+        Uniform::new("use_mask", u.use_mask),
+        Uniform::new("mask_size", u.mask_size),
     ]
 }
 
@@ -395,6 +411,10 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("refraction_spread", UniformType::_1f),
                 UniformName::new("bevel_strength", UniformType::_1f),
                 UniformName::new("bevel_dir", UniformType::_2f),
+                UniformName::new("mask_tex", UniformType::_1i),
+                UniformName::new("mask_blur_tex", UniformType::_1i),
+                UniformName::new("use_mask", UniformType::_1i),
+                UniformName::new("mask_size", UniformType::_2f),
             ],
         )
         .map_err(|err| tracing::warn!(?err, "backdrop-blur shader compile failed"))
@@ -416,6 +436,11 @@ pub struct BlurElement {
     uniforms: Vec<Uniform<'static>>,
     geometry: Rectangle<i32, Physical>,
     corners: Corners,
+    /// Alpha mask of the surface being frosted (layer glass): the
+    /// surface's own rendered alpha + a blurred copy for rim falloff.
+    /// None = rounded-rect coverage (windows, rect fallback).
+    mask: Option<GlesTexture>,
+    mask_blur: Option<GlesTexture>,
 }
 
 impl BlurElement {
@@ -442,7 +467,32 @@ impl BlurElement {
             uniforms,
             geometry,
             corners,
+            mask: None,
+            mask_blur: None,
         }
+    }
+
+    /// Switch this element to alpha-mask coverage: `mask` is the
+    /// surface rendered alone (its alpha is the shape), `mask_blur`
+    /// the same texture blurred for rim falloff, both sized to the
+    /// element geometry. The shader then frosts exactly the painted
+    /// pixels — no bounding-rect corners leaking glass onto wallpaper.
+    pub fn with_mask(
+        mut self,
+        mask: GlesTexture,
+        mask_blur: GlesTexture,
+        mask_size: Size<i32, Physical>,
+    ) -> Self {
+        for u in &mut self.uniforms {
+            if u.name == "use_mask" {
+                u.value = 1i32.into();
+            } else if u.name == "mask_size" {
+                u.value = [mask_size.w.max(0) as f32, mask_size.h.max(0) as f32].into();
+            }
+        }
+        self.mask = Some(mask);
+        self.mask_blur = Some(mask_blur);
+        self
     }
 
     fn corner_rects(&self, elem_loc: Point<i32, Physical>) -> [Rectangle<i32, Physical>; 4] {
@@ -509,6 +559,12 @@ impl Element for BlurElement {
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        // Masked glass covers only the surface's painted alpha; claiming
+        // the full rect opaque would starve redraws outside the shape
+        // (stale wallpaper ghosts where the pill is not).
+        if self.mask.is_some() {
+            return OpaqueRegions::default();
+        }
         let elem_loc = self.geometry(scale).loc;
         let corners = self.corner_rects(elem_loc);
         let regions: Vec<_> = self.inner.opaque_regions(scale).into_iter().collect();
@@ -535,6 +591,22 @@ impl<R: Renderer + AsGlRenderer> RenderElement<R> for BlurElement {
     ) -> Result<(), R::Error> {
         if let Some(program) = self.program.as_ref() {
             R::gl_frame(frame).override_default_tex_program(program.clone(), self.uniforms.clone());
+        }
+        if let Some(mask) = self.mask.as_ref() {
+            // Bind hard + blurred alpha masks to units 1/2 (the shader's
+            // mask_tex samplers); unit 0 stays smithay's source texture.
+            let hard = mask.tex_id();
+            let blurred = self.mask_blur.as_ref().map_or(0, |t| t.tex_id());
+            use smithay::backend::renderer::gles::ffi;
+            let _ = R::gl_frame(frame).with_context(|gl| unsafe {
+                gl.ActiveTexture(ffi::TEXTURE1);
+                gl.BindTexture(ffi::TEXTURE_2D, hard);
+                if blurred != 0 {
+                    gl.ActiveTexture(ffi::TEXTURE2);
+                    gl.BindTexture(ffi::TEXTURE_2D, blurred);
+                }
+                gl.ActiveTexture(ffi::TEXTURE0);
+            });
         }
         let result = <TextureRenderElement<
             smithay::backend::renderer::gles::GlesTexture,
@@ -787,6 +859,10 @@ mod tests {
         assert!((u.bevel - 0.6).abs() < 1e-6);
         assert!(u.bevel_dir[0] < -0.7 && u.bevel_dir[1] < -0.7);
         assert_eq!(u.blur_step, [24.0 * 0.5 / 100.0, 24.0 * 0.5 / 30.0]);
+        // Mask mode defaults off (rect SDF); BlurElement::with_mask is
+        // the only door to alpha-shaped coverage.
+        assert_eq!(u.use_mask, 0);
+        assert_eq!(u.mask_size, [100.0, 30.0]);
     }
 
     // e22s02 — per-pass tap step on the downscaled snapshot texture.

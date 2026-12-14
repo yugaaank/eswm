@@ -45,6 +45,13 @@ uniform float refraction_strength;
 uniform float refraction_spread;
 uniform float bevel_strength;
 uniform vec2 bevel_dir;
+// Alpha-mask mode (layer glass): mask_tex is the frosted surface's own
+// rendered alpha, mask_blur_tex a blurred copy for rim falloff. Coverage
+// and rim then follow the painted shape, not this rect.
+uniform sampler2D mask_tex;
+uniform sampler2D mask_blur_tex;
+uniform int use_mask;
+uniform vec2 mask_size;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -115,6 +122,34 @@ void main() {
     float edge = 1.0 - smoothstep(0.0, band, edge_dist);
     float rim = edge * edge;
     vec2 to_center = normalize(geo_size * 0.5 - coords + vec2(0.0001));
+    vec2 outward = normalize(coords - geo_size * 0.5 + vec2(0.0001));
+
+    // Alpha-mask override: coverage is the surface's own alpha (v is
+    // flipped: texture row 0 is the logical bottom, coords.y=0 is the
+    // top), rim peaks inside the outline where the blurred alpha still
+    // falls off, and the bevel normal comes from the mask gradient.
+    if (use_mask == 1) {
+        vec2 msize = max(mask_size, vec2(1.0));
+        vec2 muv = vec2((coords.x + 0.5) / msize.x,
+                        1.0 - (coords.y + 0.5) / msize.y);
+        vec2 mc = clamp(muv, 0.0, 1.0);
+        float ma = texture2D(mask_tex, mc).a;
+        if (ma <= 0.001) {
+            discard;
+        }
+        float mb = texture2D(mask_blur_tex, mc).a;
+        coverage = ma;
+        rim = clamp(ma * (1.0 - mb) * 2.5, 0.0, 1.0);
+        edge = rim;
+        vec2 e = vec2(1.0 / msize.x, 1.0 / msize.y);
+        float gx = texture2D(mask_tex, clamp(muv + vec2(e.x, 0.0), 0.0, 1.0)).a
+                 - texture2D(mask_tex, clamp(muv - vec2(e.x, 0.0), 0.0, 1.0)).a;
+        float gy = texture2D(mask_tex, clamp(muv + vec2(0.0, e.y), 0.0, 1.0)).a
+                 - texture2D(mask_tex, clamp(muv - vec2(0.0, e.y), 0.0, 1.0)).a;
+        if (length(vec2(gx, gy)) > 0.0001) {
+            outward = normalize(vec2(-gx, gy));
+        }
+    }
 
     vec2 uv = clamp(v_coords, 0.001, 0.999);
     // Refraction: sample pulled toward the center near the rim,
@@ -164,8 +199,9 @@ void main() {
     // Bevel (e22 follow-up): a thin lit line exactly on the border,
     // bright on the light side, shadowed on the far side — the
     // machined-glass edge that sells liquid glass more than any wash.
-    vec2 outward = normalize(coords - geo_size * 0.5 + vec2(0.0001));
-    float bevel_edge = 1.0 - smoothstep(0.0, 3.0, edge_dist);
+    // `outward` comes from the rect center, or the mask gradient in
+    // alpha-mask mode (set above).
+    float bevel_edge = use_mask == 1 ? rim : 1.0 - smoothstep(0.0, 3.0, edge_dist);
     float bevel_dot = dot(outward, bevel_dir);
     color.rgb += vec3(bevel_strength * bevel_edge * (0.25 + 0.75 * max(bevel_dot, 0.0)));
     color.rgb *= 1.0 - bevel_strength * 0.3 * bevel_edge * max(-bevel_dot, 0.0);

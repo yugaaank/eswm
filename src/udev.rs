@@ -271,6 +271,10 @@ pub struct UdevData {
     /// BUG-2026-12-07: private backdrops for windows overlapping
     /// another window (below-stack excluding self), keyed per window.
     per_window_backdrops: HashMap<wm::WindowId, PerWindowBackdrop>,
+    /// Alpha masks for layer glass, keyed by surface object id: the
+    /// surface's own rendered alpha (+ blurred copy), regenerated on
+    /// commit (throttled; see layer_glass_mask_texture).
+    layer_glass_masks: HashMap<ObjectId, LayerGlassMask>,
 
     /// Every libinput device seen since startup, kept so a config
     /// reload can re-apply input settings (e21s01) instead of waiting
@@ -291,6 +295,19 @@ struct PerWindowBackdrop {
     size: Size<i32, Physical>,
     blur_size: Size<i32, Physical>,
     last_refresh: Option<Instant>,
+}
+
+/// One layer surface's alpha-mask cache entry: the surface rendered
+/// alone (hard alpha) plus a two-pass blurred copy for glass rim
+/// falloff, keyed by commit so steady surfaces pay nothing.
+struct LayerGlassMask {
+    commit: CommitCounter,
+    size: Size<i32, Physical>,
+    mask: GlesTexture,
+    blur: Option<GlesTexture>,
+    blur_mid: Option<GlesTexture>,
+    blur_size: Size<i32, Physical>,
+    generated_at: Instant,
 }
 
 /// A connected libinput device plus the facts the generic event path
@@ -716,6 +733,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_xray_last_refresh: None,
         dmabuf_probe: DmabufProbeState::default(),
         per_window_backdrops: HashMap::new(),
+        layer_glass_masks: HashMap::new(),
         input_devices: Vec::new(),
     };
 
@@ -1760,6 +1778,96 @@ fn render_shm_capture<'a>(
         )
     })
     .map_err(|e| format!("shm access: {e:?}"))?
+}
+
+/// Hard alpha mask (+ blurred copy) for one layer surface's glass:
+/// the surface tree rendered alone into an offscreen texture, so the
+/// glass shader can frost exactly the painted shape (dock pill,
+/// popover bubble) instead of the surface's bounding rect — the old
+/// rounded-rect quad frosted bare wallpaper in every transparent
+/// corner. Regenerated when the surface commits at a new size, but
+/// throttled to 50 ms: an animating dock commits per frame, and a
+/// mask refreshed at 20 Hz lags the shape by less than the snapshot
+/// lag the glass already has. Subsurface overflow outside the surface
+/// rect is clipped (shell panes do not overflow; popups are their own
+/// surfaces).
+fn layer_glass_mask_texture(
+    renderer: &mut UdevRenderer<'_>,
+    masks: &mut HashMap<ObjectId, LayerGlassMask>,
+    ws: &WlSurface,
+    size: Size<i32, Physical>,
+    scale: f64,
+) -> Option<(GlesTexture, GlesTexture)> {
+    let gl = renderer.gl_renderer();
+    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(gl, ws, (0, 0), scale, 1.0, Kind::Unspecified);
+    let commit = elements.first().map(|e| e.current_commit())?;
+    let id = ws.id();
+    if let Some(cached) = masks.get(&id) {
+        // Steady surface: exact-commit hit. Animating surface (new
+        // commit at the same size): serve the last mask for up to
+        // 50 ms instead of re-rendering + re-blurring every frame —
+        // the blur passes cost more than the lag ever will.
+        let fresh = cached.commit == commit && cached.size == size;
+        let throttled = cached.size == size
+            && cached.generated_at.elapsed() < Duration::from_millis(50);
+        if (fresh || throttled)
+            && let Some(blur) = cached.blur.clone()
+        {
+            return Some((cached.mask.clone(), blur));
+        }
+    }
+    let mut mask_tex: GlesTexture =
+        Offscreen::<GlesTexture>::create_buffer(
+            gl,
+            Fourcc::Abgr8888,
+            Size::<i32, smithay::utils::Buffer>::from((size.w, size.h)),
+        )
+        .ok()?;
+    {
+        let damage = [Rectangle::from_size(size)];
+        let mut target = gl.bind(&mut mask_tex).ok()?;
+        let mut frame = gl.render(&mut target, size, Transform::Normal).ok()?;
+        let _ = frame.clear(Color32F::TRANSPARENT, &damage);
+        draw_render_elements(&mut frame, 1.0, &elements, &damage).ok()?;
+        let _sync = frame.finish().ok()?;
+    }
+    drop(elements);
+    // Rim falloff band matches the shader's 5%-of-min-side band.
+    let band = (size.w.min(size.h) as f32 * 0.05).max(2.0);
+    let radius = band * 0.5;
+    let mut entry = LayerGlassMask {
+        commit,
+        size,
+        mask: mask_tex.clone(),
+        blur: None,
+        blur_mid: None,
+        blur_size: Size::from((0, 0)),
+        generated_at: Instant::now(),
+    };
+    if let Some(mid) = crate::backdrop::blur_texture_pass(
+        renderer,
+        mask_tex.clone(),
+        &mut entry.blur_mid,
+        &mut entry.blur_size,
+        size,
+        radius,
+    ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
+        renderer,
+        mid,
+        &mut entry.blur,
+        &mut entry.blur_size,
+        size,
+        radius,
+    ) {
+        entry.blur = Some(blurred);
+    }
+    let blur = entry.blur.clone()?;
+    if masks.len() >= 64 {
+        masks.clear();
+    }
+    masks.insert(id, entry);
+    Some((mask_tex, blur))
 }
 
 fn capture_window_texture(
@@ -5937,14 +6045,12 @@ impl State {
                 if backdrop_blur > 0.0
                     && !fullscreen_glass
                     && layer_glass_setting.is_some()
-                    && clipped_rect.is_some()
                 {
                     layer_glass_wanted = true;
                 }
                 if backdrop_blur > 0.0
                     && !fullscreen_glass
                     && let Some(layer_glass) = layer_glass_setting
-                    && let Some(glass_rect) = clipped_rect
                     && let Some(snapshot_tex) = udev
                         .backdrop_blur_texture
                         .clone()
@@ -5955,59 +6061,96 @@ impl State {
                     } else {
                         backdrop_blur
                     };
-                    let loc_phys = Point::<i32, Physical>::from((
-                        (glass_rect.x as f64 * out_scale).round() as i32,
-                        (glass_rect.y as f64 * out_scale).round() as i32,
+                    // Alpha-mask shape first: the surface's own rendered
+                    // alpha decides where glass draws (dock pill, popover
+                    // bubble), so no frost leaks onto bare wallpaper in
+                    // the transparent corners of the host rect. The
+                    // rounded-rect quad (band clip + preset radius) is
+                    // only the fallback when no mask can be rendered.
+                    let surf_loc_phys = global_loc.to_physical_precise_round(out_scale);
+                    let surf_size_phys = Size::<i32, Physical>::from((
+                        ((geom.size.w as f64 * out_scale).round() as i32).max(1),
+                        ((geom.size.h as f64 * out_scale).round() as i32).max(1),
                     ));
-                    let size_phys = Size::<i32, Physical>::from((
-                        ((glass_rect.width as f64 * out_scale).round() as i32).max(1),
-                        ((glass_rect.height as f64 * out_scale).round() as i32).max(1),
-                    ));
-                    let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
-                    let src_rect = Rectangle::<f64, Logical>::new(
-                        Point::from((loc_phys.x as f64 / ds, loc_phys.y as f64 / ds)),
-                        Size::from((size_phys.w as f64 / ds, size_phys.h as f64 / ds)),
-                    );
-                    let buffer = TextureBuffer::from_texture(
-                        renderer.gl_renderer(),
-                        snapshot_tex,
-                        1,
-                        Transform::Normal,
-                        None,
-                    );
-                    let tex_elem = TextureRenderElement::from_texture_buffer(
-                        (loc_phys.x as f64, loc_phys.y as f64),
-                        &buffer,
-                        Some(1.0),
-                        Some(src_rect),
-                        Some(Size::<i32, Logical>::from((
-                            glass_rect.width as i32,
-                            glass_rect.height as i32,
-                        ))),
-                        Kind::Unspecified,
-                    );
-                    let elem = crate::backdrop::BlurElement::new(
+                    let mask_pair = layer_glass_mask_texture(
                         &mut renderer,
-                        tex_elem,
-                        Rectangle::new(loc_phys, size_phys),
-                        // Rounded like the surface it frosts: preset radius
-                        // (frost = the drawers' 30px token), floored by the
-                        // decoration radius — never the old square quad,
-                        // whose naked corners frosted bare wallpaper.
-                        crate::rounding::Corners::all(
-                            layer_glass
-                                .corner_radius
-                                .max(decoration_corner_radius as f64)
-                                .max(0.0) as u32,
-                        ),
-                        layer_radius,
-                        layer_glass,
+                        &mut udev.layer_glass_masks,
+                        layer.wl_surface(),
+                        surf_size_phys,
+                        out_scale,
                     );
-                    let glass_target = match layer.layer() {
-                        WlrLayer::Overlay | WlrLayer::Top => &mut layer_glass_above,
-                        WlrLayer::Bottom | WlrLayer::Background => &mut layer_glass_below,
+                    let geom_rect = match (&mask_pair, clipped_rect) {
+                        (Some(_), _) => Some((
+                            surf_loc_phys,
+                            surf_size_phys,
+                            Size::<i32, Logical>::from((
+                                geom.size.w.max(0),
+                                geom.size.h.max(0),
+                            )),
+                            crate::rounding::Corners::all(0),
+                        )),
+                        (None, Some(gr)) => Some((
+                            Point::<i32, Physical>::from((
+                                (gr.x as f64 * out_scale).round() as i32,
+                                (gr.y as f64 * out_scale).round() as i32,
+                            )),
+                            Size::<i32, Physical>::from((
+                                ((gr.width as f64 * out_scale).round() as i32).max(1),
+                                ((gr.height as f64 * out_scale).round() as i32).max(1),
+                            )),
+                            Size::<i32, Logical>::from((
+                                gr.width as i32,
+                                gr.height as i32,
+                            )),
+                            // Rounded like the surface it frosts: preset
+                            // radius floored by the decoration radius.
+                            crate::rounding::Corners::all(
+                                layer_glass
+                                    .corner_radius
+                                    .max(decoration_corner_radius as f64)
+                                    .max(0.0) as u32,
+                            ),
+                        )),
+                        (None, None) => None,
                     };
-                    glass_target.push(EswmRenderElements::Backdrop(elem));
+                    if let Some((loc_phys, size_phys, logical_size, corners)) = geom_rect {
+                        let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
+                        let src_rect = Rectangle::<f64, Logical>::new(
+                            Point::from((loc_phys.x as f64 / ds, loc_phys.y as f64 / ds)),
+                            Size::from((size_phys.w as f64 / ds, size_phys.h as f64 / ds)),
+                        );
+                        let buffer = TextureBuffer::from_texture(
+                            renderer.gl_renderer(),
+                            snapshot_tex,
+                            1,
+                            Transform::Normal,
+                            None,
+                        );
+                        let tex_elem = TextureRenderElement::from_texture_buffer(
+                            (loc_phys.x as f64, loc_phys.y as f64),
+                            &buffer,
+                            Some(1.0),
+                            Some(src_rect),
+                            Some(logical_size),
+                            Kind::Unspecified,
+                        );
+                        let mut elem = crate::backdrop::BlurElement::new(
+                            &mut renderer,
+                            tex_elem,
+                            Rectangle::new(loc_phys, size_phys),
+                            corners,
+                            layer_radius,
+                            layer_glass,
+                        );
+                        if let Some((mask, mask_blur)) = mask_pair {
+                            elem = elem.with_mask(mask, mask_blur, surf_size_phys);
+                        }
+                        let glass_target = match layer.layer() {
+                            WlrLayer::Overlay | WlrLayer::Top => &mut layer_glass_above,
+                            WlrLayer::Bottom | WlrLayer::Background => &mut layer_glass_below,
+                        };
+                        glass_target.push(EswmRenderElements::Backdrop(elem));
+                    }
                 }
                 // Rect shadow behind this layer (e16s01): collected into
                 // the band's shadow scratch vec and appended after every

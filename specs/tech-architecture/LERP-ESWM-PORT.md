@@ -99,11 +99,18 @@ dock minimize/restore, lock screen, screenshot region, overview previews.
   warping into the dock icon needs a dock-anchor motion (separate story).
 - Titlebars: eswm strip disabled (`titlebar_height(0)`); hyprlerp's
   floating mac-titlebar has no eswm equivalent yet.
-- Glass shape: eswm liquid glass is a rounded-rect quad clipped to the
-  input hull, not hyprlerp's alpha-SDF mask; non-rect panes frost their
-  hull. Backdrop snapshot does not track layer commits yet
-  (`src/backdrop.rs` BackdropKey) — frost can lag one commit behind
-  animating layer glass.
+- Glass shape: alpha-mask layer glass landed 2026-12-14 (same day
+  follow-up, after rect-quad UAT looked bad): each glassed layer surface
+  is rendered alone into a cached mask texture (hard alpha + blurred
+  copy, keyed by commit, 50 ms throttle while animating), and the e22
+  shader derives coverage/rim/bevel from the mask gradient — glass now
+  follows the painted pill/bubble outline. Rect path remains as
+  fallback when no mask renders. Still open: subsurface overflow
+  outside the surface rect is clipped in the mask; backdrop snapshot
+  does not track layer commits yet (`src/backdrop.rs` BackdropKey) —
+  frost can lag one commit behind animating layer glass. First live
+  UAT must confirm mask V orientation (shader flips Y; one-line fix
+  if the shape lands upside down).
 - Lerp switcher commits on key-release upstream; Lua binds have no
   release hook, so eswm-native Alt+Tab remains the daily driver and the
   Lerp switcher is bound to Super+Tab by press.
