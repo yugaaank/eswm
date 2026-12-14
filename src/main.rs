@@ -6355,6 +6355,48 @@ mod tests {
         assert!(value["ok"]["windows"].as_array().unwrap().is_empty());
     }
 
+    // Lerp-eswm port: external shells (dock minimize buttons, overview
+    // restore) drive minimization over the control socket, and window.list
+    // must say so plainly — `mapped: false` alone cannot tell a minimized
+    // window from one parked on another workspace.
+    #[test]
+    fn control_window_minimize_sets_state_and_reports_minimized() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().expect("virtual output");
+        let id = state.wm.add_window(output, "kitty", "Term").expect("add window");
+
+        let minimized = |state: &mut State| -> Value {
+            let response = handle_request(state, r#"{"id": 1, "cmd": "window.list"}"#);
+            let value: Value = serde_json::from_str(&response).unwrap();
+            value["ok"][0]["minimized"].clone()
+        };
+        assert_eq!(minimized(&mut state), json!(false), "new window starts un-minimized");
+
+        let response = handle_request(
+            &mut state,
+            &format!(r#"{{"id": 2, "cmd": "window.minimize", "args": {{"id": {id}, "minimized": true}}}}"#),
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"]["minimized"], json!(true), "set minimizes: {response}");
+        assert_eq!(minimized(&mut state), json!(true));
+
+        // Set is idempotent: minimizing again must not resurrect the window.
+        let response = handle_request(
+            &mut state,
+            &format!(r#"{{"id": 3, "cmd": "window.minimize", "args": {{"id": {id}, "minimized": true}}}}"#),
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"]["minimized"], json!(true), "set on set changes nothing: {response}");
+
+        let response = handle_request(
+            &mut state,
+            &format!(r#"{{"id": 4, "cmd": "window.minimize", "args": {{"id": {id}, "minimized": false}}}}"#),
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"]["minimized"], json!(false), "unset restores: {response}");
+        assert_eq!(minimized(&mut state), json!(false));
+    }
+
     // e13s04t1: config.reload re-executes the Lua config through the control
     // socket and replies in the native shape.
     #[test]

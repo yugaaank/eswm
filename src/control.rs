@@ -634,6 +634,24 @@ fn dispatch(state: &mut State, cmd: &str, args: &Value) -> Result<Value, String>
             crate::apply_layout(state);
             Ok(json!({"window": id, "mode": mode.mode_name()}))
         }
+        "window.minimize" => {
+            // Shell docks speak set/unset; bare toggle is the keybind dialect.
+            // Set only on change, so a dock double-click cannot resurrect the
+            // window it just waved offstage.
+            let id = window_id(args)?;
+            let window = state.wm.window(id).ok_or_else(|| format!("no window {id}"))?;
+            let want = args.get("minimized").and_then(Value::as_bool);
+            if want.is_none_or(|want| want != window.minimized)
+                && !state.wm.toggle_minimize(id)
+            {
+                return Err(format!("cannot minimize window {id}"));
+            }
+            crate::apply_layout(state);
+            Ok(json!({
+                "window": id,
+                "minimized": state.wm.window(id).map(|w| w.minimized),
+            }))
+        }
         "workspace.focus" => {
             let output = state.wm.focused_output_id().ok_or("no output")?;
             let workspace = match (args.get("id").and_then(Value::as_i64), args.get("delta").and_then(Value::as_i64)) {
@@ -712,10 +730,29 @@ fn windows_json(state: &State) -> Vec<Value> {
                 if let Some(ext) = state.ext_toplevel_sync.identifier_for(id) {
                     value["ext_identifier"] = Value::String(ext);
                 }
+                // Client pid from socket credentials — shell "force quit"
+                // dialogs (Lerp's ForceQuitService speaks hyprctl -j
+                // clients, pid included) are useless without it.
+                if let Some(pid) = window_pid(state, id) {
+                    value["pid"] = json!(pid);
+                }
                 value
             })
         })
         .collect()
+}
+
+/// Peer pid of the Wayland client behind a window, if it still lives.
+fn window_pid(state: &State, id: u64) -> Option<i64> {
+    use wayland_server::Resource as _;
+    let surface = state
+        .xdg_shell_state
+        .toplevel_surfaces()
+        .iter()
+        .find(|t| t.alive() && crate::window_id_of(t.wl_surface()) == Some(id))?;
+    let client = state.dh.get_client(surface.wl_surface().id()).ok()?;
+    let creds = client.get_credentials(&state.dh).ok()?;
+    Some(i64::from(creds.pid))
 }
 
 fn window_json(window: &crate::wm::Window) -> Value {
@@ -727,6 +764,9 @@ fn window_json(window: &crate::wm::Window) -> Value {
         "output": window.output,
         "mode": window.mode.mode_name(),
         "mapped": window.mapped && !window.minimized,
+        // Explicit minimized flag, distinct from `mapped` (a window on another
+        // workspace is unmapped but very much not minimized — one field lied, now both tell the truth).
+        "minimized": window.minimized,
         "focused": window.focused,
         "rect": rect_json(window.rect),
         "target_rect": rect_json(window.target_rect),

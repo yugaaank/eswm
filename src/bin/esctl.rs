@@ -15,6 +15,7 @@ usage:
   esctl windows                      list windows (JSON array)
   esctl focus <id>                   focus window <id> (switches workspace if needed)
   esctl close <id>                   ask window <id> to close
+  esctl minimize <id> [set|unset]    minimize (or restore) window <id>
   esctl workspaces                   list workspaces (JSON array)
   esctl workspace <id>               switch to workspace <id>
   esctl outputs                      list outputs (JSON array)
@@ -63,6 +64,17 @@ fn plan(args: &[String]) -> Result<(String, serde_json::Value), String> {
         Some("close") => {
             let raw = args.get(1).ok_or("usage: esctl close <id>")?;
             Ok(("window.close".into(), serde_json::json!({"id": parse_id(raw)?})))
+        }
+        Some("minimize") => {
+            let raw = args.get(1).ok_or("usage: esctl minimize <id> [set|unset]")?;
+            let mut payload = serde_json::json!({"id": parse_id(raw)?});
+            match args.get(2).map(String::as_str) {
+                None => {}
+                Some("set") => payload["minimized"] = serde_json::json!(true),
+                Some("unset") => payload["minimized"] = serde_json::json!(false),
+                Some(other) => return Err(format!("expected set, unset, or a window id; got '{other}'")),
+            }
+            Ok(("window.minimize".into(), payload))
         }
         Some("workspace") => {
             let raw = args.get(1).ok_or("usage: esctl workspace <id>")?;
@@ -162,6 +174,15 @@ mod tests {
         assert_eq!(
             plan(&args(&["close", "7"])).unwrap(),
             ("window.close".into(), serde_json::json!({"id": 7}))
+        );
+        assert_eq!(
+            plan(&args(&["minimize", "7"])).unwrap(),
+            ("window.minimize".into(), serde_json::json!({"id": 7})),
+            "bare minimize toggles, like the Super+M keybind"
+        );
+        assert_eq!(
+            plan(&args(&["minimize", "7", "unset"])).unwrap(),
+            ("window.minimize".into(), serde_json::json!({"id": 7, "minimized": false}))
         );
         assert_eq!(
             plan(&args(&["workspace", "3"])).unwrap(),
