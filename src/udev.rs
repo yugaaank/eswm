@@ -6256,6 +6256,20 @@ impl State {
                     // With an alpha mask the quad discards outside the
                     // painted shape, so mask glass is safe there; the
                     // rect fallback stays gated.
+                    // Mask glass samples the RAW full-res snapshot with a
+                    // light in-shader blur (6px, hyprlerp's liquid blur
+                    // radius ballpark): the pre-blurred snapshot's
+                    // ~14px sigma erased thin backdrop detail (wallpaper
+                    // veins) entirely, reading as flat black in UAT.
+                    // Refraction, not frost amount, sells liquid glass.
+                    let (glass_tex, glass_radius, glass_snap_size) = if mask_pair.is_some() {
+                        match udev.backdrop_texture.clone() {
+                            Some(raw) => (raw, 6.0, udev.backdrop_size),
+                            None => (snapshot_tex, layer_radius, snap_size),
+                        }
+                    } else {
+                        (snapshot_tex, layer_radius, snap_size)
+                    };
                     let geom_rect = match (&mask_pair, clipped_rect) {
                         (Some(_), _) => Some((
                             surf_loc_phys,
@@ -6298,7 +6312,7 @@ impl State {
                         );
                         let buffer = TextureBuffer::from_texture(
                             renderer.gl_renderer(),
-                            snapshot_tex,
+                            glass_tex,
                             1,
                             Transform::Normal,
                             None,
@@ -6316,7 +6330,7 @@ impl State {
                             tex_elem,
                             Rectangle::new(loc_phys, size_phys),
                             corners,
-                            layer_radius,
+                            glass_radius,
                             layer_glass,
                         );
                         if let Some((mask, mask_blur)) = mask_pair {
@@ -6326,12 +6340,12 @@ impl State {
                             // are plain fractions (an extra *ds here once
                             // pushed every sample outside the mask).
                             let uv_origin = [
-                                (src_rect.loc.x / snap_size.w.max(1) as f64) as f32,
-                                (src_rect.loc.y / snap_size.h.max(1) as f64) as f32,
+                                (src_rect.loc.x / glass_snap_size.w.max(1) as f64) as f32,
+                                (src_rect.loc.y / glass_snap_size.h.max(1) as f64) as f32,
                             ];
                             let uv_scale = [
-                                (src_rect.size.w / snap_size.w.max(1) as f64) as f32,
-                                (src_rect.size.h / snap_size.h.max(1) as f64) as f32,
+                                (src_rect.size.w / glass_snap_size.w.max(1) as f64) as f32,
+                                (src_rect.size.h / glass_snap_size.h.max(1) as f64) as f32,
                             ];
                             elem = elem.with_mask(
                                 mask,
