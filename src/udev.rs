@@ -1588,6 +1588,33 @@ fn snapshot_shared_backdrop(
         let mut frame = gl.render(&mut target, tex_size, Transform::Normal).ok()?;
         let _ = frame.clear(Color32F::TRANSPARENT, &damage);
         draw_render_elements(&mut frame, 1.0, &elements, &damage).ok()?;
+        // UAT diagnostic: a near-black/empty snapshot makes every
+        // glass surface read as flat dark tint ("no liquid glass").
+        // Warn only then, so a healthy capture stays silent.
+        let cx = (tex_size.w / 2).max(0);
+        let cy = (tex_size.h / 2).max(0);
+        let mut px = [0u8; 4 * 16];
+        let _ = frame.with_context(|gl| unsafe {
+            gl.ReadPixels(
+                cx.saturating_sub(2),
+                cy.saturating_sub(2),
+                4,
+                4,
+                smithay::backend::renderer::gles::ffi::RGBA,
+                smithay::backend::renderer::gles::ffi::UNSIGNED_BYTE,
+                px.as_mut_ptr() as *mut std::ffi::c_void,
+            );
+        });
+        let mean = |i: usize| -> f32 {
+            px.iter().skip(i).step_by(4).map(|v| *v as f32).sum::<f32>() / 16.0
+        };
+        let (mr, mg, mb, ma) = (mean(0), mean(1), mean(2), mean(3));
+        if ma < 12.0 || (mr + mg + mb) < 24.0 {
+            warn!(
+                "backdrop snapshot near-empty: centre mean rgba=({mr:.0},{mg:.0},{mb:.0},{ma:.0}) below={} tex={tex_size:?}",
+                elements.len(),
+            );
+        }
         // No fence wait: snapshot and composite are submitted on the
         // same GL context in one frame, so ordering is guaranteed.
         // The sync point just needs to live until the block ends.
