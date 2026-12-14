@@ -275,6 +275,8 @@ pub struct UdevData {
     /// surface's own rendered alpha (+ blurred copy), regenerated on
     /// commit (throttled; see layer_glass_mask_texture).
     layer_glass_masks: HashMap<ObjectId, LayerGlassMask>,
+    /// UAT diagnostic: surfaces whose glass gate was already logged.
+    glass_gate_seen: HashSet<ObjectId>,
 
     /// Every libinput device seen since startup, kept so a config
     /// reload can re-apply input settings (e21s01) instead of waiting
@@ -741,6 +743,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         dmabuf_probe: DmabufProbeState::default(),
         per_window_backdrops: HashMap::new(),
         layer_glass_masks: HashMap::new(),
+        glass_gate_seen: HashSet::new(),
         input_devices: Vec::new(),
     };
 
@@ -6139,6 +6142,23 @@ impl State {
                 );
                 if backdrop_blur > 0.0 && layer_glass_setting.is_some() {
                     layer_glass_wanted = true;
+                }
+                // UAT diagnostic (once per surface): which gate keeps
+                // bar/dock hosts out of mask generation entirely.
+                if backdrop_blur > 0.0
+                    && !udev.glass_gate_seen.contains(&layer.wl_surface().id())
+                {
+                    udev.glass_gate_seen.insert(layer.wl_surface().id());
+                    warn!(
+                        "layer glass gate: ns={} size={:?} setting={} snapshot={} fullscreen={} blur={backdrop_blur}",
+                        layer.namespace(),
+                        geom.size,
+                        layer_glass_setting.is_some(),
+                        udev.backdrop_blur_texture
+                            .is_some()
+                            || udev.backdrop_texture.is_some(),
+                        fullscreen_glass,
+                    );
                 }
                 if backdrop_blur > 0.0
                     && let Some(layer_glass) = layer_glass_setting
