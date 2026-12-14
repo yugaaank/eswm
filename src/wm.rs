@@ -2624,9 +2624,11 @@ impl WindowManager {
             m if m.presentation == Presentation::Maximized => {
                 // Restore the saved floating rect so the window returns to
                 // its previous position (Windows-like maximise/unmaximise).
+                let mut restored_mode = None;
                 if let Some(w) = self.windows.get_mut(&id)
                     && let Some(saved) = w.saved_rect.take() {
                         w.mode = w.mode.without_presentation();
+                        restored_mode = Some(w.mode.mode_name());
                         w.maximize_motion = Some(MaximizeMotion {
                             start: Instant::now(),
                             maximizing: false,
@@ -2640,6 +2642,16 @@ impl WindowManager {
                         // stays enormous inside a shrunken frame.
                         // (BUG-2026-11-19T235000: the window kept its old suit.)
                     }
+                // This branch mutates mode directly instead of going
+                // through set_mode, so it must queue the event itself:
+                // without it, event subscribers (smart-hide bar/dock)
+                // only learn about the restore on their next state poll.
+                if let Some(mode_name) = restored_mode {
+                    self.events.queue(
+                        EventKind::WindowMode,
+                        self.window_state_data(id, json!({"id": id, "mode": mode_name})),
+                    );
+                }
                 self.dirty = true;
                 self.arrange_output(output);
                 true
@@ -4484,6 +4496,22 @@ mod tests {
         // rather than forcing Floating.
         assert_eq!(w.mode, ClientMode::tiled());
         assert_eq!(w.target_rect, before);
+    }
+
+    #[test]
+    fn toggle_maximized_off_queues_window_mode() {
+        let (mut manager, output) = manager();
+        let window = manager.add_window(output, "kitty", "one").unwrap();
+        assert!(manager.toggle_maximized(window));
+        let _ = manager.events.flush();
+        assert!(manager.toggle_maximized(window));
+        let events = output_events(&manager);
+        assert!(
+            events.iter().any(|(kind, data)| {
+                *kind == EventKind::WindowMode && data["maximized"] == false
+            }),
+            "un-maximize must queue WindowMode, got {events:?}"
+        );
     }
 
     #[test]
