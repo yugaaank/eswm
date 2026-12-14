@@ -311,6 +311,10 @@ struct LayerGlassMask {
     blur_mid: Option<GlesTexture>,
     blur_size: Size<i32, Physical>,
     generated_at: Instant,
+    /// Fraction of texels with alpha > 10 at generation time. Empty
+    /// (closed popover) masks must not throttle the next regeneration
+    /// nor frame a shadow — both read as flicker on panel open.
+    coverage: f32,
 }
 
 /// A connected libinput device plus the facts the generic event path
@@ -1822,6 +1826,7 @@ fn layer_glass_mask_texture(
         // the blur passes cost more than the lag ever will.
         let fresh = cached.commit == commit && cached.size == size;
         let throttled = cached.size == size
+            && cached.coverage > 0.0
             && cached.generated_at.elapsed() < Duration::from_millis(50);
         if (fresh || throttled)
             && let Some(blur) = cached.blur.clone()
@@ -1922,6 +1927,7 @@ fn layer_glass_mask_texture(
         blur_mid: None,
         blur_size: Size::from((0, 0)),
         generated_at: Instant::now(),
+        coverage,
     };
     if let Some(mid) = crate::backdrop::blur_texture_pass(
         renderer,
@@ -6131,14 +6137,10 @@ impl State {
                     global_loc,
                     input_bounds,
                 );
-                if backdrop_blur > 0.0
-                    && !fullscreen_glass
-                    && layer_glass_setting.is_some()
-                {
+                if backdrop_blur > 0.0 && layer_glass_setting.is_some() {
                     layer_glass_wanted = true;
                 }
                 if backdrop_blur > 0.0
-                    && !fullscreen_glass
                     && let Some(layer_glass) = layer_glass_setting
                     && let Some(snapshot_tex) = udev
                         .backdrop_blur_texture
@@ -6173,6 +6175,12 @@ impl State {
                         surf_size_phys,
                         out_scale,
                     );
+                    // Fullscreen hosts (bar/dock panels anchored on all
+                    // edges) were excluded wholesale by the pre-mask
+                    // guard: an opaque quad would lens the whole output.
+                    // With an alpha mask the quad discards outside the
+                    // painted shape, so mask glass is safe there; the
+                    // rect fallback stays gated.
                     let geom_rect = match (&mask_pair, clipped_rect) {
                         (Some(_), _) => Some((
                             surf_loc_phys,
@@ -6183,7 +6191,7 @@ impl State {
                             )),
                             crate::rounding::Corners::all(0),
                         )),
-                        (None, Some(gr)) => Some((
+                        (None, Some(gr)) if !fullscreen_glass => Some((
                             Point::<i32, Physical>::from((
                                 (gr.x as f64 * out_scale).round() as i32,
                                 (gr.y as f64 * out_scale).round() as i32,
@@ -6205,7 +6213,7 @@ impl State {
                                     .max(0.0) as u32,
                             ),
                         )),
-                        (None, None) => None,
+                        _ => None,
                     };
                     if let Some((loc_phys, size_phys, logical_size, corners)) = geom_rect {
                         let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
@@ -6280,8 +6288,15 @@ impl State {
                 // not the transparent host rect: a dock pill gets a pill
                 // shadow, not a full-width strip halo floating around
                 // empty margins. Radius caps at half height (capsule).
-                let (shadow_frame, shadow_radius) =
+                let (shadow_frame, shadow_radius, shadow_enabled_here) =
                     match udev.layer_glass_masks.get(&layer.wl_surface().id()) {
+                        // Empty mask (panel still closed / first commit):
+                        // no shadow until the mask has painted content,
+                        // else the full-rect fallback halo flashes on
+                        // open and vanishes at the next regeneration.
+                        Some(cached) if cached.coverage <= 0.0 => {
+                            (shadow_frame, 0, false)
+                        }
                         Some(cached) => {
                             let b = cached.bounds;
                             let h_logical =
@@ -6298,16 +6313,17 @@ impl State {
                                     height: h_logical.max(0) as u32,
                                 },
                                 (h_logical / 2).clamp(0, 40) as u32,
+                                true,
                             )
                         }
-                        None => (shadow_frame, 0),
+                        None => (shadow_frame, 0, true),
                     };
                 if let Some(shadow_geom) = crate::shadow::layer_shadow_geometry(
                     shadow_frame,
                     output_frame,
                     layer.namespace(),
                     &layer_shadow_skip_namespaces,
-                    shadow_enabled,
+                    shadow_enabled && shadow_enabled_here,
                     shadow_blur,
                     shadow_offset,
                     shadow_radius,
