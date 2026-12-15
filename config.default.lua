@@ -43,5 +43,11 @@ es.bind("Super+Shift+Tab", "cycle_focus_prev")
 es.bind("Super+E", "focus_workspace_next")
 es.bind("Super+W", "focus_workspace_prev")
 
+-- Touchpad gestures: 4-finger swipe switches workspace
+-- (fingers left = next workspace, right = prev — swap the
+-- pair to invert). Same action table as es.bind.
+es.gesture("4-finger swipe-left", "focus_workspace_next")
+es.gesture("4-finger swipe-right", "focus_workspace_prev")
+
 -- Quit
 es.bind("Super+Shift+Q", "quit")

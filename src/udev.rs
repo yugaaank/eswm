@@ -1189,6 +1189,7 @@ if let Err(e) = crate::lua_state::register_api(
     state.decoration.clone(),
     state.dock_entries.clone(),
     state.input_config.clone(),
+    state.lua_gestures.clone(),
 ) {
     tracing::warn!("Lua API registration failed: {e}");
 }
@@ -3167,17 +3168,28 @@ fn find_lua_keybind<'a>(
 
 /// Execute a single keybind action.
 fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<()> {
-    // Lua callbacks are real code now, not the old action-string theatre.
-    // A callback error is logged and swallowed: one bad Lua function must not
-    // take the whole compositor down mid-keypress.
-    if kb.callback.is_some() {
+    execute_action(state, &kb.action, kb.arg, &kb.cmd, &kb.callback)
+}
+
+/// e29s02: the shared action table behind es.bind and es.gesture.
+/// Lua callbacks are real code now, not the old action-string
+/// theatre: a callback error is logged and swallowed so one bad
+/// function cannot take the compositor down mid-gesture.
+fn execute_action(
+    state: &mut State,
+    action: &str,
+    arg: Option<i32>,
+    cmd: &Option<String>,
+    callback: &Option<Arc<mlua::RegistryKey>>,
+) -> FilterResult<()> {
+    if let Some(key) = callback {
         if let Some(lua) = &state.lua
-            && let Err(err) = crate::lua_state::call_keybind_callback(lua, kb) {
-                warn!("lua keybind callback failed: {err}");
+            && let Err(err) = crate::lua_state::call_registry_callback(lua, key, arg) {
+                warn!("lua callback failed: {err}");
             }
         return FilterResult::Intercept(());
     }
-    match kb.action.as_str() {
+    match action {
         "spawn_terminal" => crate::spawn_terminal(),
         "spawn_fuzzel" => crate::spawn_on_socket("fuzzel", &[]),
         "close_window" => {
@@ -3187,12 +3199,12 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
                 }
         }
         "switch_workspace" => {
-            if let Some(ws) = kb.arg {
+            if let Some(ws) = arg {
                 switch_workspace(state, ws);
             }
         }
         "move_window_to_workspace" => {
-            if let Some(ws) = kb.arg
+            if let Some(ws) = arg
                 && let Some(id) = state.wm.focused_id() {
                     state.wm.move_window_to_workspace(id, ws);
                     crate::apply_layout(state);
@@ -3212,7 +3224,7 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
             // Alt+Tab honours `es.config { alt_tab_scope = ... }`: workspace
             // keeps the cycle on the active workspace, global crosses them.
             let scope = state.input_config.lock().unwrap().alt_tab_scope;
-            let delta = if kb.action == "alt_tab_prev" { -1 } else { 1 };
+            let delta = if action == "alt_tab_prev" { -1 } else { 1 };
             if state.wm.cycle_focus_scoped(delta, scope) {
                 crate::apply_layout(state);
                 state.redraw_needed = true;
@@ -3271,7 +3283,7 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
             }
         }
         "exec_cmd" => {
-            if let Some(cmd) = &kb.cmd {
+            if let Some(cmd) = cmd {
                 let _ = crate::spawn_shell_command(cmd);
             }
         }
@@ -3285,13 +3297,13 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
                 .store(true, Ordering::SeqCst);
         }
         "change_vt" => {
-            if let Some(vt) = kb.arg
+            if let Some(vt) = arg
                 && let Err(err) = state.udev.as_mut().unwrap().session.change_vt(vt) {
                     warn!("failed to switch to vt {vt}: {err:?}");
                 }
         }
         _ => {
-            warn!("unknown keybind action: {}", kb.action);
+            warn!("unknown bind action: {action}");
             return FilterResult::Forward;
         }
     }
@@ -3299,6 +3311,52 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
 }
 
 
+
+/// e29s02: does any gesture bind claim this finger count? Decided
+/// at begin — a forwarded begin cannot be unsent, so consumption
+/// is all-or-nothing per sequence (see e29s02 spec §4).
+fn gesture_claimed(state: &State, fingers: u32) -> bool {
+    state
+        .lua_gestures
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|bind| bind.fingers == fingers)
+}
+
+/// e29s02: configured swipe threshold, defaulting when unset or
+/// invalid (config load already rejects bad values; belt-and-braces
+/// like `scaled_axis_amount`).
+fn resolved_swipe_threshold(state: &State) -> f64 {
+    state
+        .input_config
+        .lock()
+        .unwrap()
+        .gesture_swipe_threshold
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(DEFAULT_SWIPE_THRESHOLD)
+}
+
+/// e29s02: run the bind for a resolved gesture through the shared
+/// action table. First registered bind wins (mirrors keybinds).
+/// Locked sessions execute nothing — an exec bind firing under
+/// the lock screen would be a lock escape with extra steps.
+pub(crate) fn dispatch_resolved_gesture(state: &mut State, fingers: u32, kind: GestureKind) {
+    if state.session_locked {
+        trace!("touchpad gesture {fingers} fingers {kind:?} dropped: session locked");
+        return;
+    }
+    let bind = state
+        .lua_gestures
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|bind| bind.fingers == fingers && bind.kind == kind)
+        .cloned();
+    if let Some(bind) = bind {
+        execute_action(state, &bind.action, bind.arg, &bind.cmd, &bind.callback);
+    }
+}
 
 /// Track intercepted key presses so their releases are intercepted symmetrically.
 fn key_filter_result(
@@ -4864,18 +4922,23 @@ impl State {
             // their own gestures (browser pinch-zoom) by default.
             InputEvent::GestureSwipeBegin { event, .. } => {
                 let fingers = event.fingers();
+                let consumed = gesture_claimed(self, fingers);
                 if let Some(udev) = self.udev.as_mut() {
-                    udev.gesture = Some(GestureTracker::swipe(fingers));
+                    let mut tracker = GestureTracker::swipe(fingers);
+                    tracker.consumed = consumed;
+                    udev.gesture = Some(tracker);
                 }
-                let pointer = self.seat.get_pointer().unwrap();
-                pointer.gesture_swipe_begin(
-                    self,
-                    &GestureSwipeBeginEvent {
-                        serial: SCOUNTER.next_serial(),
-                        time: event.time_msec(),
-                        fingers,
-                    },
-                );
+                if !consumed {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    pointer.gesture_swipe_begin(
+                        self,
+                        &GestureSwipeBeginEvent {
+                            serial: SCOUNTER.next_serial(),
+                            time: event.time_msec(),
+                            fingers,
+                        },
+                    );
+                }
             }
             InputEvent::GestureSwipeUpdate { event, .. } => {
                 let (dx, dy) = (event.delta_x(), event.delta_y());
@@ -4901,19 +4964,17 @@ impl State {
             }
             InputEvent::GestureSwipeEnd { event, .. } => {
                 let cancelled = event.cancelled();
+                let threshold = resolved_swipe_threshold(self);
                 let (consumed, resolved) = self
                     .udev
                     .as_mut()
                     .and_then(|udev| udev.gesture.take())
-                    .map(|tracker| {
-                        (
-                            tracker.consumed,
-                            tracker.finish(cancelled, DEFAULT_SWIPE_THRESHOLD),
-                        )
-                    })
+                    .map(|tracker| (tracker.consumed, tracker.finish(cancelled, threshold)))
                     .unwrap_or((false, None));
-                if let Some((fingers, kind)) = resolved {
-                    trace!("touchpad swipe resolved: {fingers} fingers {kind:?}");
+                if consumed
+                    && let Some((fingers, kind)) = resolved
+                {
+                    dispatch_resolved_gesture(self, fingers, kind);
                 }
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
@@ -4929,18 +4990,23 @@ impl State {
             }
             InputEvent::GesturePinchBegin { event, .. } => {
                 let fingers = event.fingers();
+                let consumed = gesture_claimed(self, fingers);
                 if let Some(udev) = self.udev.as_mut() {
-                    udev.gesture = Some(GestureTracker::pinch(fingers));
+                    let mut tracker = GestureTracker::pinch(fingers);
+                    tracker.consumed = consumed;
+                    udev.gesture = Some(tracker);
                 }
-                let pointer = self.seat.get_pointer().unwrap();
-                pointer.gesture_pinch_begin(
-                    self,
-                    &GesturePinchBeginEvent {
-                        serial: SCOUNTER.next_serial(),
-                        time: event.time_msec(),
-                        fingers,
-                    },
-                );
+                if !consumed {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    pointer.gesture_pinch_begin(
+                        self,
+                        &GesturePinchBeginEvent {
+                            serial: SCOUNTER.next_serial(),
+                            time: event.time_msec(),
+                            fingers,
+                        },
+                    );
+                }
             }
             InputEvent::GesturePinchUpdate { event, .. } => {
                 let (dx, dy) = (event.delta_x(), event.delta_y());
@@ -4969,19 +5035,17 @@ impl State {
             }
             InputEvent::GesturePinchEnd { event, .. } => {
                 let cancelled = event.cancelled();
+                let threshold = resolved_swipe_threshold(self);
                 let (consumed, resolved) = self
                     .udev
                     .as_mut()
                     .and_then(|udev| udev.gesture.take())
-                    .map(|tracker| {
-                        (
-                            tracker.consumed,
-                            tracker.finish(cancelled, DEFAULT_SWIPE_THRESHOLD),
-                        )
-                    })
+                    .map(|tracker| (tracker.consumed, tracker.finish(cancelled, threshold)))
                     .unwrap_or((false, None));
-                if let Some((fingers, kind)) = resolved {
-                    trace!("touchpad pinch resolved: {fingers} fingers {kind:?}");
+                if consumed
+                    && let Some((fingers, kind)) = resolved
+                {
+                    dispatch_resolved_gesture(self, fingers, kind);
                 }
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();

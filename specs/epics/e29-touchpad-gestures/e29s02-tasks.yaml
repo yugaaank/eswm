@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm lua_gesture_binds_parse_and_reject_bad_specs
   risk: P2
   security: 'malformed gesture line fails reload, previous config kept'
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, lua-gesture-binds, tdd-red]
@@ -18,7 +18,7 @@ tasks:
   verify: cargo test --bin eswm lua_gesture_binds_parse_and_reject_bad_specs
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, lua-gesture-binds, tdd-green]
@@ -27,7 +27,7 @@ tasks:
   verify: cargo test --bin eswm gesture_dispatch_executes_bound_action
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, lua-gesture-binds, dispatch]
@@ -36,7 +36,7 @@ tasks:
   verify: cargo test --bin eswm gesture_locked_session_never_executes
   risk: P2
   security: 'no gesture action executes while session_locked (exec_cmd under lock = lock escape)'
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, lua-gesture-binds, lock-suppression]
@@ -45,7 +45,7 @@ tasks:
   verify: 'grep -q "4-finger swipe-left" config.default.lua && grep -q "es.gesture" config.example.lua && grep -q "swipe_threshold" README.md'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, lua-gesture-binds, docs]
@@ -63,7 +63,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, lua-gesture-binds, preflight]

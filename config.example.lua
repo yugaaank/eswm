@@ -111,6 +111,15 @@ es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-draw
 --                repeat_rate = 25, repeat_delay = 600, numlock_by_default = false },
 --   devices = { ["Logitech USB Receiver"] = { sensitivity = 0.4, natural_scroll = true } },
 -- }
+-- Touchpad gestures (same actions as es.bind; first bind for a
+-- finger count wins and consumes the whole sequence):
+--   es.gesture("4-finger swipe-left", "focus_workspace_next")
+--   es.gesture("4-finger swipe-right", "focus_workspace_prev")
+--   es.gesture("3-finger swipe-up", "toggle_fullscreen")
+--   es.gesture("3-finger pinch-out", "toggle_fullscreen")
+--   es.gesture_cmd("4-finger swipe-up", "my-shell-ipc overview")  -- shell-specific
+--   es.gesture("4-finger swipe-down", function() ... end)        -- Lua callback
+--   es.config { gestures = { swipe_threshold = 100.0 } }         -- brush guard, libinput units
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows
 

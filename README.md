@@ -245,6 +245,35 @@ es.config {
 
 Touchpads also accept `flip_x`/`flip_y` to invert motion axes.
 
+#### Touchpad gestures (3/4-finger swipe + pinch)
+
+Multi-finger swipes and pinches bind like keybinds, through the
+same action table (`focus_workspace_next`, `toggle_fullscreen`,
+`exec_cmd`, Lua callbacks, …):
+
+```lua
+es.gesture("4-finger swipe-left", "focus_workspace_next")   -- fingers left = next ws
+es.gesture("4-finger swipe-right", "focus_workspace_prev")
+es.gesture("3-finger swipe-up", "toggle_fullscreen")
+es.gesture("3-finger pinch-out", "toggle_fullscreen")
+es.gesture_cmd("4-finger swipe-up", "my-shell-ipc overview")
+es.gesture("4-finger swipe-down", function() ... end)
+es.config { gestures = { swipe_threshold = 100.0 } }
+```
+
+Grammar: `<n>-finger swipe-<up|down|left|right>` or
+`<n>-finger pinch-<in|out>`, `n` in 2..=5; bad specs fail the
+reload by name. Direction resolves on liftoff from the dominant
+axis of the accumulated travel, so a short brush under
+`swipe_threshold` (libinput delta units) — or a cancelled
+swipe — does nothing. If any bind claims a finger count, the
+whole sequence is consumed compositor-side; unbound counts
+forward to the focused client (`zwp_pointer_gestures_v1`), so
+browser pinch-zoom keeps working. Nothing executes while the
+session is locked. The first bind registered for a
+(fingers, gesture) pair wins; swap the left/right pair to
+invert the workspace convention.
+
 Keyboards configure from XKB parts (a raw `keymap` string via
 `es.dsp.set_keymap` still wins when both are set):
 

@@ -974,7 +974,7 @@ impl State {
         let result = lua_state::reload_lua_config(
             &lua, &path, &cmd_tx,
             &self.lua_keybinds, &self.lua_hooks, &self.window_rules,
-            &self.decoration, &self.input_config,
+            &self.decoration, &self.input_config, &self.lua_gestures,
         );
         // e24s01: one capture point for every reload path (watcher,
         // IPC, Lua) — success clears, failure arms the banner.
@@ -2647,6 +2647,9 @@ pub(crate) struct State {
     lua: Option<mlua::Lua>,
     // Keybinds defined via Lua es.bind(); checked during key event processing
     pub lua_keybinds: Arc<std::sync::Mutex<Vec<lua_state::Keybind>>>,
+    // e29s02: touchpad gesture binds from Lua es.gesture(); checked
+    // and dispatched in the udev gesture arms.
+    pub lua_gestures: lua_state::GestureBinds,
     // Event hooks registered via Lua es.on(); copied out of this mutex before
     // any callback runs so a hook can re-enter config setters safely.
     pub lua_hooks: lua_state::EventHooks,
@@ -2937,6 +2940,7 @@ fn new_state(
         layer_outputs: std::collections::BTreeMap::new(),
         layer_wrappers: Vec::new(),
         lua_keybinds: Arc::new(std::sync::Mutex::new(Vec::new())),
+        lua_gestures: Arc::new(std::sync::Mutex::new(Vec::new())),
         lua_hooks: Arc::new(std::sync::Mutex::new(Vec::new())),
         window_rules: Arc::new(std::sync::Mutex::new(Vec::new())),
         lua_config_path: None,
@@ -6752,6 +6756,7 @@ mod tests {
             state.decoration.clone(),
             state.dock_entries.clone(),
             state.input_config.clone(),
+            state.lua_gestures.clone(),
         )
         .expect("register lua api");
 
@@ -6856,6 +6861,7 @@ mod tests {
             state.decoration.clone(),
             state.dock_entries.clone(),
             state.input_config.clone(),
+            state.lua_gestures.clone(),
         )
         .expect("register lua api");
 

@@ -49,6 +49,10 @@ pub struct InputConfig {
     /// Windows Alt+Tab visits: the active workspace (default) or every
     /// workspace. Set with `es.config { alt_tab_scope = "global" }`.
     pub alt_tab_scope: FocusCycleScope,
+    /// e29s02: touchpad swipe threshold in libinput delta units.
+    /// `es.config { gestures = { swipe_threshold = 100.0 } }`;
+    /// unset resolves to the udev default at dispatch time.
+    pub gesture_swipe_threshold: Option<f64>,
     // e21s02: keyboard configuration from XKB parts. The raw `keymap`
     // string above still wins when set.
     pub kb_layout: Option<String>,
@@ -765,6 +769,7 @@ struct ConfigValues {
     anim_workspace_ms: Option<u64>,
     anim_popin_open: Option<f64>,
     anim_popin_close: Option<f64>,
+    gesture_swipe_threshold: Option<f64>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
@@ -775,7 +780,7 @@ const CONFIG_KEYS: &[&str] = &[
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
-    "animation",
+    "animation", "gestures",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -1133,9 +1138,11 @@ pub(crate) fn reload_lua_config(
     rules: &WindowRules,
     decoration: &Rc<RefCell<DecorationConfig>>,
     input: &Arc<Mutex<InputConfig>>,
+    gestures: &GestureBinds,
 ) -> Result<(), String> {
     let _spawn_guard = ReloadSpawnGuard::new();
     let old_keybinds = keybinds.lock().unwrap().clone();
+    let old_gestures = gestures.lock().unwrap().clone();
     let old_hooks = hooks.lock().unwrap().clone();
     let old_rules = rules.lock().unwrap().clone();
     let old_decoration = decoration.borrow().clone();
@@ -1143,11 +1150,13 @@ pub(crate) fn reload_lua_config(
     let path = path.to_str().ok_or_else(|| "lua config path is not UTF-8".to_string())?;
     {
         keybinds.lock().unwrap().clear();
+        gestures.lock().unwrap().clear();
         hooks.lock().unwrap().clear();
         rules.lock().unwrap().clear();
     }
     if let Err(err) = _do_file(lua, path) {
         *keybinds.lock().unwrap() = old_keybinds;
+        *gestures.lock().unwrap() = old_gestures;
         *hooks.lock().unwrap() = old_hooks;
         *rules.lock().unwrap() = old_rules;
         *decoration.borrow_mut() = old_decoration;
@@ -1393,6 +1402,20 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                     "config key '{key}': {v} is outside 0.1..=1.0"
                 )));
             }
+        }
+    }
+
+    // e29s02: gesture threshold rides its own sub-table like
+    // touchpad/pointer — one knob, validated at load by name.
+    if let Some(gestures) = config_table_field(table, "gestures")? {
+        check_config_keys(&gestures, &["swipe_threshold"], "gestures.")?;
+        values.gesture_swipe_threshold = config_number(&gestures, "swipe_threshold")?;
+        if let Some(threshold) = values.gesture_swipe_threshold
+            && (!threshold.is_finite() || threshold < 0.0)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "config key 'gestures.swipe_threshold': {threshold} must be a finite number >= 0"
+            )));
         }
     }
 
@@ -1904,6 +1927,7 @@ fn apply_config_values(
     if let Some(v) = values.touchpad_flip_y { cfg.touchpad_flip_y = Some(v); }
     if let Some(v) = values.devices { cfg.devices = v; }
     if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
+    if let Some(v) = values.gesture_swipe_threshold { cfg.gesture_swipe_threshold = Some(v); }
     // Window animation timing/scale: merge the provided fields onto the
     // live config. Running motions keep their snapshotted values; only
     // transitions started after this reload see the new numbers.
@@ -1952,17 +1976,88 @@ pub struct Keybind {
     pub callback: Option<Arc<RegistryKey>>,
 }
 
+/// e29s02: a touchpad gesture bind, registered via `es.gesture()`
+/// or `es.gesture_cmd()` — the keybind shape with fingers + kind
+/// instead of mods + keysym, so both dispatch through one executor.
+#[derive(Debug, Clone)]
+pub struct GestureBind {
+    pub fingers: u32,
+    pub kind: crate::udev::GestureKind,
+    pub action: String,
+    pub arg: Option<i32>,
+    pub cmd: Option<String>,
+    pub callback: Option<Arc<RegistryKey>>,
+}
+
+/// Shared gesture registry, handed to `register_api` like keybinds
+/// and cleared on reload beside them.
+pub type GestureBinds = Arc<Mutex<Vec<GestureBind>>>;
+
+/// e29s02: parse `"<n>-finger swipe-<dir>"` / `"<n>-finger
+/// pinch-<in|out>"`. Errors name the spec so a typo fails the
+/// load loudly instead of unbinding a finger in silence.
+pub(crate) fn parse_gesture_spec(spec: &str) -> Result<(u32, crate::udev::GestureKind), String> {
+    use crate::udev::GestureKind;
+    let mut parts = spec.split_whitespace();
+    let fingers_part = parts
+        .next()
+        .ok_or_else(|| format!("gesture '{spec}': missing finger count"))?;
+    let kind_part = parts
+        .next()
+        .ok_or_else(|| format!("gesture '{spec}': missing swipe/pinch kind"))?;
+    if parts.next().is_some() {
+        return Err(format!("gesture '{spec}': trailing words after gesture kind"));
+    }
+    let fingers_str = fingers_part.strip_suffix("-finger").ok_or_else(|| {
+        format!("gesture '{spec}': finger count must look like '4-finger'")
+    })?;
+    let fingers: u32 = fingers_str
+        .parse()
+        .map_err(|_| format!("gesture '{spec}': finger count '{fingers_str}' is not a number"))?;
+    if !(2..=5).contains(&fingers) {
+        return Err(format!(
+            "gesture '{spec}': finger count {fingers} outside 2..=5"
+        ));
+    }
+    let kind = match kind_part {
+        "swipe-up" => GestureKind::SwipeUp,
+        "swipe-down" => GestureKind::SwipeDown,
+        "swipe-left" => GestureKind::SwipeLeft,
+        "swipe-right" => GestureKind::SwipeRight,
+        "pinch-in" => GestureKind::PinchIn,
+        "pinch-out" => GestureKind::PinchOut,
+        other => {
+            return Err(format!(
+                "gesture '{spec}': unknown gesture '{other}', expected swipe-up, swipe-down, swipe-left, swipe-right, pinch-in or pinch-out"
+            ));
+        }
+    };
+    Ok((fingers, kind))
+}
+
+/// Run a registered Lua callback (keybind or gesture) with its arg.
+pub(crate) fn call_registry_callback(
+    lua: &Lua,
+    key: &RegistryKey,
+    arg: Option<i32>,
+) -> Result<(), mlua::Error> {
+    let function: Function = lua.registry_value(key)?;
+    match arg {
+        Some(arg) => function.call::<()>(arg),
+        None => function.call::<()>(()),
+    }
+}
+
 /// Run a Lua-bound keybind callback. Errors travel back to the caller so the
 /// key path can log them instead of silently pretending the key worked.
+/// Production dispatch goes through `call_registry_callback` (shared
+/// with gestures); this keybind-shaped wrapper stays for tests.
+#[allow(dead_code)]
 pub(crate) fn call_keybind_callback(lua: &Lua, kb: &Keybind) -> Result<(), mlua::Error> {
     let Some(key) = &kb.callback else {
         return Ok(());
     };
-    let function: Function = lua.registry_value(key)?;
-    match kb.arg {
-        Some(arg) => function.call::<()>(arg),
-        None => function.call::<()>(()),
-    }
+    call_registry_callback(lua, key, kb.arg)
 }
 
 /// One `es.on(kind, fn)` subscriber. `Arc` lets the hook vector be cloned out
@@ -2080,6 +2175,7 @@ pub fn register_api(
     decoration: Rc<RefCell<DecorationConfig>>,
     dock_entries: Arc<std::sync::Mutex<Vec<DockEntry>>>,
     input_config: Arc<std::sync::Mutex<InputConfig>>,
+    gesture_binds: GestureBinds,
 ) -> Result<(), mlua::Error> {
     // Register the `es` table with all submodules
     let es = lua.create_table()?;
@@ -2147,6 +2243,60 @@ pub fn register_api(
         Ok(())
     })?;
     es.set("bind_cmd", bind_cmd)?;
+
+    // e29s02: es.gesture("4-finger swipe-left", "focus_workspace_next")
+    // — same action/function rules as es.bind, parsed by
+    // parse_gesture_spec so a bad spec fails the load by name.
+    let lua_gesture_binds = gesture_binds.clone();
+    let gesture = lua.create_function(
+        move |lua, (spec, action, arg): (String, mlua::Value, Option<i32>)| -> Result<(), mlua::Error> {
+            let (fingers, kind) = parse_gesture_spec(&spec)
+                .map_err(mlua::Error::RuntimeError)?;
+            let (action, callback) = match action {
+                mlua::Value::String(name) => (name.to_str()?.to_string(), None),
+                mlua::Value::Function(function) => (
+                    "lua_function".to_string(),
+                    Some(Arc::new(lua.create_registry_value(function)?)),
+                ),
+                other => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "gesture '{spec}': action must be a string or function, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            lua_gesture_binds.lock().unwrap().push(GestureBind {
+                fingers,
+                kind,
+                action,
+                arg,
+                cmd: None,
+                callback,
+            });
+            Ok(())
+        },
+    )?;
+    es.set("gesture", gesture)?;
+
+    // e29s02: es.gesture_cmd("4-finger swipe-up", "command") — the
+    // gesture twin of es.bind_cmd, dispatched as exec_cmd.
+    let lua_gesture_binds_cmd = gesture_binds.clone();
+    let gesture_cmd = lua.create_function(
+        move |_, (spec, command): (String, String)| -> Result<(), mlua::Error> {
+            let (fingers, kind) =
+                parse_gesture_spec(&spec).map_err(mlua::Error::RuntimeError)?;
+            lua_gesture_binds_cmd.lock().unwrap().push(GestureBind {
+                fingers,
+                kind,
+                action: "exec_cmd".into(),
+                arg: None,
+                cmd: Some(command),
+                callback: None,
+            });
+            Ok(())
+        },
+    )?;
+    es.set("gesture_cmd", gesture_cmd)?;
 
     // es.on(event_kind, fn) -> registers a hook for one flat e09s03 event.
     // Unknown names fail here, at config load, instead of at first event.
@@ -3045,6 +3195,7 @@ mod tests {
             decoration.clone(),
             dock_entries,
             input_config.clone(),
+            Arc::new(Mutex::new(Vec::new())),
         )
         .expect("register api");
         ((lua, keybinds, input_config, decoration, cmd_rx), hooks, rules, cmd_tx)
@@ -4958,6 +5109,7 @@ mod tests {
             &lua, &path,
             &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
+            &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("first load");
         assert_eq!(keybinds.lock().unwrap().len(), 1);
@@ -4977,6 +5129,7 @@ mod tests {
             &lua, &path,
             &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
+            &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("second load");
         assert_eq!(keybinds.lock().unwrap().len(), 1, "old bind was cleared");
@@ -5006,6 +5159,7 @@ mod tests {
             &lua, &path,
             &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
+            &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("first load");
 
@@ -5022,6 +5176,7 @@ mod tests {
             &lua, &path,
             &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
+            &Arc::new(Mutex::new(Vec::new())),
         )
         .expect_err("bad config must fail");
         assert!(err.contains("reload exploded"), "unexpected error: {err}");
@@ -5081,6 +5236,7 @@ mod tests {
             &lua, &path,
             &cmd_tx,
             &keybinds, &hooks, &rules, &decoration, &input_config,
+            &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("reload");
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -5159,6 +5315,7 @@ mod tests {
             decoration.clone(),
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(InputConfig::default())),
+            Arc::new(Mutex::new(Vec::new())),
         )
         .expect("register api with refcell decoration");
         (lua, decoration)
