@@ -82,6 +82,17 @@ use smithay::{
     },
 };
 use tracing::{debug, error, info, trace, warn};
+// e29s01: libinput gesture events expose fingers/delta/scale/cancelled
+// through these backend traits; the concrete smithay input structs
+// (same names, different module) are what PointerHandle takes.
+use smithay::backend::input::{
+    GestureBeginEvent as _, GestureEndEvent as _, GesturePinchUpdateEvent as _,
+    GestureSwipeUpdateEvent as _,
+};
+use smithay::input::pointer::{
+    GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
+    GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
+};
 // e21s03: generic event devices expose name() through this trait
 // (the libinput backend's inherent name() wins where both apply).
 use smithay::backend::input::Device as _;
@@ -219,6 +230,9 @@ pub struct UdevData {
     pointer_focus: Option<wm::WindowId>,
     /// Window currently holding wl_keyboard focus
     keyboard_focus: Option<wm::WindowId>,
+    /// e29s01: in-flight touchpad swipe/pinch tracked for gesture
+    /// binds (e29s02); dropped with drags when the session locks.
+    gesture: Option<GestureTracker>,
     /// In-flight move/resize gesture started with Super+button
     drag: Option<DragState>,
     start: Instant,
@@ -746,6 +760,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         layer_glass_masks: HashMap::new(),
         glass_gate_seen: HashSet::new(),
         input_devices: Vec::new(),
+        gesture: None,
     };
 
     // Shared protocol/global/socket setup from main.rs.
@@ -2252,6 +2267,146 @@ pub(crate) fn flipped_motion_delta(delta: (f64, f64), flip_x: bool, flip_y: bool
         if flip_x { -delta.0 } else { delta.0 },
         if flip_y { -delta.1 } else { delta.1 },
     )
+}
+
+/// e29s01: a resolved touchpad gesture — finger count rides
+/// along in `GestureTracker::finish`, the kind is the verdict.
+/// Swipe directions name the fingers' travel (left = dx shrinks),
+/// matching the Hyprland/Tacit workspace-swipe convention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GestureKind {
+    SwipeUp,
+    SwipeDown,
+    SwipeLeft,
+    SwipeRight,
+    PinchIn,
+    PinchOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GestureSeqKind {
+    Swipe,
+    Pinch,
+}
+
+/// e29s01: pinch scale bands (absolute scale vs begin). Named
+/// constants, calibrated with the swipe threshold in e29s02 UAT.
+pub(crate) const PINCH_IN_SCALE_MAX: f64 = 0.85;
+pub(crate) const PINCH_OUT_SCALE_MIN: f64 = 1.18;
+
+/// e29s01: fallback swipe threshold in libinput delta units,
+/// used until `gestures.swipe_threshold` config lands (e29s02)
+/// and the operator UAT pins a real-pad default.
+pub(crate) const DEFAULT_SWIPE_THRESHOLD: f64 = 100.0;
+
+/// e29s01: resolve accumulated swipe totals. Direction comes
+/// from the dominant axis by totals, not first movement —
+/// a swipe up that set off a little sideways is still up
+/// (Tacit's lesson, tacit general.lua swipeVerb). Cancelled,
+/// non-finite, or sub-threshold brushes resolve to nothing.
+pub(crate) fn resolve_swipe_kind(
+    dx: f64,
+    dy: f64,
+    cancelled: bool,
+    threshold: f64,
+) -> Option<GestureKind> {
+    if cancelled || !dx.is_finite() || !dy.is_finite() {
+        return None;
+    }
+    let threshold = if threshold.is_finite() && threshold >= 0.0 {
+        threshold
+    } else {
+        DEFAULT_SWIPE_THRESHOLD
+    };
+    if dy.abs() >= dx.abs() {
+        if dy.abs() < threshold {
+            None
+        } else if dy < 0.0 {
+            Some(GestureKind::SwipeUp)
+        } else {
+            Some(GestureKind::SwipeDown)
+        }
+    } else if dx.abs() < threshold {
+        None
+    } else if dx < 0.0 {
+        Some(GestureKind::SwipeLeft)
+    } else {
+        Some(GestureKind::SwipeRight)
+    }
+}
+
+/// e29s01: resolve a pinch by its final absolute scale.
+pub(crate) fn resolve_pinch_kind(scale: f64, cancelled: bool) -> Option<GestureKind> {
+    if cancelled || !scale.is_finite() {
+        return None;
+    }
+    if scale <= PINCH_IN_SCALE_MAX {
+        Some(GestureKind::PinchIn)
+    } else if scale >= PINCH_OUT_SCALE_MIN {
+        Some(GestureKind::PinchOut)
+    } else {
+        None
+    }
+}
+
+/// e29s01: one in-flight swipe/pinch sequence. `consumed` is
+/// decided at begin (e29s02: a bind claims this finger count);
+/// consumed sequences resolve for dispatch and never forward.
+#[derive(Debug, Clone)]
+pub(crate) struct GestureTracker {
+    pub(crate) kind: GestureSeqKind,
+    pub(crate) fingers: u32,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    pub(crate) consumed: bool,
+}
+
+impl GestureTracker {
+    pub(crate) fn swipe(fingers: u32) -> Self {
+        Self {
+            kind: GestureSeqKind::Swipe,
+            fingers,
+            dx: 0.0,
+            dy: 0.0,
+            scale: 1.0,
+            consumed: false,
+        }
+    }
+
+    pub(crate) fn pinch(fingers: u32) -> Self {
+        Self {
+            kind: GestureSeqKind::Pinch,
+            fingers,
+            dx: 0.0,
+            dy: 0.0,
+            scale: 1.0,
+            consumed: false,
+        }
+    }
+
+    pub(crate) fn add_swipe(&mut self, dx: f64, dy: f64) {
+        self.dx += dx;
+        self.dy += dy;
+    }
+
+    pub(crate) fn set_pinch_scale(&mut self, scale: f64) {
+        self.scale = scale;
+    }
+
+    pub(crate) fn finish(
+        &self,
+        cancelled: bool,
+        swipe_threshold: f64,
+    ) -> Option<(u32, GestureKind)> {
+        let kind = match self.kind {
+            GestureSeqKind::Swipe => {
+                resolve_swipe_kind(self.dx, self.dy, cancelled, swipe_threshold)?
+            }
+            GestureSeqKind::Pinch => resolve_pinch_kind(self.scale, cancelled)?,
+        };
+        Some((self.fingers, kind))
+    }
 }
 
 /// e23s01: where a locked pointer warps back to between motion
@@ -3959,6 +4114,11 @@ impl State {
                 | InputEvent::PointerMotion { .. }
                 | InputEvent::PointerMotionAbsolute { .. }
                 | InputEvent::PointerButton { .. }
+                // e29s01: an idle timer must not fire mid-swipe.
+                | InputEvent::GestureSwipeBegin { .. }
+                | InputEvent::GestureSwipeUpdate { .. }
+                | InputEvent::GesturePinchBegin { .. }
+                | InputEvent::GesturePinchUpdate { .. }
         ) {
             self.notify_idle_activity();
         }
@@ -4698,8 +4858,175 @@ impl State {
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
+            // e29s01: touchpad gestures. The tracker always runs;
+            // forwarding happens unless a bind claimed the sequence
+            // at begin (e29s02 sets `consumed`), so clients keep
+            // their own gestures (browser pinch-zoom) by default.
+            InputEvent::GestureSwipeBegin { event, .. } => {
+                let fingers = event.fingers();
+                if let Some(udev) = self.udev.as_mut() {
+                    udev.gesture = Some(GestureTracker::swipe(fingers));
+                }
+                let pointer = self.seat.get_pointer().unwrap();
+                pointer.gesture_swipe_begin(
+                    self,
+                    &GestureSwipeBeginEvent {
+                        serial: SCOUNTER.next_serial(),
+                        time: event.time_msec(),
+                        fingers,
+                    },
+                );
+            }
+            InputEvent::GestureSwipeUpdate { event, .. } => {
+                let (dx, dy) = (event.delta_x(), event.delta_y());
+                let consumed = self
+                    .udev
+                    .as_mut()
+                    .and_then(|udev| udev.gesture.as_mut())
+                    .map(|tracker| {
+                        tracker.add_swipe(dx, dy);
+                        tracker.consumed
+                    })
+                    .unwrap_or(false);
+                if !consumed {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    pointer.gesture_swipe_update(
+                        self,
+                        &GestureSwipeUpdateEvent {
+                            time: event.time_msec(),
+                            delta: (dx, dy).into(),
+                        },
+                    );
+                }
+            }
+            InputEvent::GestureSwipeEnd { event, .. } => {
+                let cancelled = event.cancelled();
+                let (consumed, resolved) = self
+                    .udev
+                    .as_mut()
+                    .and_then(|udev| udev.gesture.take())
+                    .map(|tracker| {
+                        (
+                            tracker.consumed,
+                            tracker.finish(cancelled, DEFAULT_SWIPE_THRESHOLD),
+                        )
+                    })
+                    .unwrap_or((false, None));
+                if let Some((fingers, kind)) = resolved {
+                    trace!("touchpad swipe resolved: {fingers} fingers {kind:?}");
+                }
+                if !consumed {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    pointer.gesture_swipe_end(
+                        self,
+                        &GestureSwipeEndEvent {
+                            serial: SCOUNTER.next_serial(),
+                            time: event.time_msec(),
+                            cancelled,
+                        },
+                    );
+                }
+            }
+            InputEvent::GesturePinchBegin { event, .. } => {
+                let fingers = event.fingers();
+                if let Some(udev) = self.udev.as_mut() {
+                    udev.gesture = Some(GestureTracker::pinch(fingers));
+                }
+                let pointer = self.seat.get_pointer().unwrap();
+                pointer.gesture_pinch_begin(
+                    self,
+                    &GesturePinchBeginEvent {
+                        serial: SCOUNTER.next_serial(),
+                        time: event.time_msec(),
+                        fingers,
+                    },
+                );
+            }
+            InputEvent::GesturePinchUpdate { event, .. } => {
+                let (dx, dy) = (event.delta_x(), event.delta_y());
+                let scale = event.scale();
+                let consumed = self
+                    .udev
+                    .as_mut()
+                    .and_then(|udev| udev.gesture.as_mut())
+                    .map(|tracker| {
+                        tracker.set_pinch_scale(scale);
+                        tracker.consumed
+                    })
+                    .unwrap_or(false);
+                if !consumed {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    pointer.gesture_pinch_update(
+                        self,
+                        &GesturePinchUpdateEvent {
+                            time: event.time_msec(),
+                            delta: (dx, dy).into(),
+                            scale,
+                            rotation: event.rotation(),
+                        },
+                    );
+                }
+            }
+            InputEvent::GesturePinchEnd { event, .. } => {
+                let cancelled = event.cancelled();
+                let (consumed, resolved) = self
+                    .udev
+                    .as_mut()
+                    .and_then(|udev| udev.gesture.take())
+                    .map(|tracker| {
+                        (
+                            tracker.consumed,
+                            tracker.finish(cancelled, DEFAULT_SWIPE_THRESHOLD),
+                        )
+                    })
+                    .unwrap_or((false, None));
+                if let Some((fingers, kind)) = resolved {
+                    trace!("touchpad pinch resolved: {fingers} fingers {kind:?}");
+                }
+                if !consumed {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    pointer.gesture_pinch_end(
+                        self,
+                        &GesturePinchEndEvent {
+                            serial: SCOUNTER.next_serial(),
+                            time: event.time_msec(),
+                            cancelled,
+                        },
+                    );
+                }
+            }
+            // e29s01: hold gestures forward only — no binds this epic.
+            InputEvent::GestureHoldBegin { event, .. } => {
+                let pointer = self.seat.get_pointer().unwrap();
+                pointer.gesture_hold_begin(
+                    self,
+                    &GestureHoldBeginEvent {
+                        serial: SCOUNTER.next_serial(),
+                        time: event.time_msec(),
+                        fingers: event.fingers(),
+                    },
+                );
+            }
+            InputEvent::GestureHoldEnd { event, .. } => {
+                let pointer = self.seat.get_pointer().unwrap();
+                pointer.gesture_hold_end(
+                    self,
+                    &GestureHoldEndEvent {
+                        serial: SCOUNTER.next_serial(),
+                        time: event.time_msec(),
+                        cancelled: event.cancelled(),
+                    },
+                );
+            }
+            InputEvent::DeviceRemoved { .. } => {
+                // e29s01: a pad unplugged mid-swipe sends no end
+                // event; drop the tracker instead of haunting us.
+                if let Some(udev) = self.udev.as_mut() {
+                    udev.gesture = None;
+                }
+            }
             _ => {
-                // touch/tablet/gestures intentionally unsupported until M5
+                // touch/tablet intentionally unsupported until M5
             }
         }
     }
@@ -8230,6 +8557,9 @@ impl UdevData {
     /// mid-drag must park the window where it is — no drag ghosts allowed.
     pub fn clear_pointer_gestures(&mut self) {
         self.drag = None;
+        // e29s01: and the pad's half-finished swipe — locking
+        // mid-flick resolves nothing, ghosts stay ghosted.
+        self.gesture = None;
         self.pointer_focus = None;
         self.cursor_image = CursorImageStatus::default_named();
         // intercepted_keys deliberately NOT cleared: a key intercepted
@@ -8505,6 +8835,59 @@ mod tests {
         assert_eq!(flipped_motion_delta((3.0, -4.0), true, false), (-3.0, -4.0));
         assert_eq!(flipped_motion_delta((3.0, -4.0), false, true), (3.0, 4.0));
         assert_eq!(flipped_motion_delta((3.0, -4.0), true, true), (-3.0, 4.0));
+    }
+
+    // e29s01t3: direction by accumulated totals (dominant axis),
+    // sub-threshold brushes and cancelled swipes resolve to nothing.
+    #[test]
+    fn resolve_swipe_picks_dominant_axis() {
+        let t = 100.0;
+        assert_eq!(resolve_swipe_kind(0.0, -150.0, false, t), Some(GestureKind::SwipeUp));
+        assert_eq!(resolve_swipe_kind(0.0, 150.0, false, t), Some(GestureKind::SwipeDown));
+        assert_eq!(resolve_swipe_kind(-150.0, 0.0, false, t), Some(GestureKind::SwipeLeft));
+        assert_eq!(resolve_swipe_kind(150.0, 0.0, false, t), Some(GestureKind::SwipeRight));
+        // A swipe up that set off a little sideways is still up:
+        // totals beat first movement (Tacit's swipeVerb lesson).
+        assert_eq!(resolve_swipe_kind(80.0, -200.0, false, t), Some(GestureKind::SwipeUp));
+        assert_eq!(resolve_swipe_kind(-200.0, 80.0, false, t), Some(GestureKind::SwipeLeft));
+        // Short brush: dominant axis under threshold.
+        assert_eq!(resolve_swipe_kind(30.0, -40.0, false, t), None);
+        // Exactly at threshold resolves.
+        assert_eq!(resolve_swipe_kind(0.0, -100.0, false, t), Some(GestureKind::SwipeUp));
+        // Cancelled never resolves, however far it travelled.
+        assert_eq!(resolve_swipe_kind(0.0, -500.0, true, t), None);
+        // NaN totals never resolve (no parkour from bad deltas).
+        assert_eq!(resolve_swipe_kind(f64::NAN, -500.0, false, t), None);
+        // Bad threshold falls back to the default instead of panicking.
+        assert_eq!(resolve_swipe_kind(0.0, -150.0, false, f64::NAN), Some(GestureKind::SwipeUp));
+    }
+
+    #[test]
+    fn resolve_pinch_uses_scale_bands() {
+        assert_eq!(resolve_pinch_kind(0.85, false), Some(GestureKind::PinchIn));
+        assert_eq!(resolve_pinch_kind(0.5, false), Some(GestureKind::PinchIn));
+        assert_eq!(resolve_pinch_kind(1.18, false), Some(GestureKind::PinchOut));
+        assert_eq!(resolve_pinch_kind(2.0, false), Some(GestureKind::PinchOut));
+        assert_eq!(resolve_pinch_kind(1.0, false), None);
+        assert_eq!(resolve_pinch_kind(0.5, true), None);
+        assert_eq!(resolve_pinch_kind(f64::NAN, false), None);
+    }
+
+    #[test]
+    fn gesture_tracker_accumulates_and_finishes() {
+        // Swipe: deltas accumulate across updates; finish reports
+        // (fingers, kind) and cancelled sequences resolve to None.
+        let mut tracker = GestureTracker::swipe(4);
+        tracker.add_swipe(-60.0, 10.0);
+        tracker.add_swipe(-80.0, 5.0);
+        assert_eq!(tracker.finish(false, 100.0), Some((4, GestureKind::SwipeLeft)));
+        assert_eq!(tracker.finish(true, 100.0), None);
+
+        // Pinch: latest absolute scale wins.
+        let mut tracker = GestureTracker::pinch(3);
+        tracker.set_pinch_scale(1.4);
+        tracker.set_pinch_scale(0.7);
+        assert_eq!(tracker.finish(false, 100.0), Some((3, GestureKind::PinchIn)));
     }
 
     // BUG-2026-12-08-DMABUF-RETRY-STORM: capture/refresh throttles.

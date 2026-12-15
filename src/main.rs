@@ -84,6 +84,7 @@ use smithay::{
             FractionalScaleHandler, FractionalScaleManagerState, FractionalScaleStateUserData,
         },
         pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
+        pointer_gestures::PointerGesturesState,
         relative_pointer::RelativePointerManagerState,
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         alpha_modifier::AlphaModifierState,
@@ -1483,6 +1484,7 @@ impl PointerConstraintsHandler for State {
 smithay::delegate_fractional_scale!(State);
 smithay::delegate_relative_pointer!(State);
 smithay::delegate_pointer_constraints!(State);
+smithay::delegate_pointer_gestures!(State);
 smithay::delegate_cursor_shape!(State);
 
 /// e23s02t3: pointer lock claims focus for its window. A game that
@@ -2607,6 +2609,11 @@ pub(crate) struct State {
     // key/modifier requests to the focused wl_keyboard itself.
     #[allow(dead_code)] // global registration is the point, like idle_inhibit_state
     virtual_keyboard_manager_state: VirtualKeyboardManagerState,
+    // e29s01: owns the zwp_pointer_gestures_v1 global; smithay routes
+    // forwarded swipe/pinch events to client gesture objects and
+    // eswm's udev arms track the same sequences for Lua binds (s02).
+    #[allow(dead_code)] // global registration is the point, like idle_inhibit_state
+    pointer_gestures_state: PointerGesturesState,
     // e19s03: wp_alpha_modifier_v1, single-pixel buffer and
     // security-context globals (smithay-owned dispatch, eswm policy thin).
     #[allow(dead_code)] // global registration is the point, like idle_inhibit_state
@@ -2830,6 +2837,7 @@ fn new_state(
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
     let relative_pointer_state = RelativePointerManagerState::new::<State>(dh);
     let pointer_constraints_state = PointerConstraintsState::new::<State>(dh);
+    let pointer_gestures_state = PointerGesturesState::new::<State>(dh);
 
     // Tests fabricate one 1280x800 virtual output. The DRM backend attaches real
     // outputs per connector instead (and does not call this with true).
@@ -2904,6 +2912,7 @@ fn new_state(
         idle_notifier_state: None,
         keyboard_shortcuts_inhibit_state,
         virtual_keyboard_manager_state,
+        pointer_gestures_state,
         alpha_modifier_state,
         single_pixel_buffer_state,
         security_context_state,

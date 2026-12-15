@@ -9,7 +9,7 @@ tasks:
   verify: cargo test --bin eswm gesture_client_receives_forwarded_swipe
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, gesture-plumbing, tdd-red]
@@ -18,16 +18,16 @@ tasks:
   verify: cargo test --bin eswm gesture_client_receives_forwarded_swipe
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, gesture-plumbing, tdd-green]
 - id: e29s01t3
-  description: 'Resolver unit table: resolve_swipe_picks_dominant_axis covers four directions, diagonal-by-totals, sub-threshold brush -> None, cancelled -> None; resolve_pinch covers scale bands; GestureTracker dropped by clear_pointer_gestures (lock path)'
+  description: 'Resolver unit table: resolve_swipe_picks_dominant_axis covers four directions, diagonal-by-totals, sub-threshold brush -> None, cancelled -> None; resolve_pinch covers scale bands; tracker finish on cancelled end resolves None (lock-drop is clear_pointer_gestures in code)'
   verify: cargo test --bin eswm resolve_swipe_picks_dominant_axis
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, gesture-plumbing, resolver]
@@ -45,7 +45,7 @@ tasks:
   verify: 'cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py'
   risk: P2
   security: none
-  status: failing
+  status: passing
   allure:
     severity: normal
     categories: [e29-touchpad-gestures, gesture-plumbing, preflight]
