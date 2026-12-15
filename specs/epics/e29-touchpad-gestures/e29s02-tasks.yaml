@@ -1,0 +1,69 @@
+spec: specs/epics/e29-touchpad-gestures/e29s02-lua-gesture-binds.md
+story_id: e29s02
+title: 'Lua es.gesture/es.gesture_cmd binds (3/4-finger swipe + pinch actions)'
+bcps: 5
+status: pending
+tasks:
+- id: e29s02t1
+  description: 'RED: lua_gesture_binds_parse_and_reject_bad_specs loads Lua calling es.gesture("4-finger swipe-left", "focus_workspace_next"), es.gesture_cmd pinch, and a function callback, asserting GestureBind registry contents; bad finger count/direction/non-string action must fail load naming the gesture (fails: no es.gesture registered)'
+  verify: cargo test --bin eswm lua_gesture_binds_parse_and_reject_bad_specs
+  risk: P2
+  security: 'malformed gesture line fails reload, previous config kept'
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, lua-gesture-binds, tdd-red]
+- id: e29s02t2
+  description: 'GREEN: GestureBind struct + registry (reload-clear beside keybinds at src/lua_state.rs:1145), es.gesture/es.gesture_cmd grammar (<n>-finger swipe-<dir>|pinch-<in|out>, n 2..=5), gestures.swipe_threshold in InputConfig with named-invalid reload errors'
+  verify: cargo test --bin eswm lua_gesture_binds_parse_and_reject_bad_specs
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, lua-gesture-binds, tdd-green]
+- id: e29s02t3
+  description: 'GREEN: extract execute_action from execute_keybind (src/udev.rs:3014) shared by keybinds+gestures; begin-time consumption when finger count bound; gesture_dispatch_executes_bound_action drives synthetic resolved gestures (workspace-next, exec_cmd, Lua callback) through it'
+  verify: cargo test --bin eswm gesture_dispatch_executes_bound_action
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, lua-gesture-binds, dispatch]
+- id: e29s02t4
+  description: 'GREEN: lock suppression + reload hygiene — gesture_locked_session_never_executes (session_locked=true, resolved gesture is no-op, incl. exec_cmd/quit binds) and gesture_reload_clears_old_binds (deleted line + reload -> inert)'
+  verify: cargo test --bin eswm gesture_locked_session_never_executes
+  risk: P2
+  security: 'no gesture action executes while session_locked (exec_cmd under lock = lock escape)'
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, lua-gesture-binds, lock-suppression]
+- id: e29s02t5
+  description: 'Docs/defaults: config.default.lua gains active 4-finger horizontal workspace pair, config.example.lua commented 3-finger/pinch/4-finger-vertical examples, README Input devices gestures subsection (grammar, threshold, consumption, lock rule); drift test-like grep in verify'
+  verify: 'grep -q "4-finger swipe-left" config.default.lua && grep -q "es.gesture" config.example.lua && grep -q "swipe_threshold" README.md'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, lua-gesture-binds, docs]
+- id: e29s02t6
+  description: 'OPERATOR UAT (live DRM, real pad): 4f left/right workspace both ways; brush + cancelled inert; swipe_threshold calibration row pins shipped default; 3f fullscreen + pinch binds fire; 2f pinch browser zoom still forwards; locked swipes inert; deleted bind + reload inert. Follow story section 18'
+  verify: 'verify-script: specs/epics/e29-touchpad-gestures/e29s02-lua-gesture-binds.md §18'
+  risk: P2
+  security: 'locked-session rows are release-blocking, not advisory'
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, lua-gesture-binds, uat]
+- id: e29s02t7
+  description: 'Full preflight on the branch: clippy, all inline tests, build, spec-lint'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, lua-gesture-binds, preflight]

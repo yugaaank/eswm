@@ -324,3 +324,21 @@ epics:
       (registration only, no eswm input wiring). Deferred:
       zwp_virtual_pointer_v1, permission gating beyond the
       permissive local-client filter.
+
+  - id: e29
+    slug: touchpad-gestures
+    title: "Touchpad Gestures (3/4-Finger Swipe + Pinch Actions)"
+    wsjf_rank: 28
+    status: planned
+    stories: []
+    description: |
+      Multi-finger touchpad gestures become bindable compositor
+      actions: advertise zwp_pointer_gestures_v1, track and
+      resolve libinput swipe/pinch sequences in the udev input
+      match (currently dropped at the fallthrough), and bind
+      them from Lua via es.gesture/es.gesture_cmd reusing the
+      es.bind action table. Bound finger counts are consumed
+      compositor-side; unbound gestures forward to clients.
+      Nothing executes while session-locked. Deferred:
+      gesture-scrubbed animation, hold binds, per-device
+      binds, direction-invert knob, libinput drag_3fg.

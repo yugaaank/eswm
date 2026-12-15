@@ -1,0 +1,38 @@
+id: e29
+slug: touchpad-gestures
+title: "Touchpad Gestures (3/4-Finger Swipe + Pinch Actions)"
+status: planned
+wsjf_rank: 28
+bcps_total: 8
+core_value: |
+  Multi-finger touchpad gestures do something: a 4-finger
+  swipe left/right switches workspace, 3-finger swipes and
+  pinches fire window actions, all bound from Lua like
+  keybinds (es.gesture / es.gesture_cmd) with the same action
+  table. zwp_pointer_gestures_v1 is advertised so clients
+  that own their own gestures (browser pinch-zoom) keep
+  working whenever no bind claims that finger count.
+  Gap audit: specs/tech-architecture/FEATURE-GAP-COSMIC-HYPR-2026-12-06.md
+  (pointer-gestures row, effort S: smithay ships the state).
+stories:
+  - id: e29s01
+    title: "Advertise zwp_pointer_gestures_v1 + swipe/pinch tracking (forward unbound)"
+    bcps: 3
+    delta: ADDED
+    status: planned
+    spec: e29s01-gesture-plumbing.md
+    tasks: e29s01-tasks.yaml
+  - id: e29s02
+    title: "Lua es.gesture/es.gesture_cmd binds + consumption + defaults/docs"
+    bcps: 5
+    delta: ADDED
+    status: planned
+    spec: e29s02-lua-gesture-binds.md
+    tasks: e29s02-tasks.yaml
+deferred: |
+  Gesture-scrubbed animation (e15 deferred it too), hold-gesture
+  binds (hold forwards to clients only), per-device gesture
+  binds, a direction-invert knob (swap the bind instead), and
+  libinput drag_3fg (3-finger drag moves windows: a different
+  libinput config, see INPUT-CONFIG-HYPR-COMPARISON.md:66,114).
+  Touchscreen (mtdev) input stays unsupported as today.

@@ -1,0 +1,51 @@
+spec: specs/epics/e29-touchpad-gestures/e29s01-gesture-plumbing.md
+story_id: e29s01
+title: 'Advertise zwp_pointer_gestures_v1 + swipe/pinch tracking (forward unbound)'
+bcps: 3
+status: pending
+tasks:
+- id: e29s01t1
+  description: 'RED: fixture client binds zwp_pointer_gestures_v1, commits a toplevel, takes pointer focus, creates swipe + pinch gesture objects; test gesture_client_receives_forwarded_swipe feeds GestureSwipe*/GesturePinch* InputEvents through the udev match and must record begin/update/end on the client (fails: no global, events dropped at src/udev.rs:4702)'
+  verify: cargo test --bin eswm gesture_client_receives_forwarded_swipe
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, gesture-plumbing, tdd-red]
+- id: e29s01t2
+  description: 'GREEN: PointerGesturesState registered in new_state + delegate_pointer_gestures!(State); GestureSwipe/Pinch Begin/Update/End arms replace the fallthrough, GestureTracker on UdevData accumulates delta/scale and notifies idle activity; unbound sequences forward via PointerHandle::gesture_*; hold forwards only'
+  verify: cargo test --bin eswm gesture_client_receives_forwarded_swipe
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, gesture-plumbing, tdd-green]
+- id: e29s01t3
+  description: 'Resolver unit table: resolve_swipe_picks_dominant_axis covers four directions, diagonal-by-totals, sub-threshold brush -> None, cancelled -> None; resolve_pinch covers scale bands; GestureTracker dropped by clear_pointer_gestures (lock path)'
+  verify: cargo test --bin eswm resolve_swipe_picks_dominant_axis
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, gesture-plumbing, resolver]
+- id: e29s01t4
+  description: 'OPERATOR UAT: wayland-info lists zwp_pointer_gestures_v1; 2-finger pinch zooms browser (forwarded); 3/4-finger swipe is inert and cursor stays put; keyboard binds + pointer unaffected. Follow story section 18'
+  verify: 'verify-script: specs/epics/e29-touchpad-gestures/e29s01-gesture-plumbing.md §18'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, gesture-plumbing, uat]
+- id: e29s01t5
+  description: 'Full preflight on the branch: clippy, all inline tests, build, spec-lint'
+  verify: 'cargo clippy --all-targets && cargo test && cargo build && python3 scripts/spec-lint.py'
+  risk: P2
+  security: none
+  status: failing
+  allure:
+    severity: normal
+    categories: [e29-touchpad-gestures, gesture-plumbing, preflight]
