@@ -221,6 +221,10 @@ pub struct Window {
     /// e15s02: render-only presence motion (open/close, minimize/restore).
     /// None means the window is at its steady visual state.
     pub presence: Option<crate::anim::PresenceMotion>,
+    /// Frontend-reported dock entry rect (global coordinates), the target a
+    /// minimize slide travels to and a restore slide leaves from. None until
+    /// a dock frontend (kit's bar/dock) reports where its entry sits.
+    pub dock_rect: Option<Rect>,
     /// e15s03: render-only geometry transition (maximize, fullscreen, reflow).
     /// Never overwrites `target_rect` or sends intermediate configures.
     pub geometry_motion: Option<crate::anim::Animation<Rect>>,
@@ -294,6 +298,13 @@ impl Window {
         match &mut self.geometry_motion {
             Some(motion) if !motion.is_done(now) => motion.restart_from(from, target, now),
             _ => self.geometry_motion = Some(anim::Animation::new(from, target, now)),
+        }
+        // a restore slide heading for the old target follows the reflow
+        if let Some(motion) = &mut self.presence
+            && motion.direction == crate::anim::Presence::Opening
+            && motion.to_rect.is_some()
+        {
+            motion.to_rect = Some(target);
         }
     }
 }
@@ -669,6 +680,10 @@ pub struct DockEntry {
     pub minimized: bool,
     pub focused: bool,
 }
+
+/// Height of the virtual dock strip used for minimize/restore targets when
+/// no frontend has reported entry rects and the built-in dock is off.
+pub const VIRTUAL_DOCK_HEIGHT: u32 = 48;
 
 /// One blank line kept for visual separation between structs.
 
@@ -2157,6 +2172,74 @@ impl WindowManager {
         entries
     }
 
+    /// Record where a dock frontend (the shell's bar/dock) draws this
+    /// window's entry, in global coordinates. Minimize slides travel to
+    /// this rect and restores leave from it, wherever the frontend sits —
+    /// bottom bar, top bar, or a floating dock.
+    pub fn set_dock_frontend_rect(&mut self, id: WindowId, rect: Rect) -> bool {
+        if rect.width == 0 || rect.height == 0 {
+            return false;
+        }
+        let Some(window) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        if window.dock_rect == Some(rect) {
+            return false;
+        }
+        window.dock_rect = Some(rect);
+        self.dirty = true;
+        true
+    }
+
+    /// Forget every frontend-reported rect. `dock.set_frontend_rects`
+    /// carries the frontend's full snapshot, so applying it first clears
+    /// here: entries the frontend stopped drawing (bar hidden, dock
+    /// closed) fall back to their built-in segment instead of keeping a
+    /// stale rect from a dead button.
+    pub fn clear_dock_frontend_rects(&mut self) {
+        for window in self.windows.values_mut() {
+            window.dock_rect = None;
+        }
+    }
+
+    /// The rect a minimize of `id` travels to (and a restore leaves from):
+    /// the frontend's reported entry rect when present, else this window's
+    /// segment of the built-in dock strip — or of a virtual bottom strip
+    /// when the built-in dock is off and no frontend has reported.
+    pub fn dock_entry_rect(&self, id: WindowId) -> Option<Rect> {
+        let window = self.windows.get(&id)?;
+        if let Some(rect) = window.dock_rect {
+            return Some(rect);
+        }
+        let output = self.outputs.get(&window.output)?;
+        let workspace = self.workspaces.get(&window.workspace)?;
+        let peers: Vec<WindowId> = workspace
+            .windows
+            .iter()
+            .copied()
+            .filter(|wid| {
+                self.windows
+                    .get(wid)
+                    .is_some_and(|w| w.output == window.output)
+            })
+            .collect();
+        let idx = peers.iter().position(|wid| *wid == id)?;
+        let strip = self.dock_strip(window.output).unwrap_or(Rect {
+            x: output.geometry.x,
+            y: output.geometry.y + output.geometry.height as i32
+                - VIRTUAL_DOCK_HEIGHT as i32,
+            width: output.geometry.width,
+            height: VIRTUAL_DOCK_HEIGHT,
+        });
+        let seg_w = strip.width / (peers.len().max(1) as u32);
+        Some(Rect {
+            x: strip.x + (idx as u32 * seg_w) as i32,
+            y: strip.y,
+            width: seg_w.max(1),
+            height: strip.height,
+        })
+    }
+
     #[cfg_attr(not(test), allow(dead_code))] // rules arrive via Lua config
     pub fn add_window_rule(&mut self, rule: WindowRule) {
         self.rules.push(rule);
@@ -2285,14 +2368,31 @@ impl WindowManager {
         None
     }
 
-    /// Start a minimize or restore slide. Unlike open/close this is a pure
-    /// vertical move: alpha stays 1.0 and scale stays 1.0, so the window reads
-    /// as travelling below the output and coming back up.
+    /// Start a minimize or restore slide. The slide travels between the
+    /// window's rect and its dock entry's rect (frontend-reported or the
+    /// built-in segment), so the window shrinks into its entry wherever
+    /// the dock sits; with no entry rect known it keeps the plain
+    /// below-the-output slide. Alpha stays 1.0 either way.
     pub fn start_presence_slide(&mut self, id: WindowId, direction: Presence) -> bool {
+        let Some(window) = self.windows.get(&id) else {
+            return false;
+        };
+        let visual = window.visual_rect_at(Instant::now());
+        let target = window.target_rect;
+        let dock = self.dock_entry_rect(id);
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
-        window.presence = Some(anim::PresenceMotion::new_slide(direction, Instant::now()));
+        let mut motion = anim::PresenceMotion::new_slide(direction, Instant::now());
+        if let Some(dock) = dock {
+            let (from, to) = match direction {
+                Presence::Closing => (visual, dock),
+                Presence::Opening => (dock, target),
+            };
+            motion.from_rect = Some(from);
+            motion.to_rect = Some(to);
+        }
+        window.presence = Some(motion);
         self.dirty = true;
         true
     }
@@ -2432,6 +2532,7 @@ impl WindowManager {
                 // e15s02: a window exists only from its first commit, so the
                 // opening transition starts with the Window itself.
                 presence: Some(anim::PresenceMotion::new(Presence::Opening, Instant::now())),
+                dock_rect: None,
                 geometry_motion: None,
                 maximize_motion: None,
                 surface_commit_seq: 0,
@@ -5485,6 +5586,67 @@ mod tests {
         assert_eq!(manager.dock_entries()[0].id, hdmi_win, "Lua dock follows focus");
         manager.set_pointer_output(Some(laptop));
         assert_eq!(manager.dock_entries()[0].id, laptop_win);
+    }
+
+    // Dock frontend rects: minimize travels to the reported rect and
+    // restore leaves from it, in place of the built-in strip segment.
+    #[test]
+    fn dock_frontend_rect_drives_minimize_motion() {
+        let mut manager = WindowManager::new();
+        let output = manager.add_output(
+            "laptop",
+            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+        );
+        let _first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "foot", "two").unwrap();
+        assert!(manager.set_output_dock_height(output, 48));
+
+        // Built-in fallback: second of two segments in the 48px strip.
+        assert_eq!(
+            manager.dock_entry_rect(second),
+            Some(Rect { x: 960, y: 1032, width: 960, height: 48 })
+        );
+
+        let frontend = Rect { x: 400, y: 1044, width: 384, height: 36 };
+        assert!(manager.set_dock_frontend_rect(second, frontend));
+        assert_eq!(manager.dock_entry_rect(second), Some(frontend));
+        manager.clear_dock_frontend_rects();
+        assert_eq!(
+            manager.dock_entry_rect(second),
+            Some(Rect { x: 960, y: 1032, width: 960, height: 48 }),
+            "cleared rects fall back to the built-in segment"
+        );
+        assert!(manager.set_dock_frontend_rect(second, frontend));
+        assert!(!manager.set_dock_frontend_rect(second, frontend), "unchanged rect is a no-op");
+
+        assert!(manager.toggle_minimize(second));
+        let closing = manager
+            .window(second)
+            .unwrap()
+            .presence
+            .expect("minimize starts a presence motion");
+        assert_eq!(closing.direction, crate::anim::Presence::Closing);
+        assert_eq!(closing.to_rect, Some(frontend));
+        assert!(closing.from_rect.is_some());
+
+        assert!(manager.focus_window_or_restore(second));
+        let opening = manager
+            .window(second)
+            .unwrap()
+            .presence
+            .expect("restore starts a presence motion");
+        assert_eq!(opening.direction, crate::anim::Presence::Opening);
+        assert_eq!(opening.from_rect, Some(frontend));
+        assert_eq!(
+            opening.to_rect,
+            Some(manager.window(second).unwrap().target_rect)
+        );
+        // A finished slide must stop claiming a rect: the record stays
+        // attached after the flight, and rendering from its stale end
+        // rect would draw the window where input no longer expects it.
+        let later = opening.start + std::time::Duration::from_secs(10);
+        assert_eq!(opening.rect_at(later), None);
+        assert_eq!(closing.rect_at(later), None);
     }
 
     // e09s02t1 — work area and dock height belong to the output whose panel

@@ -577,29 +577,53 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             // (open/close). The client still sees `target_rect` only.
             let mut base_rect = window.visual_rect_at(anim_now);
             base_rect.x += ws_dx;
-            let travel = if presence.is_some_and(|motion| {
-                motion.kind == crate::anim::PresenceKind::SlideDown && !motion.is_done(anim_now)
-            }) {
-                let decoration_above =
-                    state.decoration.borrow().titlebar_height as i32 + state.wm.border_size() as i32;
-                slide_travel(
-                    output.geometry.y + output.geometry.height as i32,
-                    base_rect.y,
-                    decoration_above,
-                )
+            // Minimize/restore to a dock entry travels rect-to-rect (the
+            // entry's global rect, wherever the frontend puts the dock);
+            // without endpoints it keeps the plain below-the-output slide.
+            let dock_rect = presence.and_then(|motion| motion.rect_at(anim_now));
+            let (stretch_x, stretch_y) = if let Some(mut r) = dock_rect {
+                r.x += ws_dx;
+                base_rect = r;
+                if target_rect.width > 0 && target_rect.height > 0 {
+                    (
+                        base_rect.width as f64 / target_rect.width as f64,
+                        base_rect.height as f64 / target_rect.height as f64,
+                    )
+                } else {
+                    (1.0, 1.0)
+                }
             } else {
-                0
+                let travel = if presence.is_some_and(|motion| {
+                    motion.kind == crate::anim::PresenceKind::SlideDown && !motion.is_done(anim_now)
+                }) {
+                    let decoration_above =
+                        state.decoration.borrow().titlebar_height as i32 + state.wm.border_size() as i32;
+                    slide_travel(
+                        output.geometry.y + output.geometry.height as i32,
+                        base_rect.y,
+                        decoration_above,
+                    )
+                } else {
+                    0
+                };
+                let slide_offset = presence
+                    .map(|motion| motion.offset_at(anim_now, travel))
+                    .unwrap_or(0);
+                base_rect.y += slide_offset;
+                (1.0, 1.0)
             };
-            let slide_offset = presence
-                .map(|motion| motion.offset_at(anim_now, travel))
-                .unwrap_or(0);
-            base_rect.y += slide_offset;
             let transform = presence
-                .map(|motion| anim::animated_transform(base_rect, motion.alpha_at(anim_now), motion.scale_at(anim_now)))
+                .map(|motion| {
+                    anim::animated_transform(
+                        base_rect,
+                        motion.alpha_at(anim_now),
+                        if dock_rect.is_some() { 1.0 } else { motion.scale_at(anim_now) },
+                    )
+                })
                 .unwrap_or_else(|| anim::animated_transform(base_rect, 1.0, 1.0));
             let visual_rect = transform.visual_rect;
-            let sx = surface_x * transform.scale as f64;
-            let sy = surface_y * transform.scale as f64;
+            let sx = surface_x * transform.scale as f64 * stretch_x;
+            let sy = surface_y * transform.scale as f64 * stretch_y;
             // render position = visual_rect - xdg_offset * scale, so a scaled
             // client's window geometry still starts at the frame corner.
             let render_x = visual_rect.x - (window.xdg_offset.0 as f64 * sx).round() as i32;

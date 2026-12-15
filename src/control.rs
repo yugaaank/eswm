@@ -652,6 +652,130 @@ fn dispatch(state: &mut State, cmd: &str, args: &Value) -> Result<Value, String>
                 "minimized": state.wm.window(id).map(|w| w.minimized),
             }))
         }
+        "dock.entries" => {
+            // The dock frontend contract (Lua es.dock.entries) over the
+            // control socket: the focused output's active-workspace
+            // windows, each with the rect a minimize travels to.
+            let output_name = state
+                .wm
+                .focused_output_id()
+                .and_then(|id| state.wm.output(id))
+                .map(|output| output.name.clone());
+            let entries: Vec<Value> = state
+                .wm
+                .dock_entries()
+                .iter()
+                .map(|entry| {
+                    let rect = state.wm.dock_entry_rect(entry.id).unwrap_or_default();
+                    json!({
+                        "id": entry.id,
+                        "app_id": entry.app_id,
+                        "title": entry.title,
+                        "minimized": entry.minimized,
+                        "focused": entry.focused,
+                        "output": output_name,
+                        "rect": rect_json(rect),
+                    })
+                })
+                .collect();
+            Ok(Value::Array(entries))
+        }
+        "dock.activate" => {
+            let id = window_id(args)?;
+            if !state.wm.focus_window_or_restore(id) {
+                return Err(format!("cannot activate window {id}"));
+            }
+            crate::apply_layout(state);
+            Ok(json!({
+                "activated": id,
+                "minimized": state.wm.window(id).map(|w| w.minimized),
+            }))
+        }
+        "dock.toggle_minimize" => {
+            let id = window_id(args)?;
+            if !state.wm.toggle_minimize(id) {
+                return Err(format!("cannot toggle window {id}"));
+            }
+            crate::apply_layout(state);
+            Ok(json!({
+                "window": id,
+                "minimized": state.wm.window(id).map(|w| w.minimized),
+            }))
+        }
+        "dock.set_frontend_rects" => {
+            // Where the frontend draws each entry (global coordinates);
+            // minimize/restore slides travel to and from these rects.
+            let rects = args
+                .get("rects")
+                .and_then(Value::as_array)
+                .ok_or("args.rects must be an array")?;
+            // full-snapshot semantics: rects absent from this snapshot are gone
+            state.wm.clear_dock_frontend_rects();
+            let mut applied = 0;
+            for rect in rects {
+                let (Some(id), Some(x), Some(y), Some(w), Some(h)) = (
+                    rect.get("id").and_then(Value::as_u64),
+                    rect.get("x").and_then(Value::as_i64),
+                    rect.get("y").and_then(Value::as_i64),
+                    rect.get("width").and_then(Value::as_u64),
+                    rect.get("height").and_then(Value::as_u64),
+                ) else {
+                    continue;
+                };
+                if w > 0
+                    && h > 0
+                    && w <= 8192
+                    && h <= 8192
+                    && state.wm.set_dock_frontend_rect(
+                        id,
+                        crate::wm::Rect {
+                            x: x as i32,
+                            y: y as i32,
+                            width: w as u32,
+                            height: h as u32,
+                        },
+                    )
+                {
+                    applied += 1;
+                }
+            }
+            Ok(json!({ "applied": applied }))
+        }
+        "session.quit" => {
+            // Same graceful exit as the quit keybind: flag the loop to
+            // stop, rather than dying on a signal with no cleanup.
+            match &state.udev {
+                Some(udev) => {
+                    udev.quit.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({ "quitting": true }))
+                }
+                None => Err("no udev seat to quit".into()),
+            }
+        }
+        "dock.set_height" => {
+            // Mirror the Lua dsp setters: record into the decoration
+            // config, which apply_decoration_to_wm syncs into the WM each
+            // frame. A dock frontend (kit) sets 0 to take the strip over.
+            let height = args
+                .get("height")
+                .and_then(Value::as_i64)
+                .ok_or("args.height must be an integer")?;
+            if !(0..=256).contains(&height) {
+                return Err("dock height must be 0..=256".into());
+            }
+            let height = height as u32;
+            match args.get("output").and_then(Value::as_str) {
+                Some(name) => {
+                    if !state.decoration.borrow_mut().set_output_dock_height(name, height) {
+                        return Err(format!("unknown output {name}"));
+                    }
+                }
+                None => {
+                    state.decoration.borrow_mut().dock_height = height;
+                }
+            }
+            Ok(json!({ "height": height }))
+        }
         "workspace.focus" => {
             let output = state.wm.focused_output_id().ok_or("no output")?;
             let workspace = match (args.get("id").and_then(Value::as_i64), args.get("delta").and_then(Value::as_i64)) {

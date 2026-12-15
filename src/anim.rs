@@ -381,6 +381,11 @@ pub struct PresenceMotion {
     pub duration_ms: u64,
     /// Pop-in scale endpoint snapshotted at creation (popin_open/popin_close).
     pub popin: f32,
+    /// Dock slide endpoints (minimize/restore to a frontend-reported entry
+    /// rect): the window's rect at the start and the dock entry's rect, in
+    /// global coordinates. Both set together; neither for a plain slide.
+    pub from_rect: Option<Rect>,
+    pub to_rect: Option<Rect>,
 }
 
 impl PresenceMotion {
@@ -405,6 +410,40 @@ impl PresenceMotion {
             start,
             duration_ms,
             popin,
+            from_rect: None,
+            to_rect: None,
+        }
+    }
+
+    /// A minimize/restore slide between two rects: closing travels from the
+    /// window's rect to its dock entry's rect, opening travels back. Wherever
+    /// the frontend puts the dock (any edge), the endpoints already say so.
+    pub fn new_to_dock(
+        direction: Presence,
+        start: Instant,
+        from: Rect,
+        to: Rect,
+    ) -> Self {
+        let mut motion = Self::new_slide(direction, start);
+        motion.from_rect = Some(from);
+        motion.to_rect = Some(to);
+        motion
+    }
+
+    /// The interpolated rect at `now` when this slide has dock endpoints;
+    /// None for fades, plain below-the-output slides, and finished slides
+    /// (a done motion's record outlives the flight — returning its stale
+    /// end rect would pin the window to an old position while input still
+    /// hit-tests the live target rect).
+    pub fn rect_at(&self, now: Instant) -> Option<Rect> {
+        if self.is_done(now) {
+            return None;
+        }
+        match (self.from_rect, self.to_rect) {
+            (Some(from), Some(to)) => {
+                Some(lerp_rect(from, to, ease_out_quint(self.progress_at(now))))
+            }
+            _ => None,
         }
     }
 
