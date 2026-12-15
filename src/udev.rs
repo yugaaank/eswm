@@ -1625,7 +1625,7 @@ fn snapshot_shared_backdrop(
                     buf.as_mut_ptr() as *mut std::ffi::c_void,
                 );
             });
-            let lum: f32 = buf.iter().skip(0).step_by(4).map(|v| *v as f32).sum();
+            let lum: f32 = buf.iter().step_by(4).map(|v| *v as f32).sum(); // skip(0) heroically skipped nothing.
             let alp: f32 = buf.iter().skip(3).step_by(4).map(|v| *v as f32).sum();
             (lum / 64.0, alp / 64.0)
         };
