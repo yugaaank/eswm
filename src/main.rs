@@ -4679,6 +4679,125 @@ mod tests {
         );
     }
 
+    // e29s01t1: with no gesture binds registered, wp_pointer_gestures
+    // events must forward to the focused client's gesture objects —
+    // a browser's pinch-zoom is client business, not ours to eat.
+    #[test]
+    fn gesture_client_receives_forwarded_swipe() {
+        use smithay::input::pointer::{
+            GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+            GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
+        };
+
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+        state.seat.add_pointer();
+
+        let (conn, mut queue, mut fixture) = fixture_toplevel_client(&mut display, &mut state);
+        fixture_commit_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture, "gesture-target", "GestureTarget");
+        let id = wm_id_for_app_id(&state, "gesture-target");
+
+        let qh = queue.handle();
+        let manager = fixture
+            .gesture_manager
+            .clone()
+            .expect("compositor must advertise zwp_pointer_gestures_v1 so clients can own gestures");
+        let seat = fixture.seat.clone().expect("fixture must bind wl_seat");
+        let client_pointer = seat.get_pointer(&qh, ());
+        let _swipe = manager.get_swipe_gesture(&client_pointer, &qh, ());
+        let _pinch = manager.get_pinch_gesture(&client_pointer, &qh, ());
+        let _ = conn.flush();
+        fixture_pump_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture);
+
+        // Pointer focus on the fixture surface, then forward one swipe
+        // and one pinch exactly as the udev arms will (constructing
+        // smithay's concrete gesture events, like the real path does
+        // from libinput deltas).
+        let server_surface = state.toplevels[&id].wl_surface().clone();
+        let pointer = state.seat.get_pointer().unwrap();
+        pointer.motion(
+            &mut state,
+            Some((server_surface, (0.0, 0.0).into())),
+            &MotionEvent {
+                location: (0.0, 0.0).into(),
+                serial: crate::udev::SCOUNTER.next_serial(),
+                time: 0,
+            },
+        );
+        pointer.frame(&mut state);
+        pointer.gesture_swipe_begin(
+            &mut state,
+            &GestureSwipeBeginEvent {
+                serial: crate::udev::SCOUNTER.next_serial(),
+                time: 1,
+                fingers: 3,
+            },
+        );
+        pointer.gesture_swipe_update(
+            &mut state,
+            &GestureSwipeUpdateEvent {
+                time: 2,
+                delta: (10.0, 0.0).into(),
+            },
+        );
+        pointer.gesture_swipe_end(
+            &mut state,
+            &GestureSwipeEndEvent {
+                serial: crate::udev::SCOUNTER.next_serial(),
+                time: 3,
+                cancelled: false,
+            },
+        );
+        pointer.gesture_pinch_begin(
+            &mut state,
+            &GesturePinchBeginEvent {
+                serial: crate::udev::SCOUNTER.next_serial(),
+                time: 4,
+                fingers: 2,
+            },
+        );
+        pointer.gesture_pinch_update(
+            &mut state,
+            &GesturePinchUpdateEvent {
+                time: 5,
+                delta: (0.0, 0.0).into(),
+                scale: 1.25,
+                rotation: 0.0,
+            },
+        );
+        pointer.gesture_pinch_end(
+            &mut state,
+            &GesturePinchEndEvent {
+                serial: crate::udev::SCOUNTER.next_serial(),
+                time: 6,
+                cancelled: false,
+            },
+        );
+        let _ = conn.flush();
+        fixture_pump_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture);
+
+        for expected in [
+            "swipe-begin 3",
+            "swipe-update",
+            "swipe-end false",
+            "pinch-begin 2",
+            "pinch-end false",
+        ] {
+            assert!(
+                fixture.gestures_seen.iter().any(|seen| seen == expected),
+                "forwarded {expected} must reach the client gesture object (saw {:?})",
+                fixture.gestures_seen
+            );
+        }
+        assert!(
+            fixture.gestures_seen.iter().any(|seen| seen.starts_with("pinch-update 1.25")),
+            "pinch scale must forward (saw {:?})",
+            fixture.gestures_seen
+        );
+    }
+
     // e19s02t3/t4: while the focused surface holds a shortcuts inhibitor,
     // compositor Lua binds must not fire — keys belong to the client (the
     // game). Emergency quit (Super+Alt+Backspace) still fires: it is the
@@ -5731,6 +5850,10 @@ mod tests {
     // e28s01: client-side virtual-keyboard types (wtype/OSK typing).
     type VkManagerClient = smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
     type VkClient = smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
+    // e29s01: client-side pointer-gestures types for the fixture.
+    type GestureManagerClient = wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
+    type GestureSwipeClient = wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1;
+    type GesturePinchClient = wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1;
 
     #[derive(Default)]
     struct ToplevelFixture {
@@ -5747,6 +5870,10 @@ mod tests {
         ksi_manager: Option<KsiManagerClient>,
         inhibitor: Option<KsiInhibitorClient>,
         vk_manager: Option<VkManagerClient>,
+        gesture_manager: Option<GestureManagerClient>,
+        // e29s01: forwarded gesture events recorded as strings
+        // ("swipe-begin 3", "pinch-update 1.25", …).
+        gestures_seen: Vec<String>,
         // (keycode, pressed) pairs seen on wl_keyboard — e28s01 asserts
         // virtual keys land here; other tests ignore the record.
         keys: Vec<(u32, bool)>,
@@ -5787,6 +5914,8 @@ mod tests {
                     state.ksi_manager = Some(registry.bind::<KsiManagerClient, (), Self>(name, version, qh, ()));
                 } else if interface == "zwp_virtual_keyboard_manager_v1" {
                     state.vk_manager = Some(registry.bind::<VkManagerClient, (), Self>(name, version, qh, ()));
+                } else if interface == "zwp_pointer_gestures_v1" {
+                    state.gesture_manager = Some(registry.bind::<GestureManagerClient, (), Self>(name, version, qh, ()));
                 }
             }
         }
@@ -5955,6 +6084,77 @@ mod tests {
             _: &mut Self,
             _: &VkClient,
             _: smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    // e29s01: fixture gesture objects record what the compositor
+    // forwards; the manager itself has no events.
+    impl wayland_client::Dispatch<GestureManagerClient, ()> for ToplevelFixture {
+        fn event(
+            _: &mut Self,
+            _: &GestureManagerClient,
+            _: wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl wayland_client::Dispatch<GestureSwipeClient, ()> for ToplevelFixture {
+        fn event(
+            state: &mut Self,
+            _: &GestureSwipeClient,
+            event: wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::Event;
+            match event {
+                Event::Begin { fingers, .. } => state.gestures_seen.push(format!("swipe-begin {fingers}")),
+                Event::Update { .. } => state.gestures_seen.push("swipe-update".into()),
+                Event::End { cancelled, .. } => {
+                    state.gestures_seen.push(format!("swipe-end {}", cancelled != 0));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl wayland_client::Dispatch<GesturePinchClient, ()> for ToplevelFixture {
+        fn event(
+            state: &mut Self,
+            _: &GesturePinchClient,
+            event: wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::Event;
+            match event {
+                Event::Begin { fingers, .. } => state.gestures_seen.push(format!("pinch-begin {fingers}")),
+                Event::Update { scale, .. } => state.gestures_seen.push(format!("pinch-update {scale}")),
+                Event::End { cancelled, .. } => {
+                    state.gestures_seen.push(format!("pinch-end {}", cancelled != 0));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // e29s01: no-op dispatch for the wl_pointer the gesture test binds.
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()>
+        for ToplevelFixture
+    {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_pointer::WlPointer,
+            _: wayland_client::protocol::wl_pointer::Event,
             _: &(),
             _: &wayland_client::Connection,
             _: &wayland_client::QueueHandle<Self>,
