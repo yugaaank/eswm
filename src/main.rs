@@ -4807,6 +4807,90 @@ mod tests {
         );
     }
 
+    // e29s02t3/t4: a resolved gesture dispatches through the keybind
+    // action table (toggle_fullscreen here), unbound kinds no-op, and
+    // a locked session executes nothing — exec binds under the lock
+    // screen would be a lock escape with extra steps.
+    #[test]
+    fn gesture_dispatch_executes_bound_action() {
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+        state.seat.add_pointer();
+
+        let (conn, mut queue, mut fixture) = fixture_toplevel_client(&mut display, &mut state);
+        fixture_commit_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture, "gesture-dispatch", "GestureDispatch");
+        let id = wm_id_for_app_id(&state, "gesture-dispatch");
+        crate::udev::keyboard_focus_set(&mut state, Some(id));
+        assert_eq!(state.wm.focused_id(), Some(id), "fixture window must hold focus");
+
+        state.lua_gestures.lock().unwrap().push(lua_state::GestureBind {
+            fingers: 3,
+            kind: crate::udev::GestureKind::SwipeUp,
+            action: "toggle_fullscreen".into(),
+            arg: None,
+            cmd: None,
+            callback: None,
+        });
+
+        // Unbound kind for a bound finger count: no-op.
+        crate::udev::dispatch_resolved_gesture(&mut state, 3, crate::udev::GestureKind::SwipeDown);
+        assert_ne!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Fullscreen,
+            "unbound gesture kind must not dispatch"
+        );
+
+        // Bound kind: fullscreen toggles on the focused window.
+        crate::udev::dispatch_resolved_gesture(&mut state, 3, crate::udev::GestureKind::SwipeUp);
+        assert_eq!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Fullscreen,
+            "bound 3-finger swipe-up must run toggle_fullscreen"
+        );
+    }
+
+    #[test]
+    fn gesture_locked_session_never_executes() {
+        let mut display: Display<State> = Display::new().expect("create test display");
+        let dh = display.handle();
+        let mut state = new_state("test", &dh, true);
+        state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+        state.seat.add_pointer();
+
+        let (conn, mut queue, mut fixture) = fixture_toplevel_client(&mut display, &mut state);
+        fixture_commit_toplevel(&mut display, &mut state, &conn, &mut queue, &mut fixture, "gesture-lock", "GestureLock");
+        let id = wm_id_for_app_id(&state, "gesture-lock");
+        crate::udev::keyboard_focus_set(&mut state, Some(id));
+
+        state.lua_gestures.lock().unwrap().push(lua_state::GestureBind {
+            fingers: 4,
+            kind: crate::udev::GestureKind::SwipeLeft,
+            action: "toggle_fullscreen".into(),
+            arg: None,
+            cmd: None,
+            callback: None,
+        });
+
+        state.session_locked = true;
+        crate::udev::dispatch_resolved_gesture(&mut state, 4, crate::udev::GestureKind::SwipeLeft);
+        assert_ne!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Fullscreen,
+            "locked session must never execute a gesture bind"
+        );
+
+        state.session_locked = false;
+        crate::udev::dispatch_resolved_gesture(&mut state, 4, crate::udev::GestureKind::SwipeLeft);
+        assert_eq!(
+            state.wm.window(id).unwrap().mode.presentation,
+            wm::Presentation::Fullscreen,
+            "unlocked session executes the same bind again"
+        );
+        let _ = (&conn, &mut queue, &mut fixture);
+    }
+
     // e19s02t3/t4: while the focused surface holds a shortcuts inhibitor,
     // compositor Lua binds must not fire — keys belong to the client (the
     // game). Emergency quit (Super+Alt+Backspace) still fires: it is the

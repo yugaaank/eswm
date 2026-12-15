@@ -4642,6 +4642,114 @@ mod tests {
         assert_eq!(hits, vec![7, 0]);
     }
 
+    // e29s02t1/t2: es.gesture / es.gesture_cmd parse the
+    // "<n>-finger swipe-<dir>|pinch-<in|out>" grammar and reject
+    // bad specs at load, by name — a typo'd gesture must fail the
+    // reload, not silently unbind a finger.
+    #[test]
+    fn lua_gesture_binds_parse_and_reject_bad_specs() {
+        let lua = init().expect("lua init");
+        let (cmd_tx, _cmd_rx) = flume::unbounded();
+        let gestures: Arc<Mutex<Vec<GestureBind>>> = Arc::new(Mutex::new(Vec::new()));
+        let input_config = Arc::new(Mutex::new(InputConfig::default()));
+        register_api(
+            &lua,
+            &cmd_tx,
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Rc::new(RefCell::new(DecorationConfig::default())),
+            Arc::new(Mutex::new(Vec::new())),
+            input_config.clone(),
+            gestures.clone(),
+        )
+        .expect("register api");
+        lua.load(
+            r#"
+            es.gesture("4-finger swipe-left", "focus_workspace_next")
+            es.gesture("3-finger pinch-out", function(n) gesture_arg = n end, 5)
+            es.gesture_cmd("4-finger swipe-up", "true")
+            es.config { gestures = { swipe_threshold = 150.0 } }
+            "#,
+        )
+        .exec()
+        .expect("gesture binds");
+        {
+            let binds = gestures.lock().unwrap();
+            assert_eq!(binds.len(), 3);
+            assert_eq!(binds[0].fingers, 4);
+            assert_eq!(binds[0].kind, crate::udev::GestureKind::SwipeLeft);
+            assert_eq!(binds[0].action, "focus_workspace_next");
+            assert_eq!(binds[1].fingers, 3);
+            assert_eq!(binds[1].kind, crate::udev::GestureKind::PinchOut);
+            assert!(binds[1].callback.is_some());
+            assert_eq!(binds[1].arg, Some(5));
+            assert_eq!(binds[2].kind, crate::udev::GestureKind::SwipeUp);
+            assert_eq!(binds[2].cmd.as_deref(), Some("true"));
+        }
+        assert_eq!(input_config.lock().unwrap().gesture_swipe_threshold, Some(150.0));
+
+        for bad in [
+            r#"es.gesture("6-finger swipe-up", "quit")"#,
+            r#"es.gesture("4-finger swipe-sideways", "quit")"#,
+            r#"es.gesture("four-finger swipe-up", "quit")"#,
+            r#"es.gesture("4-finger swipe-up", 42)"#,
+            r#"es.config { gestures = { swipe_threshold = -5.0 } }"#,
+        ] {
+            let err = lua.load(bad).exec().expect_err("bad gesture spec must fail load");
+            let text = err.to_string();
+            assert!(
+                text.contains("finger") || text.contains("swipe_threshold"),
+                "error must name the bad gesture spec, got: {err}"
+            );
+        }
+        assert_eq!(gestures.lock().unwrap().len(), 3, "rejected specs must not register");
+    }
+
+    // e29s02t4: reload replaces gesture binds like keybinds — a
+    // deleted line dies with the reload that removed it.
+    #[test]
+    fn gesture_reload_clears_old_binds() {
+        let lua = init().expect("lua init");
+        let (cmd_tx, _cmd_rx) = flume::unbounded();
+        let gestures: Arc<Mutex<Vec<GestureBind>>> = Arc::new(Mutex::new(Vec::new()));
+        let keybinds = Arc::new(Mutex::new(Vec::new()));
+        let hooks = Arc::new(Mutex::new(Vec::new()));
+        let rules = Arc::new(Mutex::new(Vec::new()));
+        let decoration = Rc::new(RefCell::new(DecorationConfig::default()));
+        let input_config = Arc::new(Mutex::new(InputConfig::default()));
+        register_api(
+            &lua,
+            &cmd_tx,
+            keybinds.clone(),
+            hooks.clone(),
+            rules.clone(),
+            decoration.clone(),
+            Arc::new(Mutex::new(Vec::new())),
+            input_config.clone(),
+            gestures.clone(),
+        )
+        .expect("register api");
+        let path = reload_config_path("gesture-reload");
+        std::fs::write(&path, r#"es.gesture("4-finger swipe-left", "focus_workspace_next")"#)
+            .expect("write config");
+        reload_lua_config(
+            &lua, &path, &cmd_tx,
+            &keybinds, &hooks, &rules, &decoration, &input_config, &gestures,
+        )
+        .expect("first load");
+        assert_eq!(gestures.lock().unwrap().len(), 1);
+
+        std::fs::write(&path, "-- no gestures anymore").expect("rewrite config");
+        reload_lua_config(
+            &lua, &path, &cmd_tx,
+            &keybinds, &hooks, &rules, &decoration, &input_config, &gestures,
+        )
+        .expect("second load");
+        assert_eq!(gestures.lock().unwrap().len(), 0, "old gesture bind was cleared");
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn lua_function_bind_surfaces_callback_errors() {
         let (lua, keybinds, _input_config, _decoration, _cmd_rx) = test_api();
