@@ -21,6 +21,7 @@ usage:
   esctl outputs                      list outputs (JSON array)
   esctl output <name>                focus the named output
   esctl reload                       re-execute the Lua config
+  esctl quit                         ask the compositor to exit (graceful, like the quit keybind)
   esctl cmd <native-cmd> [json]      raw passthrough, e.g. esctl cmd window.move '{\"id\":1,\"workspace\":2}'
 
 socket: $XDG_RUNTIME_DIR/eswm-<TACIT_COMP_SOCKET|eswm-test>.sock";
@@ -57,6 +58,7 @@ fn plan(args: &[String]) -> Result<(String, serde_json::Value), String> {
             ))
         }
         Some("reload") => Ok(("config.reload".into(), serde_json::json!({}))),
+        Some("quit") => Ok(("session.quit".into(), serde_json::json!({}))),
         Some("focus") => {
             let raw = args.get(1).ok_or("usage: esctl focus <id>")?;
             Ok(("window.focus".into(), serde_json::json!({"id": parse_id(raw)?})))
@@ -199,6 +201,10 @@ mod tests {
         assert_eq!(
             plan(&args(&["reload"])).unwrap(),
             ("config.reload".into(), serde_json::json!({}))
+        );
+        assert_eq!(
+            plan(&args(&["quit"])).unwrap(),
+            ("session.quit".into(), serde_json::json!({}))
         );
     }
 
