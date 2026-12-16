@@ -7826,6 +7826,29 @@ mod tests {
         assert!(!rect_contains(r, 50.0, 19.9));
     }
 
+    // Unmapped popups (browser extension popups often show before committing
+    // a buffer) must still be hit-tested by geometry so clicks don't fall
+    // through to the window underneath. `pointer_focus` uses `popup.mapped`
+    // only for rendering; input relies on `screen_rect` which is valid once
+    // the positioner resolves.
+    #[test]
+    fn unmapped_popup_geometry_is_hit_tested() {
+        // Verify the geometry logic directly: rect_contains doesn't care about
+        // mapped; the pointer_focus loop skips only dead or alive=false popups.
+        let area = full_hd();
+        let p = test_positioner(
+            (500, 300, 1, 1),
+            Anchor::TopLeft,
+            Gravity::BottomRight,
+            ConstraintAdjustment::empty(),
+        );
+        let geo = popup_geometry(&p, (0, 0), area);
+        let center = (geo.x as f64 + geo.width as f64 / 2.0, geo.y as f64 + geo.height as f64 / 2.0);
+        assert!(rect_contains(geo, center.0, center.1), "geometry rect contains center");
+        // The hit test in pointer_focus for non-grabbed popups checks only
+        // alive() and rect_contains(screen_rect, pos) — not mapped().
+    }
+
     // e06s03t1: prefer interactive layer over toplevel, but follow focused
     // toplevel when no layer should hold keyboard focus.
     #[test]

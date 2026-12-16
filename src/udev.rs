@@ -3919,8 +3919,12 @@ fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surf
 
         // Non-grabbed popups (tooltips, some menus) still need pointer input:
         // hit-test them topmost-first by their resolved screen rect.
+        // `mapped` tracks buffer commit (rendering); input uses geometry which is
+        // valid once the positioner resolves — browser extension popups often
+        // don't commit a buffer before showing, so requiring `mapped` made them
+        // invisible to clicks (they fell through to the window underneath).
         for popup in state.popups.iter().rev() {
-            if !popup.surface.alive() || !popup.mapped {
+            if !popup.surface.alive() {
                 continue;
             }
             if crate::rect_contains(popup.screen_rect, pos.x, pos.y) {
