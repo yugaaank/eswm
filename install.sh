@@ -29,3 +29,6 @@ cargo build --release
 
 $SUDO install -Dm 0755 target/release/eswm /usr/bin/eswm
 $SUDO install -Dm 0644 resources/eswm.desktop /usr/share/wayland-sessions/eswm.desktop
+
+echo "installed eswm with output and window capture enabled"
+echo "restart the eswm session to load the new compositor binary"

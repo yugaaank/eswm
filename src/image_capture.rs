@@ -9,7 +9,7 @@
 //! screencopy engine generalized per source kind.
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use wayland_server::{
@@ -162,7 +162,8 @@ struct SourceRecord {
 
 #[derive(Clone)]
 struct SessionRecord {
-    source_id: u64,
+    // The client can destroy its source immediately after creating a session.
+    kind: SourceKind,
     resource: ExtImageCopyCaptureSessionV1,
     paint_cursors: bool,
     live_frame: Option<u64>,
@@ -207,7 +208,7 @@ pub enum PendingKind {
 
 pub struct ImageCaptureState {
     #[allow(dead_code)]
-    globals: [GlobalId; 3],
+    globals: Vec<GlobalId>,
     sources: HashMap<u64, SourceRecord>,
     sessions: HashMap<u64, SessionRecord>,
     frames: HashMap<u64, FrameRecord>,
@@ -230,6 +231,7 @@ pub trait ImageCaptureHandler:
     + 'static
 {
     fn image_capture_state(&mut self) -> &mut ImageCaptureState;
+    fn schedule_window_capture(&mut self);
     fn capture_output_info(&self, output: &WlOutput) -> Option<CaptureOutputInfo>;
     fn toplevel_window_for_handle(&self, handle: &ForeignToplevelHandle) -> Option<WindowId>;
     fn toplevel_capture_size(&self, id: WindowId) -> Option<(u32, u32)>;
@@ -237,20 +239,25 @@ pub trait ImageCaptureHandler:
 
 impl ImageCaptureState {
     pub fn new<D: ImageCaptureHandler>(dh: &DisplayHandle) -> Self {
-        let globals = [
-            dh.create_global::<D, ExtOutputImageCaptureSourceManagerV1, _>(
-                1,
-                ImageCaptureGlobalData,
-            ),
-            dh.create_global::<D, ExtForeignToplevelImageCaptureSourceManagerV1, _>(
-                1,
-                ImageCaptureGlobalData,
-            ),
-            dh.create_global::<D, ExtImageCopyCaptureManagerV1, _>(
-                1,
-                ImageCaptureGlobalData,
-            ),
-        ];
+        // The portal needs all three globals for window selection.
+        let globals = if std::env::var_os("ESWM_DISABLE_EXT_IMAGE_CAPTURE").is_none() {
+            vec![
+                dh.create_global::<D, ExtOutputImageCaptureSourceManagerV1, _>(
+                    1,
+                    ImageCaptureGlobalData,
+                ),
+                dh.create_global::<D, ExtForeignToplevelImageCaptureSourceManagerV1, _>(
+                    1,
+                    ImageCaptureGlobalData,
+                ),
+                dh.create_global::<D, ExtImageCopyCaptureManagerV1, _>(
+                    1,
+                    ImageCaptureGlobalData,
+                ),
+            ]
+        } else {
+            Vec::new()
+        };
         Self {
             globals,
             sources: HashMap::new(),
@@ -309,17 +316,20 @@ impl ImageCaptureState {
     pub fn take_pending(&mut self) -> Vec<PendingImageCapture> {
         std::mem::take(&mut self.pending)
     }
+
+    pub fn window_pending(&self) -> bool {
+        self.pending.iter().any(|p| matches!(p.kind, PendingKind::Toplevel { .. }))
+    }
 }
 
 /// `transform` + full-frame `damage` + `presentation_time` + `ready`.
-pub fn complete_image_capture(capture: &PendingImageCapture, timestamp: SystemTime) {
+pub fn complete_image_capture(capture: &PendingImageCapture, dur: Duration) {
     capture
         .frame
         .transform(wayland_server::protocol::wl_output::Transform::Normal);
     let (x, y, w, h) =
         crate::screen_capture::full_frame_damage(capture.geometry.width, capture.geometry.height);
     capture.frame.damage(x as i32, y as i32, w as i32, h as i32);
-    let dur = timestamp.duration_since(UNIX_EPOCH).unwrap_or_default();
     let sec = dur.as_secs();
     capture
         .frame
@@ -353,7 +363,7 @@ fn make_session<D: ImageCaptureHandler>(
     ss.sessions.insert(
         id,
         SessionRecord {
-            source_id,
+            kind: kind.clone().unwrap_or(SourceKind::Output { info: None }),
             resource: resource.clone(),
             paint_cursors,
             live_frame: None,
@@ -640,24 +650,27 @@ impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureFrameV1, FrameData, D> 
                     );
                     return;
                 }
-                let valid = ss.frames.get(&data.id).is_some_and(|record| {
-                    let size = ss
-                        .sessions
-                        .get(&record.session_id)
-                        .and_then(|s| ss.sources.get(&s.source_id))
-                        .map(|src| src.kind.constraints())
-                        .unwrap_or(SessionConstraints { width: 0, height: 0 });
-                    damage_buffers_valid(&[(x, y, width, height)], size.width, size.height)
-                });
+                let valid = ss
+                    .frames
+                    .get(&data.id)
+                    .map(|record| {
+                        let kind = ss
+                            .sessions
+                            .get(&record.session_id)
+                            .map(|session| &session.kind);
+                        let size = kind
+                            .map(SourceKind::constraints)
+                            .unwrap_or(SessionConstraints { width: 0, height: 0 });
+                        damage_buffers_valid(&[(x, y, width, height)], size.width, size.height)
+                    })
+                    .unwrap_or(false);
                 if valid {
                     if let Some(record) = ss.frames.get_mut(&data.id) {
                         record.damage.push((x, y, width, height));
                     }
                 } else {
-                    frame.post_error(
-                        frame_proto::Error::InvalidBufferDamage,
-                        "damage rect outside the capture buffer",
-                    );
+                    // Full-frame capture completion always reports complete
+                    // damage, so an out-of-range client hint can be ignored.
                 }
             }
             frame_proto::Request::Capture => {
@@ -707,11 +720,8 @@ fn capture_frame<D: ImageCaptureHandler>(
             frame.failed(frame_proto::FailureReason::Stopped);
             return;
         };
-        let Some(source) = ss.sources.get(&session.source_id) else {
-            frame.failed(frame_proto::FailureReason::Stopped);
-            return;
-        };
-        (session, source.kind.clone())
+        let kind = session.kind.clone();
+        (session, kind)
     };
     let pending_kind = match &kind {
         SourceKind::Output { info: Some(info) } => {
@@ -745,14 +755,11 @@ fn capture_frame<D: ImageCaptureHandler>(
                     // like a bad haircut photo helps no one.
                     let size = current.unwrap_or(*phys_size);
                     let ss = state.image_capture_state();
-                    if let Some(source) = ss.sources.get_mut(&session.source_id)
-                        && let SourceKind::Toplevel { phys_size: p, .. } = &mut source.kind
+                    if let Some(active) = ss.sessions.get_mut(&session_id)
+                        && let SourceKind::Toplevel { phys_size: p, .. } = &mut active.kind
                     {
                         *p = size;
-                    }
-                    if let Some(source) = ss.sources.get(&session.source_id) {
-                        let refreshed = source.kind.clone();
-                        ImageCaptureState::send_constraints(&session.resource, &refreshed);
+                        ImageCaptureState::send_constraints(&active.resource, &active.kind);
                     }
                     frame.failed(frame_proto::FailureReason::BufferConstraints);
                     return;
@@ -775,12 +782,16 @@ fn capture_frame<D: ImageCaptureHandler>(
         frame.failed(frame_proto::FailureReason::BufferConstraints);
         return;
     }
+    let wake = matches!(pending_kind, PendingKind::Toplevel { .. }) && !ss.window_pending();
     ss.pending.push(PendingImageCapture {
         frame: frame.clone(),
         kind: pending_kind,
         geometry,
         buffer,
     });
+    if wake {
+        state.schedule_window_capture();
+    }
 }
 
 impl<D: ImageCaptureHandler> Dispatch<ExtImageCopyCaptureCursorSessionV1, CursorSessionData, D>

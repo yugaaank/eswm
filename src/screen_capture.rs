@@ -11,7 +11,7 @@
 //! Technique reference: Hyprland screenshare (research doc in
 //! specs/tech-architecture/SCREEN-CAPTURE-HYPRLAND-RESEARCH.md).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use wayland_server::{
     backend::{ClientId, GlobalId},
@@ -264,7 +264,7 @@ pub fn capture_flags(y_inverted: bool) -> frame_proto::Flags {
 /// capture. Caller guarantees the pixels are in the buffer.
 pub fn complete_capture(
     capture: &PendingCapture,
-    timestamp: SystemTime,
+    dur: Duration,
     flags: frame_proto::Flags,
 ) {
     capture.frame.flags(flags);
@@ -272,9 +272,6 @@ pub fn complete_capture(
         let (x, y, w, h) = full_frame_damage(capture.geometry.width, capture.geometry.height);
         capture.frame.damage(x, y, w, h);
     }
-    let dur = timestamp
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
     let sec = dur.as_secs();
     capture
         .frame

@@ -62,6 +62,10 @@ cargo build
 cargo test        # 426 tests pass (424 compositor + 2 esctl)
 ```
 
+Screen capture supports both `zwlr_screencopy` and `ext-image-copy-capture`.
+Window sharing stays active across workspaces. Setting
+`ESWM_DISABLE_EXT_IMAGE_CAPTURE=1` disables window sharing.
+
 ## Run locally
 
 **DRM/libseat backend** (default, grabs the VT, run from a TTY):

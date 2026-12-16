@@ -1400,6 +1400,10 @@ impl smithay::wayland::foreign_toplevel_list::ForeignToplevelListHandler for Sta
 smithay::delegate_foreign_toplevel_list!(State);
 
 impl image_capture::ImageCaptureHandler for State {
+    fn schedule_window_capture(&mut self) {
+        self.arm_window_capture_wake();
+    }
+
     fn image_capture_state(&mut self) -> &mut image_capture::ImageCaptureState {
         &mut self.image_capture_state
     }

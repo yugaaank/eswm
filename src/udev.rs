@@ -1671,7 +1671,7 @@ fn execute_capture<'a>(
     elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
     capture: &crate::screen_capture::PendingCapture,
 ) {
-    let timestamp = std::time::SystemTime::now();
+    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now().into();
     let result = execute_capture_inner(renderer, elements, capture);
     match result {
         Ok(flags) => crate::screen_capture::complete_capture(capture, timestamp, flags),
@@ -1870,11 +1870,15 @@ fn write_shm_from_texture(
     with_buffer_contents_mut(buffer, |ptr, len, data| {
         if data.width as u32 != geom.width
             || data.height as u32 != geom.height
-            || data.stride as u32 != geom.stride
-            || data.format != wayland_server::protocol::wl_shm::Format::Argb8888
+            || (data.stride as u32) < geom.width.saturating_mul(4)
+            || !matches!(
+                data.format,
+                wayland_server::protocol::wl_shm::Format::Argb8888
+                    | wayland_server::protocol::wl_shm::Format::Xrgb8888
+            )
         {
             return Err(format!(
-                "shm buffer mismatch: {}x{} stride {} format {:?}, announced {}x{} stride {} argb8888",
+                "shm buffer mismatch: {}x{} stride {} format {:?}, announced {}x{} minimum stride {} argb8888/xrgb8888",
                 data.width, data.height, data.stride, data.format, geom.width, geom.height,
                 geom.stride
             ));
@@ -2089,7 +2093,7 @@ fn execute_image_output<'a>(
         crate::image_capture::fail_image_capture_constraints(capture);
         return;
     }
-    let timestamp = std::time::SystemTime::now();
+    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now().into();
     match execute_buffer_capture(
         renderer,
         elements,
@@ -2119,7 +2123,7 @@ fn execute_image_toplevel(
     fill_scale: (f64, f64),
     capture: &crate::image_capture::PendingImageCapture,
 ) {
-    let timestamp = std::time::SystemTime::now();
+    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now().into();
     match render_toplevel_capture(renderer, ws, target_rect, xdg_offset, fill_scale, capture) {
         Ok(()) => crate::image_capture::complete_image_capture(capture, timestamp),
         Err(err) => {
@@ -4337,6 +4341,24 @@ fn resolve_output_position(
 }
 
 impl State {
+    // A static workspace may have no commits to drive a pending window copy.
+    // Give a normal repaint first chance, then wake once if still needed.
+    pub(crate) fn arm_window_capture_wake(&mut self) {
+        let Some(handle) = self.handle.as_ref() else {
+            self.redraw_needed = true;
+            return;
+        };
+        let timer = Timer::from_duration(Duration::from_millis(16));
+        if handle.insert_source(timer, |_, _, state: &mut State| {
+            if state.image_capture_state.window_pending() {
+                state.redraw_needed = true;
+            }
+            TimeoutAction::Drop
+        }).is_err() {
+            self.redraw_needed = true;
+        }
+    }
+
     fn process_input_event<B: InputBackend>(&mut self, event: &InputEvent<B>) {
         // Input arriving while nothing presents is a freeze the user feels.
         // Record when it arrived so the next present can say how long it
@@ -8468,6 +8490,13 @@ impl State {
                                 fill_scale,
                                 &capture,
                             );
+                            // The copy consumes a frame even if the display has
+                            // no damage. Hidden trees miss the presentation callbacks.
+                            if !self.session_locked {
+                                // Draining here also covers an occluded window.
+                                // A later display callback sees an empty queue.
+                                send_frames_surface_tree(&ws, udev.start.elapsed().as_millis() as u32);
+                            }
                         }
                         None => crate::image_capture::fail_image_capture_stopped(&capture),
                     }
