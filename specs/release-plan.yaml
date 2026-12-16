@@ -342,3 +342,16 @@ epics:
       Nothing executes while session-locked. Deferred:
       gesture-scrubbed animation, hold binds, per-device
       binds, direction-invert knob, libinput drag_3fg.
+  - id: e27
+    slug: image-capture
+    title: "Ext Image Capture (per-window screen sharing)"
+    wsjf_rank: 26
+    status: completed
+    stories: []
+    description: |
+      Advertise ext-image-capture-source (output + foreign-toplevel
+      sources) and ext-image-copy-capture sessions over the e25
+      screencopy execution engine, so portal-wlr can capture a
+      single window (picker enumerates since e26) instead of
+      falling back to the whole monitor. Deferred: pointer cursor
+      metadata session (s02), own portal backend/dialog (COSMIC-style).
