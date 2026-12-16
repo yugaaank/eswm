@@ -1738,3 +1738,29 @@ bug-2026-12-11-portal-wlr-modifier-segv:
   verify: |
     Unit test on advertised modifier bytes; full preflight;
     operator UAT: Serein window share without portal-wlr crash.
+bug-2026-12-16-moved-floating-window-invisible:
+  id: BUG-2026-12-16T111507-MOVED-FLOATING-WINDOW-INVISIBLE
+  title: Floating window moved to another workspace becomes invisible and unclickable
+  severity: medium
+  status: closed (operator UAT PASS 2026-12-16)
+  reported_by: operator
+  date: "2026-12-16"
+  file: specs/bugs/BUG-2026-12-16T111507-MOVED-FLOATING-WINDOW-INVISIBLE.md
+  files:
+    - src/wm.rs
+    - specs/bugs/BUG-2026-12-16T111507-MOVED-FLOATING-WINDOW-INVISIBLE.md
+  description: |
+    Moving a floating window to another workspace strands it: the move
+    resets its target rect to zero, and since the arrangement pass only
+    ever assigns rects to tiled windows on the active workspace, a
+    floating window never gets a rect back. Rendering and pointer
+    hit-testing both skip zero-width windows, so after switching to the
+    target workspace the window cannot be seen or clicked.
+  fix_plan: |
+    Only reset the rect on move for tiled-placement windows (tiler-owned,
+    rebuilt by arrange on workspace switch); preserve floating windows'
+    rects, which the tiler never assigns.
+  verify: |
+    cargo test --bin eswm moved_to_workspace; full preflight;
+    operator live-DRM UAT PASS_OPERATOR 2026-12-16 (float, move across
+    workspaces, switch, click — window visible and interactable).

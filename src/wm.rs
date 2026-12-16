@@ -2671,8 +2671,14 @@ impl WindowManager {
         if let Some(window_state) = self.windows.get_mut(&id) {
             window_state.workspace = workspace;
             window_state.focused = false;
-            // Reset target rect; arrange_output sets it if the new workspace is active.
-            window_state.target_rect = Rect::default();
+            // Tiled rects are arrange-owned and regrow when the target
+            // workspace becomes active. A floating window owns its rect —
+            // the tiler never assigns one — so zeroing it here strands the
+            // window invisible and unclickable on the target workspace,
+            // like confiscating a hotel key and expecting the room to rebuild itself.
+            if window_state.mode.placement == Placement::Tiled {
+                window_state.target_rect = Rect::default();
+            }
             window_state.geometry_motion = None;
         }
         self.events.queue(
@@ -4994,14 +5000,55 @@ mod tests {
         assert!(manager.add_workspace(output, 2, "two"));
         let w2 = manager.add_window(output, "kitty", "two").unwrap();
         manager.set_mode(w2, ClientMode::floating());
+        let w2_rect = manager.window(w2).unwrap().target_rect;
         assert!(manager.move_window_to_workspace(w2, 2));
 
         manager.arrange_output(output);
 
         // w1 is the only tiled window on active workspace 1 -> full width
         assert_eq!(manager.window(w1).unwrap().target_rect.width, 1916);
-        // w2 is floating on workspace 2 -> not arranged, zero rect
-        assert_eq!(manager.window(w2).unwrap().target_rect.width, 0);
+        // w2 is floating on workspace 2 -> the tiler never touches it, so it
+        // keeps the rect it owned before the move (BUG-2026-12-16T111507).
+        assert_eq!(manager.window(w2).unwrap().target_rect, w2_rect);
+        assert_ne!(w2_rect.width, 0);
+    }
+
+    #[test]
+    fn floating_window_moved_to_workspace_keeps_rect_and_hit_test() {
+        // BUG-2026-12-16T111507: a floating window owns its rect (the tiler
+        // never assigns one), so moving it must not zero that rect — a
+        // zeroed floating window can never be rendered or clicked again.
+        let (mut manager, output) = manager();
+        let w = manager.add_window(output, "kitty", "one").unwrap();
+        assert!(manager.set_mode(w, ClientMode::floating()));
+        manager.set_window_rect(w, Rect { x: 100, y: 80, width: 640, height: 480 });
+        assert!(manager.add_workspace(output, 2, "two"));
+
+        assert!(manager.move_window_to_workspace(w, 2));
+        assert!(manager.focus_workspace(output, 2));
+
+        let rect = manager.window(w).unwrap().target_rect;
+        assert_eq!(rect, Rect { x: 100, y: 80, width: 640, height: 480 });
+        let center = (rect.x as f64 + rect.width as f64 / 2.0, rect.y as f64 + rect.height as f64 / 2.0);
+        assert_eq!(manager.surface_under(center).map(|(id, _)| id), Some(w));
+    }
+
+    #[test]
+    fn tiled_window_moved_to_workspace_regains_rect_on_switch() {
+        // Characterization: tiled rects are arrange-owned, so a moved tiled
+        // window holds a zero rect only until its workspace becomes active.
+        let (mut manager, output) = manager();
+        let w = manager.add_window(output, "kitty", "one").unwrap();
+        assert!(manager.add_workspace(output, 2, "two"));
+
+        assert!(manager.move_window_to_workspace(w, 2));
+        assert_eq!(manager.window(w).unwrap().target_rect.width, 0);
+
+        assert!(manager.focus_workspace(output, 2));
+        let rect = manager.window(w).unwrap().target_rect;
+        assert!(rect.width > 0 && rect.height > 0);
+        let center = (rect.x as f64 + rect.width as f64 / 2.0, rect.y as f64 + rect.height as f64 / 2.0);
+        assert_eq!(manager.surface_under(center).map(|(id, _)| id), Some(w));
     }
 
     #[test]
