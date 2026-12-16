@@ -3410,10 +3410,30 @@ fn open_spawn_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File>
         .open(path)
 }
 
+/// Terminals to try for spawn_terminal, in order: the configured one,
+/// then the standing preferences (kitty, then foot), de-duplicated.
+fn terminal_candidates(configured: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in [configured, "kitty", "foot"] {
+        if !name.is_empty() && !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
 // Compositor keybind helper: spawn a terminal client on our own socket.
 pub fn spawn_terminal() {
-    let terminal = spawn_terminal_name();
-    let _ = spawn_argv_command(&[terminal.as_str()]);
+    let configured = spawn_terminal_name();
+    for candidate in terminal_candidates(&configured) {
+        if spawn_argv_command(&[candidate.as_str()]).is_ok() {
+            // remember what actually spawned, so $TERMINAL stays truthful
+            if candidate != configured {
+                set_spawn_terminal(&candidate);
+            }
+            return;
+        }
+    }
 }
 
 /// Split a command string into program + args (whitespace split).
@@ -7295,6 +7315,21 @@ mod tests {
     fn spawn_log_path_from_env_prefers_xdg_state_home() {
         let path = spawn_log_path_from_env(Some("/tmp/xdg"), Some("/home/u"));
         assert_eq!(path, std::path::PathBuf::from("/tmp/xdg/eswm/spawn.log"));
+    }
+
+    #[test]
+    fn terminal_candidates_prefer_configured_then_kitty_then_foot() {
+        // Kit-configured kitty: foot is the only fallback.
+        assert_eq!(terminal_candidates("kitty"), ["kitty", "foot"]);
+        // A foot-configured system still falls back to the preferred kitty.
+        assert_eq!(terminal_candidates("foot"), ["foot", "kitty"]);
+        // Nothing configured: kitty first, foot second.
+        assert_eq!(terminal_candidates(""), ["kitty", "foot"]);
+        // Any other configured terminal leads, then kitty, then foot.
+        assert_eq!(
+            terminal_candidates("alacritty"),
+            ["alacritty", "kitty", "foot"]
+        );
     }
 
     static SPAWN_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
