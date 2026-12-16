@@ -1698,3 +1698,21 @@ bug-2026-12-12-helium-tearing:
     cargo test 521 passed, clippy/build green. Operator UAT:
     restart eswm, launch helium-browser, 5+ min video — starts
     clean, smooth playback, zero NVIDIA AB24 trials in eswm.log.
+
+bug-2026-12-14-eswm-theme-toggles:
+  id: bug-2026-12-14-eswm-theme-toggles
+  title: Dark/light and palette toggles do nothing under eswm
+  severity: medium
+  status: open
+  reported_by: operator_observation
+  files:
+    - dots/.config/quickshell/ii/services/MaterialThemeLoader.qml
+    - dots/.config/quickshell/ii/scripts/colors/eswm-colors.sh
+  description: |
+    Theme toggles still route through switchwall.sh, whose venv env var and
+    matugen m3colors template are absent under eswm. Wallpaper was already
+    rerouted to awww in commit 507b78d; theme toggles were left behind.
+  fix_plan: |
+    Add an eswm-only colors generator that writes an eswm-specific colors.json
+    without gsettings/config.json/Hyprland state; route all toggles through
+    MaterialThemeLoader; install the missing matugen template.
