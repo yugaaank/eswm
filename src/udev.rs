@@ -287,7 +287,7 @@ pub struct UdevData {
     /// another window (below-stack excluding self), keyed per window.
     per_window_backdrops: HashMap<wm::WindowId, PerWindowBackdrop>,
     /// Alpha masks for layer glass, keyed by surface object id: the
-    /// surface's own rendered alpha (+ blurred copy), regenerated on
+    /// surface's own rendered alpha (+ distance field), regenerated on
     /// commit (throttled; see layer_glass_mask_texture).
     layer_glass_masks: HashMap<ObjectId, LayerGlassMask>,
     /// UAT diagnostic: surfaces whose glass gate was already logged.
@@ -315,7 +315,7 @@ struct PerWindowBackdrop {
 }
 
 /// One layer surface's alpha-mask cache entry: the surface rendered
-/// alone (hard alpha) plus a two-pass blurred copy for glass rim
+/// alone (hard alpha) plus a two-pass distance field for glass rim
 /// falloff, keyed by commit so steady surfaces pay nothing.
 struct LayerGlassMask {
     commit: CommitCounter,
@@ -772,10 +772,12 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // e24s01: the config watcher needs its own heartbeat — the main
     // loop blocks in dispatch(None) when idle, and a file saved into
     // a sleeping loop stays a secret until the next keypress.
+    let heartbeat = crate::watchdog::start();
     handle
         .insert_source(
             Timer::from_duration(Duration::from_millis(500)),
-            |_, _, data: &mut State| {
+            move |_, _, data: &mut State| {
+                let _ = heartbeat.try_send(());
                 data.poll_config_reload_at(Instant::now());
                 TimeoutAction::ToDuration(Duration::from_millis(500))
             },
@@ -1899,7 +1901,7 @@ fn write_shm_from_texture(
     .map_err(|e| format!("shm access: {e:?}"))?
 }
 
-/// Hard alpha mask (+ blurred copy) for one layer surface's glass:
+/// Hard alpha mask (+ distance field) for one layer surface's glass:
 /// the surface tree rendered alone into an offscreen texture, so the
 /// glass shader can frost exactly the painted shape (dock pill,
 /// popover bubble) instead of the surface's bounding rect — the old
@@ -2027,11 +2029,8 @@ fn layer_glass_mask_texture(
         }
     }
     drop(elements);
-    // Rim falloff width matches the shader bezel (hyprlerp:
-    // 26px * clamp(minDim/180, 0.45, 1.0)); two blur passes at
-    // radius ~0.35*bezel make the blurred mask fall off across it.
-    let bezel = 26.0 * (size.w.min(size.h) as f32 / 180.0).clamp(0.45, 1.0);
-    let radius = bezel * 0.35;
+    // Cache the distance transform with the surface commit. Its two axes
+    // use exact texel offsets, independent of the wallpaper blur radius.
     let mut entry = LayerGlassMask {
         commit,
         size,
@@ -2049,20 +2048,22 @@ fn layer_glass_mask_texture(
         &mut entry.blur_mid,
         &mut entry.blur_size,
         size,
-        radius,
+        0.0,
+        crate::backdrop::FilterPass::DistanceX,
     ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
         renderer,
         mid,
         &mut entry.blur,
         &mut entry.blur_size,
         size,
-        radius,
+        0.0,
+        crate::backdrop::FilterPass::DistanceY,
     ) {
         entry.blur = Some(blurred);
     }
     let Some(blur) = entry.blur.clone() else {
         if noisy {
-            warn!("layer glass mask: blur passes failed for size {size:?}");
+            warn!("layer glass mask: distance passes failed for size {size:?}");
         }
         return None;
     };
@@ -4516,14 +4517,7 @@ impl State {
                         "pointer lock ended for window {:?}",
                         crate::window_id_of(&locked_surface)
                     );
-                    self.locked_pointer_surface = None;
-                    self.locked_warp_point = None;
-                    if let Some(udev) = self.udev.as_mut() {
-                        udev.client_cursor_image =
-                            smithay::input::pointer::CursorImageStatus::default_named();
-                        udev.cursor_image =
-                            smithay::input::pointer::CursorImageStatus::default_named();
-                    }
+                    self.release_pointer_lock();
                 }
                 let moved = self.udev.as_ref().unwrap().pointer_location + delta;
                 let (x, y) = wm::clamp_point_to_bounds(bounds, (moved.x, moved.y));
@@ -4572,6 +4566,9 @@ impl State {
                         },
                     );
                     match probe {
+                        Some(ConstraintProbe::Locked)
+                            if self.seat.get_keyboard().and_then(|k| k.current_focus()).as_ref()
+                                != Some(focus_surface) => {}
                         Some(ConstraintProbe::Locked) => {
                             smithay::wayland::pointer_constraints::with_pointer_constraint(
                                 focus_surface,
@@ -4588,10 +4585,11 @@ impl State {
                                     &pointer,
                                     |constraint| {
                                         constraint.and_then(|c| {
-                                            self.locked_warp_target(focus_surface, &c)
+                                            Self::local_warp_target(&c)
                                         })
                                     },
-                                );
+                                )
+                                .map(|p| self.surface_to_screen_point(focus_surface, p));
                             let warp = lock_warp_point(None, warp_target, pointer_location);
                             self.locked_pointer_surface = Some(focus_surface.clone());
                             self.locked_warp_point = Some(warp);
@@ -5861,6 +5859,7 @@ impl State {
                     &mut entry.blur_size,
                     tex_size,
                     pass_radius,
+                    crate::backdrop::FilterPass::Horizontal,
                 ) && let Some(_blurred) = crate::backdrop::blur_texture_pass(
                     renderer,
                     mid,
@@ -5868,6 +5867,7 @@ impl State {
                     &mut entry.blur_size,
                     tex_size,
                     pass_radius,
+                    crate::backdrop::FilterPass::Vertical,
                 ) {
                     entry.blurred_key = key.clone();
                 }
@@ -6878,7 +6878,8 @@ impl State {
                     // ~14px sigma erased thin backdrop detail (wallpaper
                     // veins) entirely, reading as flat black in UAT.
                     // Refraction, not frost amount, sells liquid glass.
-                    let (glass_tex, glass_radius, glass_snap_size) = if mask_pair.is_some() {
+                    // Retain the raw fallback only when the shared filter failed.
+                    let (glass_tex, glass_radius, glass_snap_size) = if mask_pair.is_some() && layer_radius > 0.0 {
                         match udev.backdrop_texture.clone() {
                             Some(raw) => (raw, 6.0, udev.backdrop_size),
                             None => (snapshot_tex, layer_radius, snap_size),
@@ -6949,6 +6950,10 @@ impl State {
                             glass_radius,
                             layer_glass,
                         );
+                        elem = elem.with_source_scale([
+                            src_rect.size.w as f32 / glass_snap_size.w.max(1) as f32,
+                            src_rect.size.h as f32 / glass_snap_size.h.max(1) as f32,
+                        ]);
                         if let Some((mask, mask_blur)) = mask_pair {
                             // smithay v_coords fraction for this fragment:
                             // src_rect is already in downscaled snapshot
@@ -7249,6 +7254,7 @@ impl State {
                             &mut udev.backdrop_blur_size,
                             tex_size,
                             pass_radius,
+                            crate::backdrop::FilterPass::Horizontal,
                         ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
                             &mut renderer,
                             mid,
@@ -7256,6 +7262,7 @@ impl State {
                             &mut udev.backdrop_blur_size,
                             tex_size,
                             pass_radius,
+                            crate::backdrop::FilterPass::Vertical,
                         ) {
                             let _ = blurred;
                             udev.backdrop_blurred_key = key.clone();
@@ -7330,6 +7337,7 @@ impl State {
                                 &mut udev.backdrop_xray_blur_size,
                                 tex_size,
                                 pass_radius,
+                                crate::backdrop::FilterPass::Horizontal,
                             ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
                                 &mut renderer,
                                 mid,
@@ -7337,6 +7345,7 @@ impl State {
                                 &mut udev.backdrop_xray_blur_size,
                                 tex_size,
                                 pass_radius,
+                                crate::backdrop::FilterPass::Vertical,
                             ) {
                                 let _ = blurred;
                                 udev.backdrop_xray_blurred_key = frame_xray_key.clone();
@@ -7892,6 +7901,11 @@ impl State {
                         }
                     }
                     if let Some(backdrop_tex) = window_tex {
+                        use smithay::backend::renderer::Texture;
+                        let snapshot_scale = [
+                            win_size.w as f32 / (ds as f32 * backdrop_tex.width().max(1) as f32),
+                            win_size.h as f32 / (ds as f32 * backdrop_tex.height().max(1) as f32),
+                        ];
                         // e22s04 self-sample: the window's own blurred
                         // content goes UNDER the backdrop element
                         // (pushed first = drawn below it), and the
@@ -7972,7 +7986,7 @@ impl State {
                             corners,
                             window_radius,
                             &glass_settings,
-                        );
+                        ).with_source_scale(snapshot_scale);
                         elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }
                 }

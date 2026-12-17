@@ -54,6 +54,7 @@ es.dsp.set_border_color_unfocused(80, 80, 80, 255) -- gray
 es.dsp.set_titlebar_color_focused(40, 40, 60, 255)   -- dark slate when focused (fallback when inheriting)
 es.dsp.set_titlebar_color_unfocused(30, 30, 30, 255) -- dark gray when unfocused (fallback when inheriting)
 es.dsp.set_titlebar_inherit_window(true)             -- opt-in: titlebar = blurred clone of the window's top rows, flat dark chrome (default off = flat opaque colours above)
+--es.dsp.set_titlebar_palette_path("~/.local/state/quickshell/kit/user/generated/colors.json") -- opt-in (e30s01): inherit wallpaper palette like GTK/KDE apps, darkened (focused x0.70, unfocused x0.52, luma-capped); wins over the manual colours above; "" clears
 es.dsp.set_corner_radius(0)                        -- stored; renderer clipping TBD
 es.dsp.set_maximize_mode("edge")                   -- "edge" = no gaps/border + flat bottom corners when maximized; "default" = normal rules
 -- Window drop shadow: wide and faint, just enough to lift the window off the
@@ -92,6 +93,25 @@ es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px
 -- even with no window open, so a bare desktop frosts its shell too:
 -- es.dsp.set_backdrop_blur(24)
 -- es.config { glass_layers = { ["quickshell"] = "frost" } }
+
+-- Liquid glass for translucent Kit surfaces. Enable see-through in Kit.
+-- es.dsp.set_backdrop_blur(4)
+-- es.config {
+--     glass_presets = {
+--         liquid = {
+--             saturation = 1.25, tint = { 23, 23, 26, 89 },
+--             refraction = 1.0, refraction_spread = 1.0, chromatic = 0.06,
+--             specular = 0.45, specular_angle = 315, fresnel = 0.45,
+--             bevel = 0.0, noise = 0.0,
+--         },
+--     },
+--     glass_layers = {
+--         ["quickshell:newbar"] = "liquid",
+--         ["quickshell:island"] = "liquid",
+--         ["quickshell:sidebarRight"] = "liquid",
+--     },
+--     glass = { default_preset = "liquid" },
+-- }
 -- Layer surfaces (bars/panels) share this shadow, except skip-listed
 -- namespaces (their visible shape is a pill, not the rect). An entry
 -- skips its whole family (entry and entry:...). Replace via es.config;

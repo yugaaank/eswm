@@ -46,7 +46,7 @@ uniform float refraction_spread;
 uniform float bevel_strength;
 uniform vec2 bevel_dir;
 // Alpha-mask mode (layer glass): mask_tex is the frosted surface's own
-// rendered alpha, mask_blur_tex a blurred copy for rim falloff. Coverage
+// rendered alpha, mask_blur_tex the cached interior distance field. Coverage
 // and rim then follow the painted shape, not this rect.
 uniform sampler2D mask_tex;
 uniform sampler2D mask_blur_tex;
@@ -81,7 +81,52 @@ float rounding_alpha(vec2 coords, vec2 size, vec4 radius) {
     return 1.0 - smoothstep(r - 0.5, r + 0.5, dist);
 }
 
+// Separable bounded Euclidean distance to transparent texels. Store the
+// distance in red with opaque alpha so framebuffer blending preserves it.
+// One extra texel beyond the bezel keeps central differences valid.
+const float reach = 27.0;
+
+float silhouetteDistance(vec2 uv) {
+    vec2 stepUV = 1.0 / geo_size;
+    if (use_mask == 3) {
+        if (texture2D(tex, uv).a < 0.01) return 0.0;
+        for (int i = 1; i <= 26; ++i) {
+            vec2 d = vec2(float(i) * stepUV.x, 0.0);
+            if (min(texture2D(tex, uv - d).a, texture2D(tex, uv + d).a) < 0.01)
+                return float(i);
+        }
+        return reach;
+    }
+    float horizontal = floor(texture2D(tex, uv).r * reach + 0.5);
+    float best = horizontal * horizontal;
+    for (int i = 1; i <= 26; ++i) {
+        float y = float(i);
+        if (y * y >= best) break;
+        vec2 d = vec2(0.0, y * stepUV.y);
+        float x = floor(min(texture2D(tex, uv - d).r, texture2D(tex, uv + d).r) * reach + 0.5);
+        best = min(best, x * x + y * y);
+    }
+    // The host boundary can itself be the edge of a painted panel.
+    vec2 bounds = min(uv, 1.0 - uv) * geo_size;
+    return max(0.0, min(sqrt(best) - 0.5, min(bounds.x, bounds.y)));
+}
+
+vec4 filter_tap(vec2 uv) {
+    return texture2D(tex, clamp(uv, 0.0, 1.0));
+}
+
+vec4 gaussian_axis(vec2 uv) {
+    vec4 sum = filter_tap(uv) * 70.0;
+    for (int i = 1; i <= 4; ++i) {
+        vec2 delta = float(i) * blur_step;
+        float weight = i == 1 ? 56.0 : (i == 2 ? 28.0 : (i == 3 ? 8.0 : 1.0));
+        sum += weight * (filter_tap(uv + delta) + filter_tap(uv - delta));
+    }
+    return sum / 256.0;
+}
+
 vec4 blur_sample(vec2 uv) {
+    if (blur_step.x == 0.0 && blur_step.y == 0.0) return texture2D(tex, uv);
     vec2 s = blur_step;
     vec4 c = texture2D(tex, uv) * 4.0;
     c += texture2D(tex, uv + vec2( s.x, 0.0)) * 2.0;
@@ -96,6 +141,14 @@ vec4 blur_sample(vec2 uv) {
 }
 
 void main() {
+    if (use_mask >= 3) {
+        gl_FragColor = vec4(silhouetteDistance(v_coords) / reach, 0.0, 0.0, 1.0);
+        return;
+    }
+    if (use_mask == 2) {
+        gl_FragColor = gaussian_axis(v_coords);
+        return;
+    }
     if (alpha <= 0.0) {
         discard;
     }
@@ -110,137 +163,72 @@ void main() {
         discard;
     }
 
-    // Edge band: rim pixels carry the lens optics, the interior is
-    // a single sample. Distance is rectilinear (corner radius is
-    // handled by the coverage mask above). BUG-2026-12-07: the band
-    // is 12% of the smaller side and lit terms use rim = edge^2, so
-    // fresnel/specular hug the border as a thin line instead of
-    // washing a broad white gradient into the window. E22 follow-up:
-    // band narrowed to 5% — real liquid glass bends light at a thin
-    // bezel, not across a sixth of the window.
-    float edge_dist = min(min(coords.x, coords.y),
-                          min(geo_size.x - coords.x, geo_size.y - coords.y));
-    float band = max(min(geo_size.x, geo_size.y) * 0.05, 2.0);
-    float edge = 1.0 - smoothstep(0.0, band, edge_dist);
-    float rim = edge * edge;
-    vec2 to_center = normalize(geo_size * 0.5 - coords + vec2(0.0001));
-    vec2 outward = normalize(coords - geo_size * 0.5 + vec2(0.0001));
-    // hyprlerp liquidEffect outputs, filled by the mask branch below:
-    // Snell-profile refraction displacement (px), its slope for the
-    // dispersion gate, and the rim highlight amount.
-    vec2 refr_disp_px = vec2(0.0);
-    float refr_slope = 0.0;
-    float mask_rim = 0.0;
-
-    // Alpha-mask override: coverage is the surface's own alpha, rim
-    // peaks inside the outline where the blurred alpha still falls
-    // off, and the bevel normal comes from the mask gradient. Mask UV
-    // derives from v_coords (smithay's own dst mapping, fraction 0 at
-    // the element's top-left) rather than fragcoord math. Empirically
-    // (live UAT, two rounds): smithay's offscreen FBO row 0 is the
-    // logical top in this pipeline, so v runs with mf.y unflipped —
-    // flipping here mirrored the shape inside the surface rect.
-    if (use_mask == 1) {
-        vec2 msize = max(mask_size, vec2(1.0));
-        vec2 mf = (v_coords - mask_uv_origin) / max(mask_uv_scale, vec2(0.0001));
-        vec2 muv = vec2(mf.x, mf.y);
-        vec2 mc = clamp(muv, 0.0, 1.0);
-        float ma = texture2D(mask_tex, mc).a;
-        if (ma <= 0.001) {
-            discard;
+    float edge_dist = reach;
+    float lens_dist = reach;
+    vec2 outward = vec2(0.0);
+    float shape_scale = clamp(min(geo_size.x, geo_size.y) / 180.0, 0.45, 1.0);
+    // Follow the rounded outline through each corner. The local normal
+    // keeps a long edge straight even far from the middle of a window.
+    if (use_mask == 0 && (refraction_strength > 0.0 || bevel_strength > 0.0
+            || specular_strength > 0.0 || fresnel_strength > 0.0)) {
+        vec2 half_size = geo_size * 0.5;
+        vec2 p = coords - half_size;
+        float radius = p.y < 0.0
+            ? (p.x < 0.0 ? corner_radius.x : corner_radius.y)
+            : (p.x < 0.0 ? corner_radius.w : corner_radius.z);
+        radius = min(radius, min(half_size.x, half_size.y));
+        vec2 q = abs(p) - half_size + radius;
+        vec2 corner = max(q, vec2(0.0));
+        float d = length(corner);
+        edge_dist = max(0.0, radius - d - min(max(q.x, q.y), 0.0));
+        vec2 quadrant = step(vec2(0.0), p) * 2.0 - 1.0;
+        lens_dist = edge_dist;
+        if (min(q.x, q.y) > 0.0) {
+            outward = quadrant * corner / d;
+        } else {
+            // Blend adjacent face normals near a square corner without
+            // rounding off the silhouette or moving the hairline.
+            float width = clamp(10.4 * shape_scale, 4.0, 12.0);
+            float h = clamp(0.5 + 0.5 * (q.x - q.y) / width, 0.0, 1.0);
+            outward = quadrant * normalize(vec2(h, 1.0 - h));
+            lens_dist = max(0.0, radius - mix(q.y, q.x, h) - width * h * (1.0 - h));
         }
-        float mb = texture2D(mask_blur_tex, mc).a;
-        // hyprlerp semantics: inside is binary, not the pane's own
-        // alpha. Their SDF seeds from alpha>threshold with coverage
-        // normalized to 1 inside (shape-color panes paint alpha
-        // ~0.24 yet glass there is fully opaque); using raw ma as
-        // coverage left the sharp backdrop 58% visible and put the
-        // "rim" across the whole pane interior. Normalize both
-        // masks by the same ramp: cov reaches 1 just inside the AA
-        // edge, rim peaks only in the bezel band where the blurred
-        // mask still falls off.
-        float cov = smoothstep(0.01, 0.25, ma);
-        float mbn = smoothstep(0.01, 0.25, mb);
-        coverage = cov;
-        rim = clamp(cov * (1.0 - mbn) * 1.6, 0.0, 1.0);
-        edge = rim;
-        vec2 e = vec2(1.0 / msize.x, 1.0 / msize.y);
-        float gx = texture2D(mask_tex, clamp(muv + vec2(e.x, 0.0), 0.0, 1.0)).a
-                 - texture2D(mask_tex, clamp(muv - vec2(e.x, 0.0), 0.0, 1.0)).a;
-        float gy = texture2D(mask_tex, clamp(muv + vec2(0.0, e.y), 0.0, 1.0)).a
-                 - texture2D(mask_tex, clamp(muv - vec2(0.0, e.y), 0.0, 1.0)).a;
-        if (length(vec2(gx, gy)) > 0.0001) {
-            // Gradient measured in mask UV space (v down with mf.y):
-            // outward normal is its negation in the same space.
-            outward = normalize(vec2(-gx, -gy));
+    } else if (use_mask == 1) {
+        vec2 local = clamp((v_coords - mask_uv_origin) / mask_uv_scale, 0.0, 1.0);
+        coverage = smoothstep(0.01, 0.25, texture2D(mask_tex, local).a);
+        if (coverage <= 0.0) discard;
+        edge_dist = texture2D(mask_blur_tex, local).r * reach;
+        lens_dist = edge_dist;
+        if (edge_dist < 26.0) {
+            vec2 dx = vec2(1.0 / mask_size.x, 0.0);
+            vec2 dy = vec2(0.0, 1.0 / mask_size.y);
+            vec2 g = vec2(
+                texture2D(mask_blur_tex, local - dx).r - texture2D(mask_blur_tex, local + dx).r,
+                texture2D(mask_blur_tex, local - dy).r - texture2D(mask_blur_tex, local + dy).r);
+            outward = g / max(length(g), 0.0001);
         }
-
-        // hyprlerp bezel optics (liquidEffect.glsl): u_depth is the
-        // blurred-mask stand-in for SDF distance / bezel width (0 at
-        // the outline, 1 at bezel depth). The circular-bezel slope
-        // profile bends hardest at the edge and flattens inside;
-        // Snell refraction through that normal displaces the backdrop
-        // sample by up to ~thickness px at the rim, 0 in the interior.
-        float u_depth = clamp((mbn - 0.5) * 2.0, 0.0, 1.0);
-        float om = 1.0 - u_depth;
-        float slope = min((om * sqrt(om)) / sqrt(max(u_depth * (2.0 - u_depth), 0.0001)), 4.0);
-        vec2 g_in = -outward;
-        vec3 nrm = normalize(vec3(g_in * slope, 1.0));
-        vec3 rd = refract(vec3(0.0, 0.0, -1.0), nrm, 1.0 / 1.52);
-        refr_disp_px = (rd.xy / max(-rd.z, 0.30))
-            * (38.0 * refraction_strength * refraction_spread) * 1.35;
-        refr_slope = slope;
-
-        // Rim: hairline on the AA edge + fresnel bevel splay decaying
-        // over the bezel, directionally lit from the top-left.
-        float bezel_px = 26.0 * clamp(min(geo_size.x, geo_size.y) / 180.0, 0.45, 1.0);
-        float dist_in = u_depth * bezel_px;
-        float fres = pow(1.0 - clamp(nrm.z, 0.0, 1.0), 2.6);
-        float decay = mix(2.2, max(bezel_px * 0.42, 6.0), 0.4);
-        float bevel_splay = exp(-max(dist_in - 0.5, 0.0) / decay) * fres;
-        float hairline = 4.0 * cov * (1.0 - cov);
-        float ldot = dot(g_in, vec2(-0.70710678, -0.70710678));
-        float dir_spec = pow(max(ldot, 0.0), 2.8) + pow(max(-ldot, 0.0), 3.2) * 0.6;
-        mask_rim = clamp((hairline * 0.18 + bevel_splay * 0.55)
-            * (0.35 + dir_spec) * (0.25 + fresnel_strength), 0.0, 0.9);
     }
 
-    vec2 uv = clamp(v_coords, 0.001, 0.999);
-    vec4 color;
-    if (use_mask == 1) {
-        // Snell-displaced sample (hyprlerp liquidEffect): flat in the
-        // interior (slope -> 0), bent at the bezel; dispersion splits
-        // RGB across the displacement like their multi-tap version.
-        vec2 gsz = max(geo_size, vec2(1.0));
-        vec2 base_uv = clamp(uv + refr_disp_px / gsz, 0.001, 0.999);
-        float disperse = clamp(chromatic_aberration, 0.0, 0.5) * refraction_strength;
-        if (disperse > 0.001 && refr_slope > 0.001) {
-            vec4 mid = blur_sample(base_uv);
-            color = vec4(
-                blur_sample(clamp(uv + refr_disp_px * (1.0 - disperse) / gsz, 0.001, 0.999)).r,
-                mid.g,
-                blur_sample(clamp(uv + refr_disp_px * (1.0 + disperse) / gsz, 0.001, 0.999)).b,
-                mid.a);
-        } else {
-            color = blur_sample(base_uv);
-        }
-    } else {
-        // Rect path (windows): sample pulled toward the center near
-        // the rim, quadratic in edge so the bend concentrates at the
-        // border itself. Absolute pixels, NOT scaled by the band.
-        float refr_px = refraction_strength * refraction_spread * rim * 38.0;
-        vec2 sample_uv = clamp(uv + to_center * refr_px / max(geo_size, vec2(1.0)), 0.001, 0.999);
-        if (chromatic_aberration > 0.001 && edge > 0.001) {
-            vec2 off = to_center * (chromatic_aberration * rim * 10.0) / max(geo_size, vec2(1.0));
-            vec4 mid = blur_sample(sample_uv);
-            color = vec4(
-                blur_sample(clamp(sample_uv + off, 0.001, 0.999)).r,
-                mid.g,
-                blur_sample(clamp(sample_uv - off, 0.001, 0.999)).b,
-                mid.a);
-        } else {
-            color = blur_sample(sample_uv);
-        }
+    // Circular bezel and Snell refraction, shared by analytic and sampled
+    // silhouettes. Outside the bezel this reduces to one backdrop lookup.
+    float bezel = 26.0 * shape_scale;
+    float depth = clamp(lens_dist / bezel, 0.0, 1.0);
+    float remaining = 1.0 - depth;
+    float slope = min(4.0, remaining * sqrt(remaining / max(depth * (2.0 - depth), 0.0001)));
+    vec3 normal = normalize(vec3(outward * slope, 1.0));
+    vec3 ray = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.52);
+    float thickness = 38.0 * 1.35 * shape_scale * refraction_strength * refraction_spread;
+    vec2 offset = ray.xy * (thickness / max(-ray.z, 0.30)) * mask_uv_scale / geo_size;
+    vec2 pad = refraction_strength > 0.0 ? min(vec2(0.49), 1.5 * mask_uv_scale / geo_size) : vec2(0.0);
+    vec2 uv = v_coords + offset;
+    vec4 color = blur_sample(clamp(uv, pad, 1.0 - pad));
+    if (slope > 0.0 && chromatic_aberration > 0.0 && refraction_strength > 0.0) {
+        vec2 split = offset * min(chromatic_aberration, 0.5) * refraction_strength;
+        vec3 left = blur_sample(clamp(uv - split * 0.5, pad, 1.0 - pad)).rgb;
+        vec3 right = blur_sample(clamp(uv + split * 0.5, pad, 1.0 - pad)).rgb;
+        color.r = 0.5 * (left.r + blur_sample(clamp(uv - split, pad, 1.0 - pad)).r);
+        color.g = 0.5 * color.g + 0.25 * (left.g + right.g);
+        color.b = 0.5 * (right.b + blur_sample(clamp(uv + split, pad, 1.0 - pad)).b);
     }
 
     // Color grading (premultiplied space; backdrop alpha is ~1 in
@@ -255,40 +243,37 @@ void main() {
     color.rgb *= 1.0 - adaptive_dim * smoothstep(0.4, 1.0, graded_luma);
     color.rgb += vec3(adaptive_boost * 0.25) * (1.0 - smoothstep(0.0, 0.4, graded_luma));
 
-    // Tint, then additive rim light terms. Both lit terms are
-    // capped/concentrated (BUG-2026-12-07): fresnel at 35% strength
-    // max, specular as a narrow streak — a lit glass line, not a
-    // white wash inside the border.
-    color.rgb = mix(color.rgb, tint_color.rgb, tint_color.a);
-    if (use_mask == 1) {
-        // hyprlerp spill rim: hairline + bevel splay blended toward a
-        // near-white rim color tinted by the backdrop itself.
-        vec3 spill = mix(vec3(0.98, 0.99, 1.0),
-                         clamp(color.rgb * 1.45 + 0.22, 0.0, 1.0), 0.34);
-        color.rgb = mix(color.rgb, spill, mask_rim * 0.4)
-            + spill * mask_rim * 0.6 * (1.0 - clamp(color.rgb, vec3(0.0), vec3(1.0)) * 0.4);
-    } else {
-        color.rgb += vec3(fresnel_strength * 0.35) * rim;
-        vec2 centered = coords / max(geo_size, vec2(1.0)) - 0.5;
-        float spec_t = clamp(dot(centered, specular_dir) * 2.0 + 0.5, 0.0, 1.0);
-        color.rgb += vec3(specular_strength * pow(spec_t, 6.0) * rim);
+    vec3 vivid = color.rgb;
+    float tint = tint_color.a;
+    if (refraction_strength > 0.0)
+        tint = min(1.0, tint + 0.06 * clamp(luma, 0.0, 1.0) * smoothstep(0.0, 0.05, tint));
+    color.rgb = mix(vivid, tint_color.rgb, tint);
+    if (edge_dist < bezel) {
+        // Hyprlerp dark material, splay 0.40. Preserve independent light
+        // controls for presets that use a polished edge without a lens.
+        float facing = dot(outward, specular_dir);
+        float light = pow(max(facing, 0.0), 3.04) + 0.642 * pow(max(-facing, 0.0), 3.52);
+        float line = smoothstep(0.0, 0.55, edge_dist) * (1.0 - smoothstep(0.85, 2.15, edge_dist));
+        float decay = mix(2.2, max(bezel * 0.42, 6.0), 0.4);
+        float glow = exp(-max(edge_dist - 0.5, 0.0) / decay) * pow(max(1.0 - normal.z, 0.0), 2.24);
+        float rim = fresnel_strength * (0.148 * line + 0.06 * glow)
+                  + specular_strength * light * (0.68 * line + 0.268 * glow);
+        rim *= 1.0 - 0.35 * smoothstep(0.72, 0.98, luma);
+        vec3 spill = mix(vec3(0.98, 0.99, 1.0), clamp(vivid * 1.45 + 0.22, 0.0, 1.0), 0.34);
+        float shade = (1.0 - smoothstep(0.0, 1.1, edge_dist)) * (1.0 - light * 0.75);
+        color.rgb *= 1.0 - 0.38 * shade * min(refraction_strength, 1.0);
+        color.rgb += min(rim, 0.90) * (spill * (1.0 - 0.24 * color.rgb) - 0.40 * color.rgb);
+        float bevel = bevel_strength * (1.0 - smoothstep(0.0, 3.0, edge_dist));
+        color.rgb += vec3(bevel * (0.25 + 0.75 * max(dot(outward, bevel_dir), 0.0)));
     }
-
-    // Bevel (e22 follow-up): a thin lit line exactly on the border,
-    // bright on the light side, shadowed on the far side — the
-    // machined-glass edge that sells liquid glass more than any wash.
-    // `outward` comes from the rect center, or the mask gradient in
-    // alpha-mask mode (set above).
-    float bevel_edge = use_mask == 1 ? rim : 1.0 - smoothstep(0.0, 3.0, edge_dist);
-    float bevel_dot = dot(outward, bevel_dir);
-    color.rgb += vec3(bevel_strength * bevel_edge * (0.25 + 0.75 * max(bevel_dot, 0.0)));
-    color.rgb *= 1.0 - bevel_strength * 0.3 * bevel_edge * max(-bevel_dot, 0.0);
 
     // Frosted grain: screen-space hash, stable while the window sits.
     float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
     color.rgb += (grain - 0.5) * noise_strength * 0.08;
 
-    color *= coverage;
+    if (use_mask != 1) {
+        color *= coverage;
+    }
     if (color.a <= 0.0) {
         discard;
     }

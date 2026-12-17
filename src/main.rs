@@ -31,6 +31,7 @@ mod shadow;
 mod titlebar_clone;
 mod titlebar_palette;
 mod udev;
+mod watchdog;
 mod wm;
 use control::EventKind;
 use serde_json::json;
@@ -146,13 +147,11 @@ impl State {
         Point::from((origin.x + local.x, origin.y + local.y))
     }
 
-    pub(crate) fn locked_warp_target(
-        &self,
-        surface: &WlSurface,
+    pub(crate) fn local_warp_target(
         constraint: &smithay::wayland::pointer_constraints::PointerConstraint,
     ) -> Option<Point<f64, Logical>> {
         use smithay::wayland::pointer_constraints::PointerConstraint;
-        let local = match constraint {
+        match constraint {
             PointerConstraint::Locked(locked) => locked.cursor_position_hint().or_else(|| {
                 constraint_region_bbox(locked.region()?).map(|rect| {
                     Point::from((
@@ -162,8 +161,7 @@ impl State {
                 })
             }),
             PointerConstraint::Confined(_) => None,
-        };
-        local.map(|p| self.surface_to_screen_point(surface, p))
+        }
     }
 }
 
@@ -1679,23 +1677,26 @@ impl PointerConstraintsHandler for State {
         pointer: &smithay::input::pointer::PointerHandle<Self>,
     ) {
         use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
-        with_pointer_constraint(surface, pointer, |constraint| {
-            let Some(constraint) = constraint else { return };
-            let locked = matches!(&*constraint, PointerConstraint::Locked(_));
+        // Smithay holds the surface mutex here. Asking for its window ID
+        // inside the callback makes the game wait for its own keys forever.
+        let target = with_pointer_constraint(surface, pointer, |constraint| {
+            let constraint = constraint?;
             constraint.activate();
-            if locked {
-                self.locked_pointer_surface = Some(surface.clone());
-                self.locked_warp_point = self.locked_warp_target(surface, &constraint);
-                if let Some(udev) = self.udev.as_mut() {
-                    udev.client_cursor_image =
-                        smithay::input::pointer::CursorImageStatus::Hidden;
-                    udev.cursor_image = smithay::input::pointer::CursorImageStatus::Hidden;
-                }
-                // e23s02t3: lock = focus. Keys follow the game home.
-                focus_window_for_surface(self, surface);
-                tracing::info!("pointer locked by window {:?}", window_id_of(surface));
-            }
+            matches!(&*constraint, PointerConstraint::Locked(_))
+                .then(|| Self::local_warp_target(&constraint))
         });
+        // A lock without a warp hint still claims keyboard focus.
+        if let Some(local) = target {
+            self.locked_pointer_surface = Some(surface.clone());
+            self.locked_warp_point = local.map(|p| self.surface_to_screen_point(surface, p));
+            if let Some(udev) = self.udev.as_mut() {
+                udev.client_cursor_image = smithay::input::pointer::CursorImageStatus::Hidden;
+                udev.cursor_image = smithay::input::pointer::CursorImageStatus::Hidden;
+            }
+            // e23s02t3: lock = focus. Keys follow the game home.
+            focus_window_for_surface(self, surface);
+            tracing::info!("pointer locked by window {:?}", window_id_of(surface));
+        }
     }
 
     fn cursor_position_hint(
@@ -2075,6 +2076,27 @@ impl State {
         }
     }
 
+    fn release_pointer_lock(&mut self) {
+        let Some(surface) = self.locked_pointer_surface.take() else { return };
+        if surface.alive() && let Some(pointer) = self.seat.get_pointer() {
+            smithay::wayland::pointer_constraints::with_pointer_constraint(
+                &surface,
+                &pointer,
+                |constraint| {
+                    if let Some(lock) = constraint.filter(|c| c.is_active()) {
+                        lock.deactivate();
+                    }
+                },
+            );
+        }
+        self.locked_warp_point = None;
+        if let Some(udev) = self.udev.as_mut() {
+            udev.client_cursor_image = smithay::input::pointer::CursorImageStatus::default_named();
+            udev.cursor_image = smithay::input::pointer::CursorImageStatus::default_named();
+        }
+        self.redraw_needed = true;
+    }
+
     /// e06s03: prefer a keyboard-interactive layer surface over a toplevel for
     /// wl_keyboard focus. Exclusive layers take focus while mapped (topmost
     /// wins); if the current keyboard focus is already held by a valid
@@ -2092,8 +2114,12 @@ impl State {
 
         // e23s01: a pointer-locked surface (running game) owns the
         // keyboard too — layer arbitration must not evict it.
-        if self.locked_pointer_surface.is_some() {
-            return;
+        if let Some(surface) = &self.locked_pointer_surface {
+            // Mouse capture gets a lease, not the deed to the desktop.
+            if surface.alive() && window_id_of(surface).is_some_and(|id| Some(id) == self.wm.focused_id()) {
+                return;
+            }
+            self.release_pointer_lock();
         }
 
         let current_focus = self
@@ -2691,6 +2717,9 @@ impl SeatHandler for State {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        if self.locked_pointer_surface.as_ref().is_some_and(|s| Some(s) != focused) {
+            self.release_pointer_lock();
+        }
         // e06s04t3: clipboard offer follows keyboard-focused window/client.
         let dh = self.dh.clone();
         let client = focused
@@ -2984,12 +3013,16 @@ pub struct PopupData {
     pub mapped: bool,
 }
 
-fn install_diag_logging() {
+fn log_dir() -> std::path::PathBuf {
     // unconditional file logging + panic capture so TTY runs leave evidence
     let state_dir = std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| {
         std::env::var("HOME").unwrap_or_else(|_| ".".to_string()) + "/.local/state"
     });
-    let log_dir = std::path::Path::new(&state_dir).join("eswm");
+    std::path::Path::new(&state_dir).join("eswm")
+}
+
+fn install_diag_logging() {
+    let log_dir = log_dir();
     let _ = std::fs::create_dir_all(&log_dir);
     let log_path = log_dir.join("eswm.log");
     let old_path = log_dir.join("eswm.log.old");
@@ -5284,6 +5317,7 @@ mod tests {
         let mut display: Display<State> = Display::new().expect("create test display");
         let dh = display.handle();
         let mut state = new_state("test", &dh, true);
+        state.seat.add_pointer();
         state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
 
         let (conn_a, mut queue_a, mut fixture_a) = fixture_toplevel_client(&mut display, &mut state);
@@ -5317,13 +5351,34 @@ mod tests {
 
         // Beta (the game) locks its pointer: focus must follow it home.
         let surface_b = state.toplevels[&id_b].wl_surface().clone();
-        assert!(
-            focus_window_for_surface(&mut state, &surface_b),
-            "the locking surface must resolve to a live window"
+        let qh = queue_b.handle();
+        let pointer = fixture_b.seat.as_ref().unwrap().get_pointer(&qh, ());
+        let _lock = fixture_b.constraints.as_ref().unwrap().lock_pointer(
+            fixture_b.surface.as_ref().unwrap(),
+            &pointer,
+            None,
+            zwp_pointer_constraints_v1::Lifetime::Persistent,
+            &qh,
+            (),
         );
+        fixture_pump_toplevel(&mut display, &mut state, &conn_b, &mut queue_b, &mut fixture_b);
+        assert_eq!(state.locked_pointer_surface.as_ref(), Some(&surface_b));
         assert_eq!(state.wm.focused_id(), Some(id_b));
         let kb_focus = state.seat.get_keyboard().unwrap().current_focus();
         assert_eq!(kb_focus.as_ref(), Some(&surface_b));
+
+        // Alt+Tab must give Alpha both the keyboard and a usable cursor.
+        assert!(state.wm.focus_window(id_a));
+        state.update_keyboard_focus();
+        let surface_a = state.toplevels[&id_a].wl_surface().clone();
+        assert_eq!(state.seat.get_keyboard().unwrap().current_focus(), Some(surface_a));
+        assert!(state.locked_pointer_surface.is_none());
+        assert!(state.locked_warp_point.is_none());
+        smithay::wayland::pointer_constraints::with_pointer_constraint(
+            &surface_b,
+            &state.seat.get_pointer().unwrap(),
+            |constraint| assert!(!constraint.unwrap().is_active()),
+        );
     }
 
     // e19s03t1: wp_alpha_modifier_v1, zwp_single_pixel_buffer_manager_v1
@@ -6218,8 +6273,16 @@ mod tests {
     type GestureSwipeClient = wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1;
     type GesturePinchClient = wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1;
 
+    use wayland_protocols::wp::pointer_constraints::zv1::client::{
+        zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
+    };
+    wayland_client::delegate_noop!(ToplevelFixture: ignore ZwpPointerConstraintsV1);
+    wayland_client::delegate_noop!(ToplevelFixture: ignore ZwpLockedPointerV1);
+
     #[derive(Default)]
     struct ToplevelFixture {
+        constraints: Option<ZwpPointerConstraintsV1>,
         compositor: Option<wayland_client::protocol::wl_compositor::WlCompositor>,
         wm_base: Option<XdgWmBase>,
         surface: Option<wayland_client::protocol::wl_surface::WlSurface>,
@@ -6271,6 +6334,8 @@ mod tests {
                     );
                 } else if interface == "xdg_wm_base" {
                     state.wm_base = Some(registry.bind::<XdgWmBase, (), Self>(name, version.min(6), qh, ()));
+                } else if interface == "zwp_pointer_constraints_v1" {
+                    state.constraints = Some(registry.bind(name, 1, qh, ()));
                 } else if interface == "wl_seat" {
                     state.seat = Some(registry.bind::<wayland_client::protocol::wl_seat::WlSeat, (), Self>(name, version.min(6), qh, ()));
                 } else if interface == "zwp_keyboard_shortcuts_inhibit_manager_v1" {

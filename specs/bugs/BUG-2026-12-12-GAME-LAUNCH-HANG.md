@@ -1,14 +1,14 @@
 # BUG-2026-12-12-GAME-LAUNCH-HANG: system strictly hangs when a Lutris game starts
 
 title: Laptop strict-hangs (forced power-off) as soon as a Wine game from Lutris starts in eswm
-status: open (run 9 SysRq-T captured runnable lists only, no stacks; next freeze: SysRq-W blocked-tasks dump)
+status: closed (live verification passed 2026-12-17)
 severity: high
-risk: low (logging only, uncommitted)
-scope: src/udev.rs dmabuf validation/probe/cleanup call sites
+risk: pointer lock focus and warp behavior
+scope: src/main.rs and src/udev.rs pointer constraints
 reported_by: operator
 date: "2026-12-12"
 
-Security impact: NONE — local client buffer imports only.
+Security impact: MEDIUM. Local clients could freeze the compositor by requesting pointer lock.
 
 ## 1. Reproduce
 
@@ -418,3 +418,45 @@ valid discriminator vs D-state ioctl/write.
 
 - `cargo test` 523 passed incl. stalled-subscriber regression.
 - Operator SysRq-W capture on next hang; fix follows stack.
+
+## December 17 diagnostic plan
+
+The journal missed 27,271 kernel messages at 00:58:30 on December 13.
+No main-thread stack survived. The underlying cause remains open.
+
+1. Test that a stalled heartbeat triggers once, rearms after recovery and stops on disconnect. Verify with `cargo test watchdog`.
+2. Feed the watchdog from the existing 500 ms calloop timer. After five seconds of silence, sync a private report with the main task's wait channel, syscall, stack and GPU information. Bound external probes and grant ptrace access only to the stack helper.
+3. Verify with an isolated stalled test process using `cargo test watchdog::tests::capture_stall -- --ignored`. Run preflight. No live DRM launch.
+
+## December 17 verified cause and regression plan
+
+stall-1797522397-706247.log frames 0–6 show a futex wait in
+PrivateSurfaceData::lock_user_data from window_id_of inside
+focus_window_for_surface while with_pointer_constraint holds that surface.
+Any local Wayland client requesting pointer lock can stall the session.
+
+Replace the direct focus helper call in pointer_lock_focuses_its_window
+with a real lock request. Verify timeout before the change. Return local
+warp coordinates from constraint callbacks, then resolve surface coordinates,
+focus and logging outside the lock. Cover both initial lock and motion.
+Verify the same test completes with keyboard focus on the game, then preflight.
+
+The protocol test timed out after 4 seconds before the patch and passed in
+0.01 seconds afterward. Clippy and both builds succeeded. The suite passed
+557 tests with 3 ignored. Live game verification remains pending.
+
+## December 17 live launch and focus follow-up
+
+Window 4 locked the pointer successfully at 15:51:17 UTC. Rendering continued.
+Alt+Tab selected windows 2 and 4 while keyboard focus stayed on 5.
+The unconditional lock guard in update_keyboard_focus prevents handoff,
+and motion can reactivate a background lock. Extend the Wayland lock test
+to switch to Alpha and assert keyboard handoff, cleared capture and inactive
+constraint. Release on focus loss and only resume capture for focused games.
+
+## December 17 live verification
+
+The extended test failed before the focus fix and passed afterward. On
+the patched DRM build, Alt+Tab moved keyboard focus from window 4 to
+window 2 and back. The operator confirmed game launch, window switching
+and touchpad input all worked. No new watchdog stall report appeared.

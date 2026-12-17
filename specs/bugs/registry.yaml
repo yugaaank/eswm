@@ -1632,7 +1632,7 @@ bug-2026-12-12-game-launch-hang:
   id: bug-2026-12-12-game-launch-hang
   title: System strict-hangs when a Lutris Wine game starts (fullscreen first buffer)
   severity: high
-  status: open (run 2 hung identically; trial/probe sites exonerated; cleanup/render breadcrumbs in tree, run 3 pending)
+  status: closed (live verification passed 2026-12-17)
   reported_by: operator
   date: "2026-12-12"
   file: specs/bugs/BUG-2026-12-12-GAME-LAUNCH-HANG.md

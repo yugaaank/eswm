@@ -16,7 +16,7 @@ use smithay::backend::renderer::gles::{
     GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType,
 };
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions, draw_render_elements};
-use smithay::backend::renderer::{Bind, Color32F, Frame as _, Offscreen, Renderer};
+use smithay::backend::renderer::{Bind, Color32F, Frame as _, Offscreen, Renderer, Texture};
 use smithay::utils::{
     Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform,
 };
@@ -337,6 +337,24 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
     ]
 }
 
+#[derive(Clone, Copy)]
+pub enum FilterPass {
+    Horizontal,
+    Vertical,
+    DistanceX,
+    DistanceY,
+}
+
+impl FilterPass {
+    fn step(self, size: [f32; 2], radius: f32) -> [f32; 2] {
+        let spacing = radius.max(0.0) / 4.0;
+        match self {
+            Self::Vertical | Self::DistanceY => [0.0, spacing / size[1].max(1.0)],
+            Self::Horizontal | Self::DistanceX => [spacing / size[0].max(1.0), 0.0],
+        }
+    }
+}
+
 /// One gaussian blur pass over a whole texture (e22s02): draws `src`
 /// through the backdrop program (identity grading, square corners)
 /// into the cached `dst` texture. Runs once per snapshot refresh —
@@ -349,10 +367,14 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
     dst_size: &mut Size<i32, Physical>,
     tex_size: Size<i32, Physical>,
     radius_downscaled_px: f32,
+    pass: FilterPass,
 ) -> Option<GlesTexture> {
     let program = program(renderer)?;
     let gl = renderer.gl_renderer();
-    if dst.is_none() || *dst_size != tex_size {
+    // Both passes share the size field. Check each actual allocation on resize.
+    if dst.as_ref().is_none_or(|tex| {
+        tex.width() != tex_size.w as u32 || tex.height() != tex_size.h as u32
+    }) {
         *dst = Offscreen::<GlesTexture>::create_buffer(
             gl,
             Fourcc::Abgr8888,
@@ -363,12 +385,18 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
     }
     let mut tex = dst.clone()?;
     let geometry = Rectangle::new(Point::from((0, 0)), tex_size);
-    let u = glass_uniforms(
+    let mut u = glass_uniforms(
         &GlassSettings::default(),
         geometry,
         Corners::default(),
         radius_downscaled_px,
     );
+    u.blur_step = pass.step(u.geo_size, radius_downscaled_px);
+    u.use_mask = match pass {
+        FilterPass::DistanceX => 3,
+        FilterPass::DistanceY => 4,
+        _ => 2,
+    };
     let buffer = TextureBuffer::from_texture(gl, src, 1, Transform::Normal, None);
     let elem = TextureRenderElement::from_texture_buffer(
         (0.0, 0.0),
@@ -495,9 +523,19 @@ impl BlurElement {
         }
     }
 
+    /// Subrectangles sample an output-sized texture, not a window-sized one.
+    pub fn with_source_scale(mut self, scale: [f32; 2]) -> Self {
+        for uniform in &mut self.uniforms {
+            if uniform.name == "mask_uv_scale" {
+                uniform.value = scale.into();
+            }
+        }
+        self
+    }
+
     /// Switch this element to alpha-mask coverage: `mask` is the
     /// surface rendered alone (its alpha is the shape), `mask_blur`
-    /// the same texture blurred for rim falloff, both sized to the
+    /// its interior distance field, both sized to the
     /// element geometry. The shader then frosts exactly the painted
     /// pixels — no bounding-rect corners leaking glass onto wallpaper.
     pub fn with_mask(
@@ -622,7 +660,7 @@ impl<R: Renderer + AsGlRenderer> RenderElement<R> for BlurElement {
             R::gl_frame(frame).override_default_tex_program(program.clone(), self.uniforms.clone());
         }
         if let Some(mask) = self.mask.as_ref() {
-            // Bind hard + blurred alpha masks to units 1/2 (the shader's
+            // Bind hard alpha + interior distance masks to units 1/2 (the shader's
             // mask_tex samplers); unit 0 stays smithay's source texture.
             let hard = mask.tex_id();
             let blurred = self.mask_blur.as_ref().map_or(0, |t| t.tex_id());
@@ -895,6 +933,14 @@ mod tests {
     }
 
     // e22s02 — per-pass tap step on the downscaled snapshot texture.
+    #[test]
+    fn glass_filter_offsets_are_in_source_pixels() {
+        let size = [1920.0, 48.0];
+        assert_eq!(FilterPass::Horizontal.step(size, 8.0), [2.0 / 1920.0, 0.0]);
+        assert_eq!(FilterPass::Vertical.step(size, 8.0), [0.0, 2.0 / 48.0]);
+        assert_eq!(FilterPass::Horizontal.step(size, 0.0), [0.0; 2]);
+    }
+
     #[test]
     fn blur_pass_step_scales_with_radius() {
         // Half the downscaled radius per axis, in UV units.
