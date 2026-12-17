@@ -131,15 +131,27 @@ es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-draw
 --                repeat_rate = 25, repeat_delay = 600, numlock_by_default = false },
 --   devices = { ["Logitech USB Receiver"] = { sensitivity = 0.4, natural_scroll = true } },
 -- }
--- Touchpad gestures (same actions as es.bind; first bind for a
--- finger count wins and consumes the whole sequence):
---   es.gesture("4-finger swipe-left", "focus_workspace_next")
---   es.gesture("4-finger swipe-right", "focus_workspace_prev")
---   es.gesture("3-finger swipe-up", "toggle_fullscreen")
---   es.gesture("3-finger pinch-out", "toggle_fullscreen")
---   es.gesture_cmd("4-finger swipe-up", "my-shell-ipc overview")  -- shell-specific
---   es.gesture("4-finger swipe-down", function() ... end)        -- Lua callback
---   es.config { gestures = { swipe_threshold = 100.0 } }         -- brush guard, libinput units
+-- Desktop zoom shares its level with Super + three-finger pinch.
+es.bind("Super+equal", "zoom_in")
+es.bind("Super+Shift+equal", "zoom_in")
+es.bind("Super+plus", "zoom_in")
+es.bind("Super+minus", "zoom_out")
+es.bind("Super+KP_Add", "zoom_in")
+es.bind("Super+KP_Subtract", "zoom_out")
+
+-- Touchpad gestures. Two-finger scrolling and pinch stay with applications.
+es.gesture { fingers = 4, direction = "horizontal", action = "workspace" }
+es.gesture { fingers = 3, direction = "horizontal", action = "scroll_move" }
+es.gesture { fingers = 3, direction = "up", action = "toggle_maximized" }
+es.gesture { fingers = 3, direction = "down", action = "toggle_minimize" }
+es.gesture { fingers = 3, direction = "swipe", mods = "Super", action = "move" }
+es.gesture { fingers = 3, direction = "swipe", mods = "Super+Shift", action = "resize" }
+es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_zoom", mode = "live" }
+-- Optional actions for a named workspace and closing a window.
+-- es.gesture { fingers = 4, direction = "down", action = "special", workspace_name = "notes" }
+-- es.gesture { fingers = 4, direction = "up", mods = "Super", action = "close" }
+-- es.config { gestures = { workspace_swipe_distance = 300, workspace_swipe_cancel_ratio = 0.5 } }
+
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows
 

@@ -1,0 +1,7 @@
+tasks:
+  - name: Lua registration
+    verify: cargo test lua_gesture
+  - name: Routing and actions
+    verify: cargo test gesture
+  - name: Integration
+    verify: cargo clippy && cargo test && cargo build && cargo build --release --bin eswm

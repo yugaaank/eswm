@@ -43,11 +43,22 @@ es.bind("Super+Shift+Tab", "cycle_focus_prev")
 es.bind("Super+E", "focus_workspace_next")
 es.bind("Super+W", "focus_workspace_prev")
 
--- Touchpad gestures: 4-finger swipe switches workspace
--- (fingers left = next workspace, right = prev — swap the
--- pair to invert). Same action table as es.bind.
-es.gesture("4-finger swipe-left", "focus_workspace_next")
-es.gesture("4-finger swipe-right", "focus_workspace_prev")
+-- Desktop zoom shares its level with Super + three-finger pinch.
+es.bind("Super+equal", "zoom_in")
+es.bind("Super+Shift+equal", "zoom_in")
+es.bind("Super+plus", "zoom_in")
+es.bind("Super+minus", "zoom_out")
+es.bind("Super+KP_Add", "zoom_in")
+es.bind("Super+KP_Subtract", "zoom_out")
+
+-- Touchpad gestures. Two-finger scrolling and pinch stay with applications.
+es.gesture { fingers = 4, direction = "horizontal", action = "workspace" }
+es.gesture { fingers = 3, direction = "horizontal", action = "scroll_move" }
+es.gesture { fingers = 3, direction = "up", action = "toggle_maximized" }
+es.gesture { fingers = 3, direction = "down", action = "toggle_minimize" }
+es.gesture { fingers = 3, direction = "swipe", mods = "Super", action = "move" }
+es.gesture { fingers = 3, direction = "swipe", mods = "Super+Shift", action = "resize" }
+es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_zoom", mode = "live" }
 
 -- Quit
 es.bind("Super+Shift+Q", "quit")

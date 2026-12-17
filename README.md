@@ -249,34 +249,99 @@ es.config {
 
 Touchpads also accept `flip_x`/`flip_y` to invert motion axes.
 
-#### Touchpad gestures (3/4-finger swipe + pinch)
+#### Touchpad gestures
 
-Multi-finger swipes and pinches bind like keybinds, through the
-same action table (`focus_workspace_next`, `toggle_fullscreen`,
-`exec_cmd`, Lua callbacks, …):
+Add bindings to `~/.config/eswm/config.lua`. Existing configs keep their own
+bindings. New configs can use the following defaults from `config.default.lua`.
 
 ```lua
-es.gesture("4-finger swipe-left", "focus_workspace_next")   -- fingers left = next ws
-es.gesture("4-finger swipe-right", "focus_workspace_prev")
-es.gesture("3-finger swipe-up", "toggle_fullscreen")
-es.gesture("3-finger pinch-out", "toggle_fullscreen")
-es.gesture_cmd("4-finger swipe-up", "my-shell-ipc overview")
-es.gesture("4-finger swipe-down", function() ... end)
-es.config { gestures = { swipe_threshold = 100.0 } }
+-- Touchpad gestures. Two-finger scrolling and pinch stay with applications.
+es.gesture { fingers = 4, direction = "horizontal", action = "workspace" }
+es.gesture { fingers = 3, direction = "horizontal", action = "scroll_move" }
+es.gesture { fingers = 3, direction = "up", action = "toggle_maximized" }
+es.gesture { fingers = 3, direction = "down", action = "toggle_minimize" }
+es.gesture { fingers = 3, direction = "swipe", mods = "Super", action = "move" }
+es.gesture { fingers = 3, direction = "swipe", mods = "Super+Shift", action = "resize" }
+es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_zoom", mode = "live" }
 ```
 
-Grammar: `<n>-finger swipe-<up|down|left|right>` or
-`<n>-finger pinch-<in|out>`, `n` in 2..=5; bad specs fail the
-reload by name. Direction resolves on liftoff from the dominant
-axis of the accumulated travel, so a short brush under
-`swipe_threshold` (libinput delta units) — or a cancelled
-swipe — does nothing. If any bind claims a finger count, the
-whole sequence is consumed compositor-side; unbound counts
-forward to the focused client (`zwp_pointer_gestures_v1`), so
-browser pinch-zoom keeps working. Nothing executes while the
-session is locked. The first bind registered for a
-(fingers, gesture) pair wins; swap the left/right pair to
-invert the workspace convention.
+**Super + plus** and **Super + minus** change desktop zoom by a factor of
+1.25 around the pointer. Super with the unshifted equals key and keypad
+plus/minus work too. Keyboard and pinch share one level, from 1× to 100×.
+
+```lua
+-- Desktop zoom shares its level with Super + three-finger pinch.
+es.bind("Super+equal", "zoom_in")
+es.bind("Super+Shift+equal", "zoom_in")
+es.bind("Super+plus", "zoom_in")
+es.bind("Super+minus", "zoom_out")
+es.bind("Super+KP_Add", "zoom_in")
+es.bind("Super+KP_Subtract", "zoom_out")
+```
+
+Table bindings accept 2 through 9 fingers, subject to device support.
+Directions are `swipe`, `horizontal`, `vertical`, `left`, `right`, `up`, `down`,
+`pinch`, `pinchin` and `pinchout`. Hold gestures go to clients.
+The first matching entry wins. Modifiers match exactly at the start.
+Use `Super`, `Ctrl`, `Alt` and `Shift`, joined with `+`. Omitting `mods` matches
+unmodified input. The focused client's shortcut inhibitor takes precedence
+unless the binding sets `disable_inhibit = true`. Session lock always wins.
+
+| Action | Behavior |
+|---|---|
+| `workspace` | Follow the fingers across workspaces on the focused output. Moving left advances by default. Reversing toward the start reduces progress. |
+| `scroll_move` | Scrub through a temporary horizontal strip of visible windows. Lift to focus the selected window. The existing tiling layout remains in place. |
+| `move` | Move a floating window live or swap a tile with its neighbor on release. |
+| `resize` | Resize a floating window live or adjust the adjacent tiled split on release. |
+| `float` | Toggle placement or request `mode = "float"` or `"tile"`. |
+| `fullscreen` | Toggle fullscreen or use `mode = "maximize"`. |
+| `close` | Preview a fade, then request a client close on completion. |
+| `special` | Open a named workspace over a dimmed previous workspace. Repeat to return. Use `workspace_name = "notes"` to choose a name. |
+| `cursor_zoom` | Toggle `zoom_level` (default 2), multiply by it with `mode = "mult"`, or use `mode = "live"` for continuous pinch zoom. Pinch inward to return to 1×. |
+| `unset` | Remove matching registrations by fingers, direction, modifiers, scale and inhibition flag. |
+
+`scale` adjusts travel from 0.1 to 10 in magnitude. Negative values reverse
+signed motion. `swipe_threshold` controls discrete actions in libinput units.
+Workspace switching has separate controls. The speed override uses average
+travel per update. Set it to zero to require the distance ratio.
+
+```lua
+es.config { gestures = {
+    swipe_threshold = 100,
+    workspace_swipe_distance = 300,
+    workspace_swipe_cancel_ratio = 0.5,
+    workspace_swipe_min_speed_to_force = 30,
+    workspace_swipe_invert = true,
+    workspace_swipe_direction_lock = true,
+    workspace_swipe_direction_lock_threshold = 10,
+    workspace_swipe_create_new = true,
+    workspace_swipe_forever = false, -- cross multiple workspaces in one swipe
+    workspace_swipe_use_r = false, -- true steps by numeric ID
+} }
+
+-- Optional bindings
+es.gesture { fingers = 4, direction = "down", action = "special", workspace_name = "notes" }
+es.gesture { fingers = 4, direction = "up", mods = "Super", action = "close" }
+es.gesture { fingers = 3, direction = "pinch", action = {
+    start = function(e) print(e.fingers, e.direction) end,
+    update = function(e) print(e.scale, e.rotation, e.delta.x, e.delta.y) end,
+    finish = function(e) print(e.cancelled) end,
+} }
+```
+
+A single function runs once on completion. A callback table receives
+`start`, `update` and `finish` (also `["end"]`) events with `phase`, `time_ms`,
+`type`, `direction`, `fingers`, `delta`, `delta_scale`, `scale`, `rotation` and
+`cancelled`. Callback tables can handle cancellation explicitly.
+
+Existing 2–5 finger string bindings still accept keybind actions, a Lua
+function with an optional integer argument, or a shell command. They match
+regardless of modifiers. Unbound gestures pass through to Wayland clients.
+
+```lua
+es.gesture("4-finger swipe-up", "switch_workspace", 2)
+es.gesture_cmd("4-finger swipe-down", "my-shell-ipc overview")
+```
 
 Keyboards configure from XKB parts (a raw `keymap` string via
 `es.dsp.set_keymap` still wins when both are set):

@@ -31,6 +31,7 @@ mod shadow;
 mod titlebar_clone;
 mod titlebar_palette;
 mod udev;
+mod gesture;
 mod watchdog;
 mod wm;
 use control::EventKind;
@@ -545,7 +546,13 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
         let Some(output) = state.wm.output(workspace.output) else {
             continue;
         };
-        let Some(ws_dx) = workspace_render_offset(output, workspace.id, anim_now) else {
+        let backdrop = state.touchpad.backdrop(output, workspace.id);
+        let offset = match state.touchpad.preview {
+            Some(p) if p.output == output.id => p.offset(workspace.id, output.geometry.width),
+            _ if backdrop => Some(0),
+            _ => workspace_render_offset(output, workspace.id, anim_now),
+        };
+        let Some(ws_dx) = offset else {
             continue;
         };
         for &id in &workspace.windows {
@@ -575,7 +582,10 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             // shifts it horizontally for workspace switches. e15s02 then
             // slides it vertically (minimize/restore) or scales/fades it
             // (open/close). The client still sees `target_rect` only.
-            let mut base_rect = window.visual_rect_at(anim_now);
+            let preview = state.touchpad.window.filter(|p| p.id == id).or_else(|| {
+                state.touchpad.strip.as_ref()?.preview(id, output.geometry, target_rect)
+            });
+            let mut base_rect = preview.map_or_else(|| window.visual_rect_at(anim_now), |p| p.rect);
             base_rect.x += ws_dx;
             // Minimize/restore to a dock entry travels rect-to-rect (the
             // entry's global rect, wherever the frontend puts the dock);
@@ -612,7 +622,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
                 base_rect.y += slide_offset;
                 (1.0, 1.0)
             };
-            let transform = presence
+            let mut transform = presence
                 .map(|motion| {
                     anim::animated_transform(
                         base_rect,
@@ -621,6 +631,12 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
                     )
                 })
                 .unwrap_or_else(|| anim::animated_transform(base_rect, 1.0, 1.0));
+            if backdrop { transform.alpha *= 0.4; }
+            let (surface_x, surface_y) = if let Some(p) = preview {
+                transform.alpha *= p.alpha;
+                (fill_x * p.rect.width as f64 / target_rect.width.max(1) as f64,
+                 fill_y * p.rect.height as f64 / target_rect.height.max(1) as f64)
+            } else { (surface_x, surface_y) };
             let visual_rect = transform.visual_rect;
             let sx = surface_x * transform.scale as f64 * stretch_x;
             let sy = surface_y * transform.scale as f64 * stretch_y;
@@ -651,6 +667,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             let focused_win = placed.remove(pos);
             placed.insert(0, focused_win);
         }
+    placed.sort_by_key(|entry| state.wm.focus_history().iter().position(|id|*id==entry.3).unwrap_or(usize::MAX));
     // e15s02: a closing window's last surface stays render-only for its fade.
     // Insert above live windows (index 0) and before popups (which insert at 0
     // after this), so a closing window fades visibly above remaining/expanding
@@ -2376,7 +2393,9 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        self.cancel_touchpad();
         self.session_locked = true;
+        self.touchpad.zoom = None;
         self.cleared_outputs.clear();
         self.active_lock = Some(confirmation.ext_session_lock().clone());
         self.pending_lock = Some(confirmation);
@@ -2578,10 +2597,47 @@ impl State {
                 let client = wm::client_size(buffer, geometry_size);
                 let resends = window.size_resends;
                 let since_last = window.last_size_resend.map(|at| at.elapsed());
-                // Drop the immutable borrow before mutating the WM: copy the
-                // fields we need first, then record the stretch. Fixed-size
-                // clients get their stubborn buffer scaled to fill the frame.
-                self.wm.set_fill_scale(id, wm::fill_scale(target, client));
+                // Floating windows keep the client's own size: never stretch
+                // a small app to a preset frame, and never stretch it back
+                // when a resize asks for more than the app allows. Tiled
+                // windows still use the historical fill fallback, because
+                // their frame is dictated by the layout.
+                if window.mode == wm::ClientMode::floating() && client.0 > 0 && client.1 > 0 {
+                    let mut rect = wm::Rect { width: client.0, height: client.1, ..target };
+                    if window.surface_commit_seq == 1 {
+                        // The preset target only chose a spawn neighbourhood.
+                        // Centre the app's real size on that neighbourhood,
+                        // clamped to the work area, instead of leaving a
+                        // small window at the preset frame's top-left.
+                        let area = self.wm.work_area_for_output(window.output);
+                        if area.width > 0 && area.height > 0 {
+                            let center_x = if target.width > 0 {
+                                target.x + target.width as i32 / 2
+                            } else {
+                                area.x + area.width as i32 / 2
+                            };
+                            let center_y = if target.height > 0 {
+                                target.y + target.height as i32 / 2
+                            } else {
+                                area.y + area.height as i32 / 2
+                            };
+                            rect.x = (center_x - (client.0 / 2) as i32).clamp(
+                                area.x,
+                                (area.x + area.width as i32 - client.0 as i32).max(area.x),
+                            );
+                            rect.y = (center_y - (client.1 / 2) as i32).clamp(
+                                area.y,
+                                (area.y + area.height as i32 - client.1 as i32).max(area.y),
+                            );
+                        }
+                    }
+                    self.wm.set_window_rect(id, rect);
+                    self.wm.set_rect(id, rect);
+                    self.wm.set_fill_scale(id, (1., 1.));
+                } else {
+                    self.wm.set_fill_scale(id, wm::fill_scale(target, client));
+                }
+                let target = self.wm.window(id).unwrap().target_rect;
                 match wm::size_action(target, client, resends, since_last) {
                     wm::SizeAction::Resend => {
                         let direction = if client.0 > target.width || client.1 > target.height {
@@ -2909,6 +2965,7 @@ pub(crate) struct State {
     pub lua_keybinds: Arc<std::sync::Mutex<Vec<lua_state::Keybind>>>,
     // e29s02: touchpad gesture binds from Lua es.gesture(); checked
     // and dispatched in the udev gesture arms.
+    touchpad: gesture::Touchpad,
     pub lua_gestures: lua_state::GestureBinds,
     // Event hooks registered via Lua es.on(); copied out of this mutex before
     // any callback runs so a hook can re-enter config setters safely.
@@ -3215,6 +3272,7 @@ fn new_state(
         layer_outputs: std::collections::BTreeMap::new(),
         layer_wrappers: Vec::new(),
         lua_keybinds: Arc::new(std::sync::Mutex::new(Vec::new())),
+        touchpad: Default::default(),
         lua_gestures: Arc::new(std::sync::Mutex::new(Vec::new())),
         lua_hooks: Arc::new(std::sync::Mutex::new(Vec::new())),
         window_rules: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -3421,7 +3479,9 @@ pub(crate) fn apply_layout(state: &mut State) {
             tracing::debug!("configuring window id={id:?} -> {}x{} at {},{}", target.width, target.height, target.x, target.y);
             let flags = toplevel_configure_state(window.mode, window.focused);
             toplevel.with_pending_state(|st| {
-                if target_valid {
+                if window.mode == wm::ClientMode::floating() && window.surface_commit_seq <= 1 {
+                    st.size = None;
+                } else if target_valid {
                     st.size = Some((target.width.max(1) as i32, target.height.max(1) as i32).into());
                 }
                 if flags.activated {
@@ -4101,7 +4161,8 @@ mod tests {
         let minimized_window = state.wm.window(id).unwrap();
         assert!(minimized_window.minimized, "state hides immediately");
         assert_eq!(minimized_window.mapped, mapped_before, "mapped is unchanged");
-        assert_eq!(minimized_window.focused, focused_before, "focus policy is unchanged");
+        assert!(!minimized_window.focused, "minimizing hands focus to another window");
+        assert_ne!(state.wm.focused_id(), Some(id));
 
         // The minimized window is painted while the slide runs, then dropped
         // from the placed list so idle minimized windows cost nothing.
@@ -5129,6 +5190,7 @@ mod tests {
         assert_eq!(state.wm.focused_id(), Some(id), "fixture window must hold focus");
 
         state.lua_gestures.lock().unwrap().push(lua_state::GestureBind {
+            options: Default::default(),
             fingers: 3,
             kind: crate::udev::GestureKind::SwipeUp,
             action: "toggle_fullscreen".into(),
@@ -5168,6 +5230,7 @@ mod tests {
         crate::udev::keyboard_focus_set(&mut state, Some(id));
 
         state.lua_gestures.lock().unwrap().push(lua_state::GestureBind {
+            options: Default::default(),
             fingers: 4,
             kind: crate::udev::GestureKind::SwipeLeft,
             action: "toggle_fullscreen".into(),
@@ -5286,6 +5349,13 @@ mod tests {
                 .is_some_and(|inhibitor| inhibitor.is_active()),
             "the focused game's inhibitor must be active"
         );
+
+        let lua = mlua::Lua::new();
+        let bind = lua.load(r#"return {fingers=4, direction="horizontal", action="workspace"}"#).eval().unwrap();
+        gesture::register(&lua, &state.lua_gestures, bind).unwrap();
+        assert!(!gesture::Run::begin(&state, 4, false, 0).consumed());
+        state.lua_gestures.lock().unwrap()[0].options.disable_inhibit = true;
+        assert!(gesture::Run::begin(&state, 4, false, 0).consumed());
 
         run_press(&mut state, logo_only, 36);
         assert!(

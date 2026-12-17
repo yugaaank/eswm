@@ -52,6 +52,7 @@ pub struct InputConfig {
     /// e29s02: touchpad swipe threshold in libinput delta units.
     /// `es.config { gestures = { swipe_threshold = 100.0 } }`;
     /// unset resolves to the udev default at dispatch time.
+    pub workspace_swipe: crate::gesture::Settings,
     pub gesture_swipe_threshold: Option<f64>,
     // e21s02: keyboard configuration from XKB parts. The raw `keymap`
     // string above still wins when set.
@@ -772,6 +773,7 @@ struct ConfigValues {
     anim_workspace_ms: Option<u64>,
     anim_popin_open: Option<f64>,
     anim_popin_close: Option<f64>,
+    workspace_swipe: Option<crate::gesture::Settings>,
     gesture_swipe_threshold: Option<f64>,
 }
 
@@ -795,7 +797,7 @@ fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
     ))
 }
 
-fn check_config_keys(table: &Table, allowed: &[&str], scope: &str) -> Result<(), mlua::Error> {
+pub(crate) fn check_config_keys(table: &Table, allowed: &[&str], scope: &str) -> Result<(), mlua::Error> {
     for entry in table.clone().pairs::<mlua::Value, mlua::Value>() {
         let (key, _) = entry?;
         let mlua::Value::String(key) = key else {
@@ -1426,7 +1428,28 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     // e29s02: gesture threshold rides its own sub-table like
     // touchpad/pointer — one knob, validated at load by name.
     if let Some(gestures) = config_table_field(table, "gestures")? {
-        check_config_keys(&gestures, &["swipe_threshold"], "gestures.")?;
+        check_config_keys(&gestures, &["swipe_threshold", "workspace_swipe_distance", "workspace_swipe_cancel_ratio",
+            "workspace_swipe_min_speed_to_force", "workspace_swipe_invert", "workspace_swipe_direction_lock",
+            "workspace_swipe_direction_lock_threshold", "workspace_swipe_create_new", "workspace_swipe_forever",
+            "workspace_swipe_use_r"], "gestures.")?;
+        let mut settings = crate::gesture::Settings::default();
+        let number = |key: &str, default: f64, min: f64, max: f64| {
+            let value = config_number(&gestures, key)?.unwrap_or(default);
+            if !(min..=max).contains(&value) {
+                return Err(mlua::Error::runtime(format!("gestures.{key} outside {min}..={max}")));
+            }
+            Ok(value)
+        };
+        settings.distance = number("workspace_swipe_distance", settings.distance, 1., 2000.)?;
+        settings.ratio = number("workspace_swipe_cancel_ratio", settings.ratio, 0., 1.)?;
+        settings.speed = number("workspace_swipe_min_speed_to_force", settings.speed, 0., 200.)?;
+        settings.lock_threshold = number("workspace_swipe_direction_lock_threshold", settings.lock_threshold, 0., 200.)?;
+        settings.invert = config_bool(&gestures, "workspace_swipe_invert")?.unwrap_or(settings.invert);
+        settings.lock = config_bool(&gestures, "workspace_swipe_direction_lock")?.unwrap_or(settings.lock);
+        settings.create = config_bool(&gestures, "workspace_swipe_create_new")?.unwrap_or(settings.create);
+        settings.forever = config_bool(&gestures, "workspace_swipe_forever")?.unwrap_or(settings.forever);
+        settings.numeric = config_bool(&gestures, "workspace_swipe_use_r")?.unwrap_or(settings.numeric);
+        values.workspace_swipe = Some(settings);
         values.gesture_swipe_threshold = config_number(&gestures, "swipe_threshold")?;
         if let Some(threshold) = values.gesture_swipe_threshold
             && (!threshold.is_finite() || threshold < 0.0)
@@ -1950,6 +1973,7 @@ fn apply_config_values(
     if let Some(v) = values.touchpad_flip_y { cfg.touchpad_flip_y = Some(v); }
     if let Some(v) = values.devices { cfg.devices = v; }
     if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
+    if let Some(v) = values.workspace_swipe { cfg.workspace_swipe = v; }
     if let Some(v) = values.gesture_swipe_threshold { cfg.gesture_swipe_threshold = Some(v); }
     // Window animation timing/scale: merge the provided fields onto the
     // live config. Running motions keep their snapshotted values; only
@@ -2004,6 +2028,7 @@ pub struct Keybind {
 /// instead of mods + keysym, so both dispatch through one executor.
 #[derive(Debug, Clone)]
 pub struct GestureBind {
+    pub options: crate::gesture::Options,
     pub fingers: u32,
     pub kind: crate::udev::GestureKind,
     pub action: String,
@@ -2020,7 +2045,6 @@ pub type GestureBinds = Arc<Mutex<Vec<GestureBind>>>;
 /// pinch-<in|out>"`. Errors name the spec so a typo fails the
 /// load loudly instead of unbinding a finger in silence.
 pub(crate) fn parse_gesture_spec(spec: &str) -> Result<(u32, crate::udev::GestureKind), String> {
-    use crate::udev::GestureKind;
     let mut parts = spec.split_whitespace();
     let fingers_part = parts
         .next()
@@ -2042,20 +2066,29 @@ pub(crate) fn parse_gesture_spec(spec: &str) -> Result<(u32, crate::udev::Gestur
             "gesture '{spec}': finger count {fingers} outside 2..=5"
         ));
     }
-    let kind = match kind_part {
-        "swipe-up" => GestureKind::SwipeUp,
-        "swipe-down" => GestureKind::SwipeDown,
-        "swipe-left" => GestureKind::SwipeLeft,
-        "swipe-right" => GestureKind::SwipeRight,
-        "pinch-in" => GestureKind::PinchIn,
-        "pinch-out" => GestureKind::PinchOut,
+    Ok((fingers, gesture_direction(kind_part).map_err(|e| format!("gesture '{spec}': {e}"))?))
+}
+
+pub(crate) fn gesture_direction(kind_part: &str) -> Result<crate::udev::GestureKind, String> {
+    use crate::udev::GestureKind;
+    let kind = match kind_part.to_ascii_lowercase().as_str() {
+        "swipe" => GestureKind::Swipe,
+        "horiz" | "horizontal" => GestureKind::Horizontal,
+        "vert" | "vertical" => GestureKind::Vertical,
+        "pinch" => GestureKind::Pinch,
+        "u" | "top" | "t" | "up" | "swipe-up" => GestureKind::SwipeUp,
+        "d" | "bottom" | "b" | "down" | "swipe-down" => GestureKind::SwipeDown,
+        "l" | "left" | "swipe-left" => GestureKind::SwipeLeft,
+        "r" | "right" | "swipe-right" => GestureKind::SwipeRight,
+        "pinchin" | "zoomin" | "pinch-in" => GestureKind::PinchIn,
+        "pinchout" | "zoomout" | "pinch-out" => GestureKind::PinchOut,
         other => {
             return Err(format!(
-                "gesture '{spec}': unknown gesture '{other}', expected swipe-up, swipe-down, swipe-left, swipe-right, pinch-in or pinch-out"
+                "unknown direction '{other}', expected swipe, horizontal, vertical, up, down, left, right, pinch, pinch-in or pinch-out"
             ));
         }
     };
-    Ok((fingers, kind))
+    Ok(kind)
 }
 
 /// Run a registered Lua callback (keybind or gesture) with its arg.
@@ -2272,7 +2305,12 @@ pub fn register_api(
     // parse_gesture_spec so a bad spec fails the load by name.
     let lua_gesture_binds = gesture_binds.clone();
     let gesture = lua.create_function(
-        move |lua, (spec, action, arg): (String, mlua::Value, Option<i32>)| -> Result<(), mlua::Error> {
+        move |lua, (spec, action, arg): (mlua::Value, mlua::Value, Option<i32>)| -> Result<(), mlua::Error> {
+            let spec = match spec {
+                mlua::Value::Table(table) => return crate::gesture::register(lua, &lua_gesture_binds, table),
+                mlua::Value::String(s) => s.to_str()?.to_string(),
+                _ => return Err(mlua::Error::runtime("gesture expects a spec string or table")),
+            };
             let (fingers, kind) = parse_gesture_spec(&spec)
                 .map_err(mlua::Error::RuntimeError)?;
             let (action, callback) = match action {
@@ -2289,6 +2327,7 @@ pub fn register_api(
                 }
             };
             lua_gesture_binds.lock().unwrap().push(GestureBind {
+                options: Default::default(),
                 fingers,
                 kind,
                 action,
@@ -2309,6 +2348,7 @@ pub fn register_api(
             let (fingers, kind) =
                 parse_gesture_spec(&spec).map_err(mlua::Error::RuntimeError)?;
             lua_gesture_binds_cmd.lock().unwrap().push(GestureBind {
+                options: Default::default(),
                 fingers,
                 kind,
                 action: "exec_cmd".into(),
@@ -3293,6 +3333,26 @@ mod tests {
             .expect("clock")
             .as_nanos();
         std::env::temp_dir().join(format!("eswm-{name}-{}-{nanos}.lua", std::process::id()))
+    }
+
+    #[test]
+    fn desktop_zoom_shortcuts_load_from_default_config() {
+        use xkbcommon::xkb::keysyms::*;
+        let (lua, binds, _, _, _rx) = test_api();
+        lua.load(include_str!("../config.default.lua")).exec().unwrap();
+        let binds = binds.lock().unwrap();
+        for (key, shift, action) in [
+            (KEY_equal, false, "zoom_in"),
+            (KEY_equal, true, "zoom_in"),
+            (KEY_plus, false, "zoom_in"),
+            (KEY_minus, false, "zoom_out"),
+            (KEY_KP_Add, false, "zoom_in"),
+            (KEY_KP_Subtract, false, "zoom_out"),
+        ] {
+            assert!(binds.iter().any(|b| b.keysym == key && b.action == action
+                && b.mods.iter().any(|m| m == "logo")
+                && b.mods.iter().any(|m| m == "shift") == shift));
+        }
     }
 
     #[test]
@@ -4964,6 +5024,21 @@ mod tests {
     // bad specs at load, by name — a typo'd gesture must fail the
     // reload, not silently unbind a finger.
     #[test]
+    fn gesture_default_bindings_load() {
+        let (lua, _) = test_api_refcell();
+        lua.load(include_str!("../config.default.lua")).exec().unwrap();
+        lua.load(r#"es.config { gestures = {
+            workspace_swipe_distance = 350, workspace_swipe_cancel_ratio = 0.6,
+            workspace_swipe_invert = false, workspace_swipe_create_new = false,
+            workspace_swipe_direction_lock = true, workspace_swipe_direction_lock_threshold = 12,
+            workspace_swipe_min_speed_to_force = 0, workspace_swipe_forever = true,
+            workspace_swipe_use_r = true
+        } }"#).exec().unwrap();
+        assert!(lua.load("es.config { gestures = { workspace_swipe_distance = 0 } }").exec().is_err());
+        assert!(lua.load("es.config { gestures = { workspace_swipe_cancel_ratio = 2 } }").exec().is_err());
+    }
+
+    #[test]
     fn lua_gesture_binds_parse_and_reject_bad_specs() {
         let lua = init().expect("lua init");
         let (cmd_tx, _cmd_rx) = flume::unbounded();
@@ -5006,7 +5081,16 @@ mod tests {
         }
         assert_eq!(input_config.lock().unwrap().gesture_swipe_threshold, Some(150.0));
 
+        lua.load(r#"
+            es.gesture { fingers=3, direction="horizontal", mods="Super+Shift", scale=-2, action="workspace" }
+            es.gesture { fingers=4, direction="pinch", action={update=function(e) end} }
+            es.gesture { fingers=4, direction="pinch", action="unset" }
+        "#).exec().unwrap();
+        assert_eq!(gestures.lock().unwrap().len(), 4);
         for bad in [
+            r#"es.gesture { fingers=3, direction="vertical", action="workspace", scale=0 }"#,
+            r#"es.gesture { fingers=3, direction="vertical", action="workspace", mods="oops" }"#,
+            r#"es.gesture { fingers=3, direction="vertical", action={} }"#,
             r#"es.gesture("6-finger swipe-up", "quit")"#,
             r#"es.gesture("4-finger swipe-sideways", "quit")"#,
             r#"es.gesture("four-finger swipe-up", "quit")"#,
@@ -5020,7 +5104,7 @@ mod tests {
                 "error must name the bad gesture spec, got: {err}"
             );
         }
-        assert_eq!(gestures.lock().unwrap().len(), 3, "rejected specs must not register");
+        assert_eq!(gestures.lock().unwrap().len(), 4, "rejected specs must not register");
     }
 
     // e29s02t4: reload replaces gesture binds like keybinds — a

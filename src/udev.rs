@@ -232,7 +232,7 @@ pub struct UdevData {
     keyboard_focus: Option<wm::WindowId>,
     /// e29s01: in-flight touchpad swipe/pinch tracked for gesture
     /// binds (e29s02); dropped with drags when the session locks.
-    gesture: Option<GestureTracker>,
+    gesture: Option<crate::gesture::Run>,
     /// In-flight move/resize gesture started with Super+button
     drag: Option<DragState>,
     start: Instant,
@@ -351,6 +351,7 @@ struct CachedWindowTexture {
 }
 
 pub struct SnapshotElement {
+    physical_size: Option<Size<i32, Physical>>,
     inner: TextureRenderElement<GlesTexture>,
 }
 
@@ -365,7 +366,7 @@ impl Element for SnapshotElement {
         self.inner.src()
     }
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.inner.geometry(scale)
+        self.physical_size.map(Rectangle::from_size).unwrap_or_else(|| self.inner.geometry(scale))
     }
     fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
         self.inner.location(scale)
@@ -374,6 +375,9 @@ impl Element for SnapshotElement {
         self.inner.transform()
     }
     fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+        if let Some(size) = self.physical_size {
+            return DamageSet::from_slice(&[Rectangle::from_size(size)]);
+        }
         self.inner.damage_since(scale, commit)
     }
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
@@ -2294,6 +2298,64 @@ fn capture_window_texture(
     Some(tex)
 }
 
+/// Window shaders use native pixel coordinates. Magnify the finished scene
+/// once so a border doesn't bring its extended family along for the ride.
+fn zoom_source(
+    (width, height): (i32, i32),
+    (x, y): (f64, f64),
+    zoom: f64,
+) -> Rectangle<f64, Logical> {
+    let (w, h) = (width as f64, height as f64);
+    let fraction = 1. / zoom;
+    Rectangle::new(
+        (x.clamp(0., w) * (1. - fraction), y.clamp(0., h) * (1. - fraction)).into(),
+        (w * fraction, h * fraction).into(),
+    )
+}
+
+fn zoom_frame<'a>(
+    renderer: &mut UdevRenderer<'a>,
+    elements: &[EswmRenderElements<UdevRenderer<'a>>],
+    cache: &mut Option<GlesTexture>,
+    output: &Output,
+    pointer: Point<f64, Logical>,
+    zoom: f64,
+    clear: Color32F,
+) -> Result<SnapshotElement, String> {
+    use smithay::backend::renderer::Texture as _;
+    let mode = output.current_mode().ok_or("missing output mode")?;
+    let size = output.current_transform().transform_size(mode.size);
+    let scale = output.current_scale().fractional_scale();
+    let pixels = Size::<i32, smithay::utils::Buffer>::from((size.w, size.h));
+    if cache.as_ref().is_none_or(|t| t.size() != pixels) {
+        *cache = Some(Offscreen::<GlesTexture>::create_buffer(
+            renderer.gl_renderer(), Fourcc::Abgr8888, pixels,
+        ).map_err(|e| format!("zoom texture: {e:?}"))?);
+    }
+    let texture = cache.as_mut().unwrap();
+    {
+        let mut target = renderer.bind(texture).map_err(|e| format!("zoom bind: {e:?}"))?;
+        let mut frame = renderer.render(&mut target, size, Transform::Normal)
+            .map_err(|e| format!("zoom render: {e:?}"))?;
+        let damage = [Rectangle::from_size(size)];
+        frame.clear(clear, &damage).map_err(|e| format!("zoom clear: {e:?}"))?;
+        draw_render_elements(&mut frame, scale, elements, &damage)
+            .map_err(|e| format!("zoom draw: {e:?}"))?;
+        let _sync = frame.finish().map_err(|e| format!("zoom finish: {e:?}"))?;
+    }
+    let local = pointer - output.current_location().to_f64();
+    let src = zoom_source((size.w, size.h), (local.x * scale, local.y * scale), zoom);
+    let buffer = TextureBuffer::from_texture(
+        renderer.gl_renderer(), texture.clone(), 1, Transform::Normal, None,
+    );
+    Ok(SnapshotElement {
+        physical_size: Some(size),
+        inner: TextureRenderElement::from_texture_buffer(
+            (0., 0.), &buffer, None, Some(src), Some((size.w, size.h).into()), Kind::Unspecified,
+        ),
+    })
+}
+
 fn snapshot_render_element(
     renderer: &mut UdevRenderer<'_>,
     texture: &GlesTexture,
@@ -2309,6 +2371,7 @@ fn snapshot_render_element(
         None,
     );
     SnapshotElement {
+        physical_size: None,
         inner: TextureRenderElement::from_texture_buffer(
             (dst.loc.x as f64 * output_scale, dst.loc.y as f64 * output_scale),
             &buffer,
@@ -2458,6 +2521,10 @@ pub(crate) fn flipped_motion_delta(delta: (f64, f64), flip_x: bool, flip_y: bool
 /// matching the Hyprland/Tacit workspace-swipe convention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GestureKind {
+    Swipe,
+    Horizontal,
+    Vertical,
+    Pinch,
     SwipeUp,
     SwipeDown,
     SwipeLeft,
@@ -2539,9 +2606,9 @@ pub(crate) fn resolve_pinch_kind(scale: f64, cancelled: bool) -> Option<GestureK
 pub(crate) struct GestureTracker {
     pub(crate) kind: GestureSeqKind,
     pub(crate) fingers: u32,
-    dx: f64,
-    dy: f64,
-    scale: f64,
+    pub(crate) dx: f64,
+    pub(crate) dy: f64,
+    pub(crate) scale: f64,
     pub(crate) consumed: bool,
 }
 
@@ -3357,7 +3424,7 @@ fn execute_keybind(state: &mut State, kb: &lua_state::Keybind) -> FilterResult<(
 /// Lua callbacks are real code now, not the old action-string
 /// theatre: a callback error is logged and swallowed so one bad
 /// function cannot take the compositor down mid-gesture.
-fn execute_action(
+pub(crate) fn execute_action(
     state: &mut State,
     action: &str,
     arg: Option<i32>,
@@ -3372,6 +3439,12 @@ fn execute_action(
         return FilterResult::Intercept(());
     }
     match action {
+        "zoom_in" | "zoom_out" => {
+            let level = state.touchpad.zoom.unwrap_or(1.);
+            let next = if action == "zoom_in" { level * 1.25 } else { level / 1.25 };
+            state.touchpad.zoom = Some(next.clamp(1., 100.));
+            state.redraw_needed = true;
+        }
         "spawn_terminal" => crate::spawn_terminal(),
         "spawn_fuzzel" => crate::spawn_on_socket("fuzzel", &[]),
         "close_window" => {
@@ -3407,7 +3480,7 @@ fn execute_action(
             // keeps the cycle on the active workspace, global crosses them.
             let scope = state.input_config.lock().unwrap().alt_tab_scope;
             let delta = if action == "alt_tab_prev" { -1 } else { 1 };
-            if state.wm.cycle_focus_scoped(delta, scope) {
+            if state.wm.alt_tab(delta, scope) {
                 crate::apply_layout(state);
                 state.redraw_needed = true;
             }
@@ -3494,22 +3567,10 @@ fn execute_action(
 
 
 
-/// e29s02: does any gesture bind claim this finger count? Decided
-/// at begin — a forwarded begin cannot be unsent, so consumption
-/// is all-or-nothing per sequence (see e29s02 spec §4).
-fn gesture_claimed(state: &State, fingers: u32) -> bool {
-    state
-        .lua_gestures
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|bind| bind.fingers == fingers)
-}
-
 /// e29s02: configured swipe threshold, defaulting when unset or
 /// invalid (config load already rejects bad values; belt-and-braces
 /// like `scaled_axis_amount`).
-fn resolved_swipe_threshold(state: &State) -> f64 {
+pub(crate) fn resolved_swipe_threshold(state: &State) -> f64 {
     state
         .input_config
         .lock()
@@ -3523,21 +3584,18 @@ fn resolved_swipe_threshold(state: &State) -> f64 {
 /// action table. First registered bind wins (mirrors keybinds).
 /// Locked sessions execute nothing — an exec bind firing under
 /// the lock screen would be a lock escape with extra steps.
+#[cfg(test)]
 pub(crate) fn dispatch_resolved_gesture(state: &mut State, fingers: u32, kind: GestureKind) {
-    if state.session_locked {
-        trace!("touchpad gesture {fingers} fingers {kind:?} dropped: session locked");
-        return;
-    }
-    let bind = state
-        .lua_gestures
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|bind| bind.fingers == fingers && bind.kind == kind)
-        .cloned();
-    if let Some(bind) = bind {
-        execute_action(state, &bind.action, bind.arg, &bind.cmd, &bind.callback);
-    }
+    // Drive the same selection and completion path as libinput in virtual tests.
+    let (dx, dy) = match kind {
+        GestureKind::SwipeLeft => (-150., 0.),
+        GestureKind::SwipeDown => (0., 150.),
+        GestureKind::SwipeUp => (0., -150.),
+        _ => unreachable!(),
+    };
+    let mut run = crate::gesture::Run::begin(state, fingers, false, 0);
+    run.update(state, crate::gesture::Sample { dx, dy, ..Default::default() });
+    run.finish(state, false, 1);
 }
 
 /// Track intercepted key presses so their releases are intercepted symmetrically.
@@ -3605,7 +3663,7 @@ fn builtin_shortcut(mods: &ModifiersState, raw_sym: u32) -> Option<lua_state::Ke
 /// e19s02t4: surface-scoped inhibit check, Hyprland-style — only the
 /// surface actually holding wl_keyboard focus gets to swallow binds.
 /// An inhibitor filed by some background surface changes nothing here.
-fn shortcuts_inhibited_for_focused_surface(state: &State) -> bool {
+pub(crate) fn shortcuts_inhibited_for_focused_surface(state: &State) -> bool {
     use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
     let Some(keyboard) = state.seat.get_keyboard() else {
         return false;
@@ -4282,11 +4340,19 @@ fn drag_update(state: &mut State, pos: Point<f64, Logical>) -> Option<wm::Window
     // e10s01t7: min sizes come from the shared config so es.dsp.set_min_window_size
     // takes effect on the very next motion event. max(1) guards a zero-valued
     // config from ever reaching the clamp math.
-    let (min_w, min_h) = {
+    let (mut min_w, mut min_h) = {
         let dec = state.decoration.borrow();
         (dec.min_window_width.max(1), dec.min_window_height.max(1))
     };
-    let mut rect = drag_rect_if_armed(drag, pos, (min_w, min_h), (u32::MAX, u32::MAX), DRAG_THRESHOLD)?;
+    let mut maximum = (u32::MAX,u32::MAX);
+    if let Some(tl)=crate::toplevel_for_window(state,drag.window) {
+        let limits=smithay::wayland::compositor::with_states(tl.wl_surface(), |s| *s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current());
+        if limits.min_size.w>0 { min_w=limits.min_size.w as u32; }
+        if limits.min_size.h>0 { min_h=limits.min_size.h as u32; }
+        if limits.max_size.w>0 { maximum.0=limits.max_size.w as u32; min_w=min_w.min(maximum.0); }
+        if limits.max_size.h>0 { maximum.1=limits.max_size.h as u32; min_h=min_h.min(maximum.1); }
+    }
+    let mut rect = drag_rect_if_armed(drag, pos, (min_w, min_h), maximum, DRAG_THRESHOLD)?;
     // Crossed the threshold: latch it so later motion keeps tracking even if
     // the pointer wobbles back inside the dead zone.
     if !drag.armed
@@ -4342,6 +4408,12 @@ fn resolve_output_position(
 }
 
 impl State {
+    pub(crate) fn cancel_touchpad(&mut self) {
+        if let Some(run) = self.udev.as_mut().and_then(|u| u.gesture.take()) {
+            run.finish(self, true, 0);
+        }
+    }
+
     // A static workspace may have no commits to drive a pending window copy.
     // Give a normal repaint first chance, then wake once if still needed.
     pub(crate) fn arm_window_capture_wake(&mut self) {
@@ -4419,6 +4491,7 @@ impl State {
                             .as_mut()
                             .map(|u| std::mem::take(&mut u.intercepted_keys))
                             .unwrap_or_default();
+                        if !mods.alt { state.wm.end_alt_tab(); }
                         let raw_sym = keysym
                             .raw_latin_sym_or_raw_current_sym()
                             .map(|sym| sym.raw())
@@ -5123,11 +5196,11 @@ impl State {
             // their own gestures (browser pinch-zoom) by default.
             InputEvent::GestureSwipeBegin { event, .. } => {
                 let fingers = event.fingers();
-                let consumed = gesture_claimed(self, fingers);
+                self.cancel_touchpad();
+                let run = crate::gesture::Run::begin(self, fingers, false, event.time_msec());
+                let consumed = run.consumed();
                 if let Some(udev) = self.udev.as_mut() {
-                    let mut tracker = GestureTracker::swipe(fingers);
-                    tracker.consumed = consumed;
-                    udev.gesture = Some(tracker);
+                    udev.gesture = Some(run);
                 }
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
@@ -5143,40 +5216,33 @@ impl State {
             }
             InputEvent::GestureSwipeUpdate { event, .. } => {
                 let (dx, dy) = (event.delta_x(), event.delta_y());
-                let consumed = self
-                    .udev
-                    .as_mut()
-                    .and_then(|udev| udev.gesture.as_mut())
-                    .map(|tracker| {
-                        tracker.add_swipe(dx, dy);
-                        tracker.consumed
-                    })
-                    .unwrap_or(false);
+                let Some(mut run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let pending = run.consumed();
+                run.update(self, crate::gesture::Sample { dx, dy, scale: 1., rotation: 0., time: event.time_msec() });
+                let consumed = run.consumed();
+                if pending && !consumed {
+                    self.seat.get_pointer().unwrap().gesture_swipe_begin(self, &GestureSwipeBeginEvent {
+                        serial: SCOUNTER.next_serial(), time: run.start, fingers: run.fingers(),
+                    });
+                }
+                let delta = if pending { (run.pending.dx, run.pending.dy) } else { (dx, dy) };
+                self.udev.as_mut().unwrap().gesture = Some(run);
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
                     pointer.gesture_swipe_update(
                         self,
                         &GestureSwipeUpdateEvent {
                             time: event.time_msec(),
-                            delta: (dx, dy).into(),
+                            delta: delta.into(),
                         },
                     );
                 }
             }
             InputEvent::GestureSwipeEnd { event, .. } => {
                 let cancelled = event.cancelled();
-                let threshold = resolved_swipe_threshold(self);
-                let (consumed, resolved) = self
-                    .udev
-                    .as_mut()
-                    .and_then(|udev| udev.gesture.take())
-                    .map(|tracker| (tracker.consumed, tracker.finish(cancelled, threshold)))
-                    .unwrap_or((false, None));
-                if consumed
-                    && let Some((fingers, kind)) = resolved
-                {
-                    dispatch_resolved_gesture(self, fingers, kind);
-                }
+                let Some(run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let consumed = run.consumed();
+                run.finish(self, cancelled, event.time_msec());
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
                     pointer.gesture_swipe_end(
@@ -5191,11 +5257,11 @@ impl State {
             }
             InputEvent::GesturePinchBegin { event, .. } => {
                 let fingers = event.fingers();
-                let consumed = gesture_claimed(self, fingers);
+                self.cancel_touchpad();
+                let run = crate::gesture::Run::begin(self, fingers, true, event.time_msec());
+                let consumed = run.consumed();
                 if let Some(udev) = self.udev.as_mut() {
-                    let mut tracker = GestureTracker::pinch(fingers);
-                    tracker.consumed = consumed;
-                    udev.gesture = Some(tracker);
+                    udev.gesture = Some(run);
                 }
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
@@ -5212,42 +5278,36 @@ impl State {
             InputEvent::GesturePinchUpdate { event, .. } => {
                 let (dx, dy) = (event.delta_x(), event.delta_y());
                 let scale = event.scale();
-                let consumed = self
-                    .udev
-                    .as_mut()
-                    .and_then(|udev| udev.gesture.as_mut())
-                    .map(|tracker| {
-                        tracker.set_pinch_scale(scale);
-                        tracker.consumed
-                    })
-                    .unwrap_or(false);
+                let Some(mut run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let pending = run.consumed();
+                run.update(self, crate::gesture::Sample { dx, dy, scale, rotation: event.rotation(), time: event.time_msec() });
+                let consumed = run.consumed();
+                if pending && !consumed {
+                    self.seat.get_pointer().unwrap().gesture_pinch_begin(self, &GesturePinchBeginEvent {
+                        serial: SCOUNTER.next_serial(), time: run.start, fingers: run.fingers(),
+                    });
+                }
+                let delta = if pending { (run.pending.dx, run.pending.dy) } else { (dx, dy) };
+                let rotation = if pending { run.pending.rotation } else { event.rotation() };
+                self.udev.as_mut().unwrap().gesture = Some(run);
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
                     pointer.gesture_pinch_update(
                         self,
                         &GesturePinchUpdateEvent {
                             time: event.time_msec(),
-                            delta: (dx, dy).into(),
+                            delta: delta.into(),
                             scale,
-                            rotation: event.rotation(),
+                            rotation,
                         },
                     );
                 }
             }
             InputEvent::GesturePinchEnd { event, .. } => {
                 let cancelled = event.cancelled();
-                let threshold = resolved_swipe_threshold(self);
-                let (consumed, resolved) = self
-                    .udev
-                    .as_mut()
-                    .and_then(|udev| udev.gesture.take())
-                    .map(|tracker| (tracker.consumed, tracker.finish(cancelled, threshold)))
-                    .unwrap_or((false, None));
-                if consumed
-                    && let Some((fingers, kind)) = resolved
-                {
-                    dispatch_resolved_gesture(self, fingers, kind);
-                }
+                let Some(run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let consumed = run.consumed();
+                run.finish(self, cancelled, event.time_msec());
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
                     pointer.gesture_pinch_end(
@@ -5286,9 +5346,7 @@ impl State {
             InputEvent::DeviceRemoved { .. } => {
                 // e29s01: a pad unplugged mid-swipe sends no end
                 // event; drop the tracker instead of haunting us.
-                if let Some(udev) = self.udev.as_mut() {
-                    udev.gesture = None;
-                }
+                self.cancel_touchpad();
             }
             _ => {
                 // touch/tablet intentionally unsupported until M5
@@ -5604,6 +5662,7 @@ impl State {
         };
 
         let surface = SurfaceData {
+            zoom_texture: None,
             dh: self.dh.clone(),
             render_node: device.render_node,
             global: Some(global),
@@ -8532,15 +8591,25 @@ impl State {
         let _ = mode_size;
 
         let prep_started = Instant::now();
-        let result = surface
-            .drm_output
-            .render_frame(
-                &mut renderer,
-                &elements,
-                smithay::backend::renderer::Color32F::new(0.6, 0.6, 0.6, 1.0),
+        let zoom = self.touchpad.zoom.unwrap_or(1.);
+        let clear = smithay::backend::renderer::Color32F::new(0.6, 0.6, 0.6, 1.0);
+        let magnified = if zoom > 1. && !self.session_locked {
+            zoom_frame(&mut renderer, &elements, &mut surface.zoom_texture,
+                &output, pointer_location, zoom, clear)
+                .inspect_err(|why| warn!("desktop zoom skipped: {why}")).ok()
+        } else {
+            surface.zoom_texture = None;
+            None
+        };
+        let result = if let Some(scene) = magnified {
+            surface.drm_output.render_frame(&mut renderer, &[scene], clear, FrameFlags::empty())
+                .map(|r| (!r.is_empty, r.states))
+        } else {
+            surface.drm_output.render_frame(
+                &mut renderer, &elements, clear,
                 FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT,
-            )
-            .map(|r| (!r.is_empty, r.states))
+            ).map(|r| (!r.is_empty, r.states))
+        }
             .map_err(|err| match err {
                 smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => SwapBuffersError::from(err),
                 smithay::backend::drm::compositor::RenderFrameError::RenderFrame(
@@ -8808,6 +8877,7 @@ impl State {
 }
 
 struct SurfaceData {
+    zoom_texture: Option<GlesTexture>,
     dh: DisplayHandle,
     render_node: Option<DrmNode>,
     global: Option<GlobalId>,
@@ -8931,6 +9001,32 @@ enum DeviceAddError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_zoom_keeps_pointer_fixed_and_samples_inside_frame() {
+        for factor in [1., 1.25, 2., 100.] {
+            for (x,y) in [(0.,0.), (431.25,670.5), (1919.,1199.), (-10.,1300.)] {
+                let src = zoom_source((1920,1200), (x,y), factor);
+                assert!(src.loc.x >= 0. && src.loc.y >= 0.);
+                assert!(src.loc.x + src.size.w <= 1920.00001);
+                assert!(src.loc.y + src.size.h <= 1200.00001);
+                let (px,py) = (x.clamp(0.,1920.), y.clamp(0.,1200.));
+                assert!(((px-src.loc.x)*factor-px).abs() < 0.00001);
+                assert!(((py-src.loc.y)*factor-py).abs() < 0.00001);
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_zoom_uses_current_pinch_level() {
+        let display = wayland_server::Display::<State>::new().unwrap();
+        let mut state = crate::new_state("test",&display.handle(),true);
+        state.touchpad.zoom = Some(1.6);
+        for (action,expected) in [("zoom_in",2.),("zoom_out",1.6),("zoom_out",1.28),("zoom_out",1.024),("zoom_out",1.)] {
+            let _ = execute_action(&mut state, action, None, &None, &None);
+            assert!((state.touchpad.zoom.unwrap()-expected).abs()<1e-8);
+            assert!(state.redraw_needed);
+        }
+    }
     use smithay::backend::allocator::Format;
 
     // e09s02t4 — a configured origin beats auto placement, and the first

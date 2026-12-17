@@ -734,6 +734,7 @@ pub struct WindowManager {
     maximize_mode: MaximizeMode,
     /// Most-recently-used focus order; front = most recent.
     focus_history: Vec<WindowId>,
+    alt_order: Vec<WindowId>,
     /// Set when any state changes; arrange_output lays out only when dirty.
     dirty: bool,
 }
@@ -2315,6 +2316,7 @@ impl WindowManager {
                 ordered.push(*id);
             }
         }
+        ordered.sort_by_key(|id| self.focus_history.iter().position(|v|v==id).unwrap_or(usize::MAX));
         for id in ordered {
             let Some(window) = self.windows.get(&id) else { continue };
             if !window.mapped || window.minimized || window.target_rect.width == 0 || window.target_rect.height == 0 {
@@ -2361,6 +2363,7 @@ impl WindowManager {
                 ordered.push(*id);
             }
         }
+        ordered.sort_by_key(|id| self.focus_history.iter().position(|v|v==id).unwrap_or(usize::MAX));
         for id in ordered {
             let Some(window) = self.windows.get(&id) else { continue };
             if !window.mapped || window.minimized {
@@ -2450,6 +2453,27 @@ impl WindowManager {
     }
 
     /// The active workspace switch animation on `output`, if any.
+    /// Continue the existing easing curve at the offset already shown under the fingers.
+    pub fn resume_swipe(&mut self, output: OutputId, from: WorkspaceId, to: WorkspaceId, fraction: f64, commit: bool) {
+        let Some(out) = self.outputs.get_mut(&output) else { return };
+        let (from, to, direction, progress) = if commit {
+            (from, to, fraction.signum(), fraction.abs())
+        } else {
+            (to, from, -fraction.signum(), 1. - fraction.abs())
+        };
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..14 {
+            let mid = (lo + hi) / 2.;
+            if anim::menu_decel(mid) < progress as f32 { lo = mid; } else { hi = mid; }
+        }
+        let duration_ms = anim::anim_config().workspace_ms;
+        let elapsed = std::time::Duration::from_millis((duration_ms as f64 * hi as f64) as u64);
+        let now = Instant::now();
+        out.workspace_motion = Some(WorkspaceSwitchMotion {
+            from, to, direction: direction as i32, duration_ms, start: now.checked_sub(elapsed).unwrap_or(now),
+        });
+    }
+
     pub fn workspace_motion(&self, output: OutputId) -> Option<WorkspaceSwitchMotion> {
         self.outputs
             .get(&output)
@@ -2798,11 +2822,11 @@ impl WindowManager {
     }
 
     /// Toggle a window's mapped state (minimize/restore).
-    /// When minimizing the focused window, focus stays on it so `toggle_minimize`
-    /// (e.g. `Super+M`) toggles the same window back. `cycle_focus` keeps
-    /// minimized windows in the rotation and restores them on arrival, like
-    /// Alt+Tab on Windows. When restoring a non-focused minimized window, it
-    /// receives focus.
+    ///
+    /// Minimizing the focused window hands focus to the most recently used
+    /// other window, preferring the same workspace. Restoring a window gives
+    /// it focus. Minimized windows remain reachable through Alt+Tab, which
+    /// restores them on arrival.
     pub fn toggle_minimize(&mut self, id: WindowId) -> bool {
         let (output, workspace, was_focused, was_minimized) = {
             let Some(window) = self.windows.get(&id) else {
@@ -2811,7 +2835,7 @@ impl WindowManager {
             (
                 window.output,
                 window.workspace,
-                window.focused,
+                window.focused || self.focused == Some(id),
                 window.minimized,
             )
         };
@@ -2822,31 +2846,27 @@ impl WindowManager {
         } else {
             return false;
         };
+        // e15s02: minimize/restore are presence transitions, not instant
+        // visibility flips. A slide, not a fade: the window drops below the
+        // output and returns.
+        self.start_presence_slide(id, if minimized { Presence::Closing } else { Presence::Opening });
+
+        if minimized && was_focused {
+            // An invisible window must not keep the keyboard hostage.
+            self.clear_focus_on_output(output);
+            if let Some(ws) = self.workspaces.get_mut(&workspace) {
+                ws.focused = None;
+            }
+            self.focus_from_mru_preferring(Some(id), Some(workspace));
+        } else if !minimized && was_minimized {
+            let _ = self.focus_window_anywhere(id);
+        }
+
         let mode_name = if minimized { "minimized" } else { "normal" };
         self.events.queue(
             EventKind::WindowMode,
             self.window_state_data(id, json!({"id": id, "mode": mode_name})),
         );
-        // e15s02: minimize/restore are presence transitions, not instant
-        // visibility flips. State and focus rules below stay unchanged.
-        // A slide, not a fade: the window drops below the output and returns.
-        self.start_presence_slide(id, if minimized { Presence::Closing } else { Presence::Opening });
-
-        if was_focused && !was_minimized {
-            // Minimizing the focused window: keep focus on it (invisible now).
-            // Super+M again restores it since focused_id() still returns it.
-        } else if !was_focused && was_minimized {
-            // Restoring a non-focused minimized window: give it focus.
-            self.clear_focus_on_output(output);
-            if let Some(ws) = self.workspaces.get_mut(&workspace) {
-                ws.focused = Some(id);
-                if let Some(w) = self.windows.get_mut(&id) {
-                    w.focused = true;
-                }
-            }
-        }
-        // was_focused && was_minimized: restoring a focused minimized window —
-        // focus stays on it, nothing to do.
 
         self.dirty = true;
         self.arrange_output(output);
@@ -3397,6 +3417,56 @@ impl WindowManager {
     /// output, activating a workspace before focusing a window that lives on
     /// it. Minimized windows are candidates and are restored on arrival;
     /// unmapped windows are not (no buffer or closing).
+    pub fn end_alt_tab(&mut self) {
+        self.alt_order.clear();
+    }
+
+    /// Windows-style Alt+Tab: snapshot the MRU order when Alt goes down and
+    /// walk that fixed list until Alt is released (`end_alt_tab`). Focusing
+    /// each stop updates the live MRU history, but must not reshuffle the
+    /// in-progress traversal.
+    pub fn alt_tab(&mut self, delta: i32, scope: FocusCycleScope) -> bool {
+        if self.alt_order.is_empty() {
+            let output = self.focused_output_id();
+            let eligible = |manager: &Self, id: WindowId| {
+                manager.windows.get(&id).is_some_and(|w| {
+                    w.mapped
+                        && (scope == FocusCycleScope::Global
+                            || (Some(w.output) == output
+                                && manager
+                                    .outputs
+                                    .get(&w.output)
+                                    .is_some_and(|o| o.active_workspace == w.workspace)))
+                })
+            };
+            self.alt_order = self
+                .focus_history
+                .iter()
+                .copied()
+                .filter(|id| eligible(self, *id))
+                .collect();
+            // A window opened on an inactive workspace may never have entered
+            // focus history. It still belongs at the end of the switcher.
+            for id in self.windows.keys().copied().collect::<Vec<_>>() {
+                if !self.alt_order.contains(&id) && eligible(self, id) {
+                    self.alt_order.push(id);
+                }
+            }
+        }
+        self.alt_order
+            .retain(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+        if self.alt_order.is_empty() {
+            return false;
+        }
+        let index = self
+            .alt_order
+            .iter()
+            .position(|id| Some(*id) == self.focused)
+            .unwrap_or(0);
+        let next = (index as i32 + delta).rem_euclid(self.alt_order.len() as i32) as usize;
+        self.focus_window_anywhere(self.alt_order[next])
+    }
+
     pub fn cycle_focus_scoped(&mut self, delta: i32, scope: FocusCycleScope) -> bool {
         let candidates: Vec<WindowId> = match scope {
             FocusCycleScope::Workspace => {
@@ -3847,13 +3917,16 @@ mod tests {
         assert!(manager.toggle_minimize(id));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowMode, json!({"id": id, "mode": "minimized", "focused": true, "mapped": false, "maximized": false, "fullscreen": false}))]
+            vec![(EventKind::WindowMode, json!({"id": id, "mode": "minimized", "focused": false, "mapped": false, "maximized": false, "fullscreen": false}))]
         );
         let _ = manager.events.flush();
         assert!(manager.toggle_minimize(id));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowMode, json!({"id": id, "mode": "normal", "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
+            vec![
+                (EventKind::WindowActive, json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
+                (EventKind::WindowMode, json!({"id": id, "mode": "normal", "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))
+            ]
         );
     }
 
@@ -4298,8 +4371,10 @@ mod tests {
         assert!(manager.toggle_minimize(first));
         assert!(manager.window(first).unwrap().minimized);
 
-        // first stays in the cycle; landing on it restores and focuses it.
-        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Global));
+        // first stays in the Alt+Tab snapshot; landing on it restores it.
+        assert!(manager.alt_tab(1, FocusCycleScope::Global));
+        assert_eq!(manager.focused_id(), Some(second));
+        assert!(manager.alt_tab(1, FocusCycleScope::Global));
         assert_eq!(manager.focused_id(), Some(first));
         assert!(!manager.window(first).unwrap().minimized);
         assert!(!manager.window(second).unwrap().focused);
@@ -4316,9 +4391,53 @@ mod tests {
         assert!(manager.toggle_minimize(first));
 
         // Workspace scope also visits minimized windows on the active workspace.
-        assert!(manager.cycle_focus_scoped(1, FocusCycleScope::Workspace));
+        assert!(manager.alt_tab(-1, FocusCycleScope::Workspace));
         assert_eq!(manager.focused_id(), Some(first));
         assert!(!manager.window(first).unwrap().minimized);
+    }
+
+    #[test]
+    fn minimize_focused_window_moves_focus_to_previous_mru() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
+        assert!(manager.focus_window(second));
+
+        assert!(manager.toggle_minimize(second));
+        assert!(manager.window(second).unwrap().minimized);
+        assert!(!manager.window(second).unwrap().focused);
+        assert_eq!(manager.focused_id(), Some(third));
+
+        assert!(manager.toggle_minimize(second));
+        assert!(!manager.window(second).unwrap().minimized);
+        assert_eq!(manager.focused_id(), Some(second));
+        assert_ne!(manager.focused_id(), Some(first));
+    }
+
+    #[test]
+    fn alt_tab_walks_a_stable_mru_snapshot_until_alt_is_released() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
+        let fourth = manager.add_window(output, "kitty", "four").unwrap();
+        assert!(manager.focus_window(second));
+        assert!(manager.focus_window(fourth));
+        // MRU at Alt-down: fourth, second, third, first. Each focus updates
+        // live history, but traversal must keep walking the snapshot.
+        assert!(manager.alt_tab(1, FocusCycleScope::Workspace));
+        assert_eq!(manager.focused_id(), Some(second));
+        assert!(manager.alt_tab(1, FocusCycleScope::Workspace));
+        assert_eq!(manager.focused_id(), Some(third));
+        assert!(manager.alt_tab(1, FocusCycleScope::Workspace));
+        assert_eq!(manager.focused_id(), Some(first));
+        assert!(manager.alt_tab(-1, FocusCycleScope::Workspace));
+        assert_eq!(manager.focused_id(), Some(third));
+
+        manager.end_alt_tab();
+        assert!(manager.alt_tab(1, FocusCycleScope::Workspace));
+        assert_eq!(manager.focused_id(), Some(first));
     }
 
     #[test]
