@@ -51,3 +51,18 @@ es.gesture("4-finger swipe-right", "focus_workspace_prev")
 
 -- Quit
 es.bind("Super+Shift+Q", "quit")
+
+-- Titlebar colours from the wallpaper palette (e30s01, opt-in):
+-- point eswm at the Material palette file your shell generates
+-- (kit writes ~/.local/state/quickshell/kit/user/generated/colors.json;
+-- matugen users: your colors.json output path works too). eswm
+-- darkens its surface_container_high anchor into the focused bar
+-- (x0.70) and unfocused bar (x0.52), luminance-capped so light
+-- palettes still land in dark chrome, and re-reads the file on
+-- change — the same live inheritance kit gives GTK/KDE apps.
+-- When set, the palette wins over set_titlebar_color_* below.
+--es.dsp.set_titlebar_palette_path("~/.local/state/quickshell/kit/user/generated/colors.json")
+--es.dsp.set_titlebar_palette_focused_darkening(0.70)   -- 0.0..=1.0
+--es.dsp.set_titlebar_palette_unfocused_darkening(0.52) -- 0.0..=1.0
+--es.dsp.set_titlebar_color_focused(56, 58, 62, 255)    -- fallback colours when no palette is set
+--es.dsp.set_titlebar_color_unfocused(42, 44, 47, 255)

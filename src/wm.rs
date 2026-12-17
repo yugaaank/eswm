@@ -1208,6 +1208,17 @@ pub struct DecorationConfig {
     /// keeps the flat, completely opaque configured colour — the bar
     /// borrows the app's jacket only when asked to.
     pub titlebar_inherit_window: bool,
+    /// Wallpaper palette file the titlebar colours inherit from
+    /// (e30s01): kit's generated `colors.json` or any matugen-style
+    /// Material palette. `None` — the default — keeps the manual
+    /// `titlebar_color_*` values. When set, the watcher derives
+    /// darkened colours from this file and writes them into those
+    /// same fields, so the palette wins over manual setters.
+    pub titlebar_palette_path: Option<String>,
+    /// Anchor multiplier for the focused bar (e30s01), 0.0..=1.0.
+    pub titlebar_palette_focused_darkening: f32,
+    /// Anchor multiplier for the unfocused bar (e30s01), 0.0..=1.0.
+    pub titlebar_palette_unfocused_darkening: f32,
     /// Backdrop blur radius in px for eligible windows (e18s02).
     /// 0.0 = off (today's behavior). Eligibility: listed app_id, or
     /// inactive while `window_opacity_inactive < 1.0`.
@@ -1339,6 +1350,11 @@ impl DecorationConfig {
             window_opacity_active: 1.0,
             decoration_sheen: 0.2,
             titlebar_inherit_window: false,
+            titlebar_palette_path: None,
+            titlebar_palette_focused_darkening:
+                crate::titlebar_palette::DEFAULT_FOCUSED_DARKENING,
+            titlebar_palette_unfocused_darkening:
+                crate::titlebar_palette::DEFAULT_UNFOCUSED_DARKENING,
             backdrop_blur: 0.0,
             blur_app_ids: Vec::new(),
             glass_tint: [136, 153, 170, 0],

@@ -760,6 +760,9 @@ struct ConfigValues {
     window_opacity_inactive: Option<f64>,
     decoration_sheen: Option<f64>,
     titlebar_inherit_window: Option<bool>,
+    titlebar_palette_path: Option<String>,
+    titlebar_palette_focused_darkening: Option<f64>,
+    titlebar_palette_unfocused_darkening: Option<f64>,
     backdrop_blur: Option<f64>,
     blur_app_ids: Option<Vec<String>>,
     window_opacity_active: Option<f64>,
@@ -776,7 +779,9 @@ const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
-    "titlebar_color_unfocused", "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "glass", "glass_presets", "glass_apps", "glass_layers", "keymap",
+    "titlebar_color_unfocused", "titlebar_palette_path",
+    "titlebar_palette_focused_darkening", "titlebar_palette_unfocused_darkening",
+    "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "glass", "glass_presets", "glass_apps", "glass_layers", "keymap",
     "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
     "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
     "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
@@ -1252,6 +1257,11 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.window_opacity_active = config_number(table, "window_opacity_active")?;
     values.decoration_sheen = config_number(table, "decoration_sheen")?;
     values.titlebar_inherit_window = config_bool(table, "titlebar_inherit_window")?;
+    values.titlebar_palette_path = config_string(table, "titlebar_palette_path")?;
+    values.titlebar_palette_focused_darkening =
+        config_number(table, "titlebar_palette_focused_darkening")?;
+    values.titlebar_palette_unfocused_darkening =
+        config_number(table, "titlebar_palette_unfocused_darkening")?;
     values.backdrop_blur = config_number(table, "backdrop_blur")?;
     values.blur_app_ids = config_string_list(table, "blur_app_ids")?;
     if let Some(v) = values.backdrop_blur
@@ -1265,6 +1275,14 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         ("window_opacity_inactive", values.window_opacity_inactive),
         ("window_opacity_active", values.window_opacity_active),
         ("decoration_sheen", values.decoration_sheen),
+        (
+            "titlebar_palette_focused_darkening",
+            values.titlebar_palette_focused_darkening,
+        ),
+        (
+            "titlebar_palette_unfocused_darkening",
+            values.titlebar_palette_unfocused_darkening,
+        ),
     ] {
         if let Some(v) = value
             && !(0.0..=1.0).contains(&v)
@@ -1884,6 +1902,11 @@ fn apply_config_values(
         if let Some(v) = values.border_color_unfocused { dec.border_color_unfocused = v; }
         if let Some(v) = values.titlebar_color_focused { dec.titlebar_color_focused = v; }
         if let Some(v) = values.titlebar_color_unfocused { dec.titlebar_color_unfocused = v; }
+        if let Some(v) = values.titlebar_palette_path {
+            dec.titlebar_palette_path = if v.is_empty() { None } else { Some(v) };
+        }
+        if let Some(v) = values.titlebar_palette_focused_darkening { dec.titlebar_palette_focused_darkening = v as f32; }
+        if let Some(v) = values.titlebar_palette_unfocused_darkening { dec.titlebar_palette_unfocused_darkening = v as f32; }
         for (name, x, y) in values.output_positions {
             let _ = dec.set_output_position(&name, x, y);
         }
@@ -2998,6 +3021,69 @@ pub fn register_api(
         }
     })?;
     dsp_table.set("set_titlebar_color_unfocused", dsp_set_titlebar_color_unfocused)?;
+
+    // es.dsp.set_titlebar_palette_path(path) -> wallpaper palette file
+    // the titlebar colours inherit from (e30s01); "" clears the opt-in
+    // and hands the bars back to the manual colours.
+    let dsp_set_titlebar_palette_path = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, value: mlua::Value| -> Result<(), mlua::Error> {
+            // Matched by hand: mlua's String extraction happily coerces
+            // a Lua number to "42", and a palette at path 42 is a typo
+            // wearing a trench coat.
+            let path = match value {
+                mlua::Value::String(s) => s.to_str()?.to_string(),
+                other => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "titlebar_palette_path must be a string, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            decoration.borrow_mut().titlebar_palette_path =
+                if path.is_empty() { None } else { Some(path) };
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_titlebar_palette_path", dsp_set_titlebar_palette_path)?;
+
+    // es.dsp.set_titlebar_palette_focused_darkening(f) -> anchor
+    // multiplier for the focused bar, 0.0..=1.0 (e30s01).
+    let dsp_set_titlebar_palette_focused_darkening = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, value: f64| -> Result<(), mlua::Error> {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "titlebar_palette_focused_darkening must be within 0.0..=1.0, got {value}"
+                )));
+            }
+            decoration.borrow_mut().titlebar_palette_focused_darkening = value as f32;
+            Ok(())
+        }
+    })?;
+    dsp_table.set(
+        "set_titlebar_palette_focused_darkening",
+        dsp_set_titlebar_palette_focused_darkening,
+    )?;
+
+    // es.dsp.set_titlebar_palette_unfocused_darkening(f) -> anchor
+    // multiplier for the unfocused bar, 0.0..=1.0 (e30s01).
+    let dsp_set_titlebar_palette_unfocused_darkening = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, value: f64| -> Result<(), mlua::Error> {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "titlebar_palette_unfocused_darkening must be within 0.0..=1.0, got {value}"
+                )));
+            }
+            decoration.borrow_mut().titlebar_palette_unfocused_darkening = value as f32;
+            Ok(())
+        }
+    })?;
+    dsp_table.set(
+        "set_titlebar_palette_unfocused_darkening",
+        dsp_set_titlebar_palette_unfocused_darkening,
+    )?;
 
     // es.dsp.set_dock_height(n) -> dock bar height in px (0 = dock off)
     let dsp_set_dock_height = lua.create_function({
@@ -4531,6 +4617,86 @@ mod tests {
             "dsp setter takes a boolean"
         );
         assert!(decoration.borrow().titlebar_inherit_window);
+    }
+
+    #[test]
+    fn config_titlebar_palette_config_validates_and_applies() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        assert_eq!(decoration.borrow().titlebar_palette_path, None, "opt-in like the clone");
+        assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.70);
+        assert_eq!(decoration.borrow().titlebar_palette_unfocused_darkening, 0.52);
+
+        lua.load(
+            r#"es.config {
+                titlebar_palette_path = "~/colors.json",
+                titlebar_palette_focused_darkening = 0.6,
+                titlebar_palette_unfocused_darkening = 0.4,
+            }"#,
+        )
+        .exec()
+        .expect("palette keys must apply");
+        assert_eq!(
+            decoration.borrow().titlebar_palette_path.as_deref(),
+            Some("~/colors.json")
+        );
+        assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.6);
+        assert_eq!(decoration.borrow().titlebar_palette_unfocused_darkening, 0.4);
+
+        // Out-of-range darkening fails by key name and changes nothing.
+        let err = lua
+            .load(r#"es.config { titlebar_palette_focused_darkening = 1.5 }"#)
+            .exec()
+            .expect_err("darkening over 1.0 is a brightening, not a config");
+        assert!(
+            err.to_string().contains("titlebar_palette_focused_darkening"),
+            "error must name the key: {err}"
+        );
+        assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.6);
+
+        let err = lua
+            .load(r#"es.config { titlebar_palette_path = 42 }"#)
+            .exec()
+            .expect_err("the palette path is a string, not a number");
+        assert!(
+            err.to_string().contains("titlebar_palette_path"),
+            "error must name the key: {err}"
+        );
+        assert_eq!(
+            decoration.borrow().titlebar_palette_path.as_deref(),
+            Some("~/colors.json")
+        );
+
+        // DSP setters cover the same knobs; empty path clears opt-in.
+        lua.load(r#"es.dsp.set_titlebar_palette_path("/tmp/colors.json")"#)
+            .exec()
+            .expect("dsp palette path");
+        lua.load(r#"es.dsp.set_titlebar_palette_focused_darkening(0.8)"#)
+            .exec()
+            .expect("dsp focused darkening");
+        lua.load(r#"es.dsp.set_titlebar_palette_unfocused_darkening(0.5)"#)
+            .exec()
+            .expect("dsp unfocused darkening");
+        assert_eq!(
+            decoration.borrow().titlebar_palette_path.as_deref(),
+            Some("/tmp/colors.json")
+        );
+        assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.8);
+        assert_eq!(decoration.borrow().titlebar_palette_unfocused_darkening, 0.5);
+        assert!(
+            lua.load(r#"es.dsp.set_titlebar_palette_focused_darkening(2.0)"#)
+                .exec()
+                .is_err(),
+            "dsp setter enforces the same 0.0..=1.0 range"
+        );
+        assert!(
+            lua.load(r#"es.dsp.set_titlebar_palette_path(42)"#).exec().is_err(),
+            "dsp path setter takes a string"
+        );
+        assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.8);
+        lua.load(r#"es.dsp.set_titlebar_palette_path("")"#)
+            .exec()
+            .expect("empty path clears the opt-in");
+        assert_eq!(decoration.borrow().titlebar_palette_path, None);
     }
 
     #[test]

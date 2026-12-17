@@ -384,6 +384,7 @@ es.dsp.set_window_opacity_active(1.0)              -- focused window alpha; belo
 es.dsp.set_window_opacity_inactive(1.0)            -- unfocused window alpha; below 1 dims inactive windows
 es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders; 0 = flat (titlebars are flat regardless)
 es.dsp.set_titlebar_inherit_window(true)           -- opt-in clone of the window's top-row colours, blurred flat into dark chrome slightly lighter than black (default off)
+es.dsp.set_titlebar_palette_path("~/colors.json")  -- opt-in: inherit titlebar colours from a wallpaper palette file (kit's generated colors.json / any matugen Material palette), darkened into chrome; "" clears (default off)
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar with close/maximize/minimize buttons when > 0
 es.dsp.set_layout_mode("tiling")                   -- "tiling" or "floating"; default mode for new windows
 ```
@@ -402,7 +403,19 @@ darker and desaturated when unfocused, with the configured colours as
 fallback (first frame, see-through app tops). The sheen no longer
 applies to titlebars at all — no more white-to-black gradient strip.
 Border colours may carry alpha for translucency; titlebar colours
-always render opaque.
+always render opaque. Titlebars can also inherit the *wallpaper's*
+colours: set `titlebar_palette_path` (config key or
+`es.dsp.set_titlebar_palette_path`) to the palette file your shell
+generates — kit's
+`~/.local/state/quickshell/kit/user/generated/colors.json`, the same
+file kit exports to its GTK/KDE themes, or any matugen Material
+palette. eswm watches the file on the config-watch tick and derives
+both bars by darkening its `surface_container_high` anchor
+(`titlebar_palette_focused_darkening` default 0.70,
+`titlebar_palette_unfocused_darkening` default 0.52), with a
+luminance cap so light palettes still land in dark chrome. When a
+palette is set it wins over the manual titlebar colours; clear the
+path (`""`) to hand the bars back.
 
 Layer-shell surfaces (bars, panels) get the same shadow behind them, using
 the settings above — except namespaces on the skip list, whose visible shape

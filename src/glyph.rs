@@ -94,7 +94,7 @@ pub struct GlyphUniforms {
 /// Rec. 709 luma of an sRGB colour, 0..=1. Green carries most of perceived
 /// brightness, so a naive R+G+B average calls saturated blue "light" and paints
 /// near-invisible dark icons on it.
-fn luma(color: [u8; 4]) -> f32 {
+pub(crate) fn luma(color: [u8; 4]) -> f32 {
     0.2126 * (color[0] as f32 / 255.0)
         + 0.7152 * (color[1] as f32 / 255.0)
         + 0.0722 * (color[2] as f32 / 255.0)

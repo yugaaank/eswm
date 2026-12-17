@@ -29,6 +29,7 @@ mod image_capture;
 mod screen_capture;
 mod shadow;
 mod titlebar_clone;
+mod titlebar_palette;
 mod udev;
 mod wm;
 use control::EventKind;
@@ -1023,6 +1024,9 @@ impl State {
             // (apply_layout alone only pushes existing target_rects — the
             // rects themselves are stale until arrange recomputes them),
             // then push the new geometry to clients.
+            // e30s01: palette colours land before the sync below, so a
+            // reload never flashes manual colours over inherited ones.
+            self.apply_titlebar_palette();
             apply_decoration_to_wm(self);
             let output_ids: Vec<wm::OutputId> =
                 self.wm.outputs().map(|output| output.id).collect();
@@ -1102,6 +1106,9 @@ impl State {
             return;
         }
         self.config_last_poll = Some(now);
+        // e30s01: the titlebar palette watcher rides this heartbeat —
+        // same 500 ms cadence, same debounce family, no new timer.
+        self.poll_titlebar_palette_at(now);
         // e24s02: banners are temporary — a stale error must not squat
         // on screen forever just because nobody saved since.
         if let Some((_, raised)) = self.config_error
@@ -1136,6 +1143,118 @@ impl State {
                 }
                 queue_config_reloaded(self);
                 self.redraw_needed = true;
+            }
+        }
+    }
+
+    /// e30s01: the configured palette (path, focused darkening,
+    /// unfocused darkening), or `None` when inheritance is off.
+    fn titlebar_palette_config(&self) -> Option<(String, f32, f32)> {
+        let decoration = self.decoration.borrow();
+        decoration.titlebar_palette_path.as_ref().map(|path| {
+            (
+                path.clone(),
+                decoration.titlebar_palette_focused_darkening,
+                decoration.titlebar_palette_unfocused_darkening,
+            )
+        })
+    }
+
+    /// e30s01: one palette-watch tick on the config-watch heartbeat.
+    /// First adoption and signature changes (path or darkenings)
+    /// read immediately; file changes wait out the same 300 ms
+    /// quiet period as config saves, because the shell
+    /// truncates-and-rewrites colors.json mid-flight.
+    pub(crate) fn poll_titlebar_palette_at(&mut self, now: std::time::Instant) {
+        let Some((path, focused_darkening, unfocused_darkening)) =
+            self.titlebar_palette_config()
+        else {
+            self.titlebar_palette_change_since = None;
+            return;
+        };
+        let signature = (
+            path.clone(),
+            focused_darkening.to_bits(),
+            unfocused_darkening.to_bits(),
+        );
+        if self.titlebar_palette_applied.as_ref() == Some(&signature) {
+            let expanded = crate::titlebar_palette::expand_home(&path);
+            let cur = std::fs::metadata(&expanded).and_then(|m| m.modified()).ok();
+            if cur == self.titlebar_palette_mtime {
+                self.titlebar_palette_change_since = None;
+                return;
+            }
+            match config_watch_decision(
+                self.titlebar_palette_mtime,
+                cur,
+                self.titlebar_palette_change_since,
+                now,
+            ) {
+                ConfigWatch::NoChange => {
+                    self.titlebar_palette_change_since = None;
+                    return;
+                }
+                ConfigWatch::Pending => {
+                    if self.titlebar_palette_change_since.is_none() {
+                        self.titlebar_palette_change_since = Some(now);
+                    }
+                    return;
+                }
+                ConfigWatch::Reload => {}
+            }
+        }
+        self.apply_titlebar_palette();
+    }
+
+    /// e30s01: read the configured palette now and write the derived
+    /// colours into the decoration config (synced into the WM by
+    /// `apply_decoration_to_wm`). Shared by the watcher tick and the
+    /// config-reload success path. Failure keeps the running
+    /// colours and warns once per (path, mtime, signature).
+    pub(crate) fn apply_titlebar_palette(&mut self) {
+        let Some((path, focused_darkening, unfocused_darkening)) =
+            self.titlebar_palette_config()
+        else {
+            return;
+        };
+        let expanded = crate::titlebar_palette::expand_home(&path);
+        let cur = std::fs::metadata(&expanded).and_then(|m| m.modified()).ok();
+        match crate::titlebar_palette::read_titlebar_colors(
+            &expanded,
+            focused_darkening,
+            unfocused_darkening,
+        ) {
+            Some((focused, unfocused)) => {
+                {
+                    let mut decoration = self.decoration.borrow_mut();
+                    decoration.titlebar_color_focused = focused;
+                    decoration.titlebar_color_unfocused = unfocused;
+                }
+                self.titlebar_palette_mtime = cur;
+                self.titlebar_palette_applied = Some((
+                    path,
+                    focused_darkening.to_bits(),
+                    unfocused_darkening.to_bits(),
+                ));
+                self.titlebar_palette_change_since = None;
+                self.titlebar_palette_warned = None;
+                self.redraw_needed = true;
+            }
+            None => {
+                self.titlebar_palette_change_since = None;
+                let warned = (
+                    path,
+                    focused_darkening.to_bits(),
+                    unfocused_darkening.to_bits(),
+                    cur,
+                );
+                if self.titlebar_palette_warned.as_ref() != Some(&warned) {
+                    tracing::warn!(
+                        "titlebar palette {} yielded no colours; keeping current titlebar colours",
+                        expanded.display()
+                    );
+                    self.titlebar_palette_warned = Some(warned);
+                }
             }
         }
     }
@@ -2778,6 +2897,15 @@ pub(crate) struct State {
     pub config_watch_baselined: bool,
     pub config_last_poll: Option<std::time::Instant>,
     pub config_error: Option<(String, std::time::Instant)>,
+    // e30s01: palette watcher state, polled on the config-watch tick —
+    // last applied file mtime, quiet-period start, the applied
+    // (path, focused bits, unfocused bits) signature, and the last
+    // warned-about (path, mtime) so a broken palette warns once.
+    pub titlebar_palette_mtime: Option<std::time::SystemTime>,
+    pub titlebar_palette_change_since: Option<std::time::Instant>,
+    pub titlebar_palette_applied: Option<(String, u32, u32)>,
+    pub titlebar_palette_warned:
+        Option<(String, u32, u32, Option<std::time::SystemTime>)>,
     // Window decoration values mutated by Lua es.dsp.set_* and synced to wm each frame.
     pub decoration: Rc<RefCell<wm::DecorationConfig>>,
     // Dock entries (active + minimized windows on the active workspace), rebuilt
@@ -3063,6 +3191,10 @@ fn new_state(
         config_watch_baselined: false,
         config_last_poll: None,
         config_error: None,
+        titlebar_palette_mtime: None,
+        titlebar_palette_change_since: None,
+        titlebar_palette_applied: None,
+        titlebar_palette_warned: None,
         decoration: Rc::new(RefCell::new(wm::DecorationConfig::standard())),
         dock_entries: Arc::new(std::sync::Mutex::new(Vec::new())),
         input_config: Arc::new(std::sync::Mutex::new(lua_state::InputConfig::default())),
@@ -7033,6 +7165,72 @@ mod tests {
         state.poll_config_reload_at(t0 + Duration::from_millis(3600));
         assert_eq!(state.decoration.borrow().inner, 33, "fixed save must apply");
         assert!(state.config_error.is_none(), "successful reload clears the error");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // e30s01t5: the palette watcher adopts on first sight, leaves an
+    // unchanged file alone, applies a changed file only after the
+    // quiet period, and keeps the running colours through garbage
+    // (kit truncates colors.json mid-write; partial reads must not
+    // repaint the bars).
+    #[test]
+    fn titlebar_palette_poll_adopts_changes_and_survives_garbage() {
+        let mut state = clean_state();
+        let dir = std::env::temp_dir().join(format!(
+            "eswm-titlebar-palette-watch-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp palette dir");
+        let palette_path = dir.join("colors.json");
+        std::fs::write(&palette_path, r##"{ "surface_container_high": "#2A2A27" }"##)
+            .expect("write palette");
+        state.decoration.borrow_mut().titlebar_palette_path =
+            Some(palette_path.to_str().expect("utf8 temp path").to_string());
+
+        let t0 = Instant::now();
+        state.poll_titlebar_palette_at(t0);
+        assert_eq!(
+            state.decoration.borrow().titlebar_color_focused,
+            [29, 29, 27, 255],
+            "first sight adopts immediately — startup must not flash manual colours"
+        );
+        assert_eq!(state.decoration.borrow().titlebar_color_unfocused, [22, 22, 20, 255]);
+
+        // Unchanged file: a manual edit between polls survives (the
+        // palette re-asserts itself on adoption and on file change).
+        state.decoration.borrow_mut().titlebar_color_focused = [1, 2, 3, 255];
+        state.poll_titlebar_palette_at(t0 + Duration::from_millis(600));
+        assert_eq!(
+            state.decoration.borrow().titlebar_color_focused,
+            [1, 2, 3, 255],
+            "unchanged mtime is a no-op"
+        );
+
+        // Wallpaper change: pending first, applied once quiet.
+        std::thread::sleep(Duration::from_millis(5));
+        std::fs::write(&palette_path, r##"{ "surface_container_high": "#404040" }"##)
+            .expect("rewrite palette");
+        state.poll_titlebar_palette_at(t0 + Duration::from_millis(1200));
+        assert_eq!(
+            state.decoration.borrow().titlebar_color_focused,
+            [1, 2, 3, 255],
+            "mid-write sighting must wait out the quiet period"
+        );
+        state.poll_titlebar_palette_at(t0 + Duration::from_millis(1800));
+        assert_eq!(state.decoration.borrow().titlebar_color_focused, [45, 45, 45, 255]);
+        assert_eq!(state.decoration.borrow().titlebar_color_unfocused, [33, 33, 33, 255]);
+
+        // Garbage (truncated write): running colours survive.
+        std::thread::sleep(Duration::from_millis(5));
+        std::fs::write(&palette_path, "{half").expect("write garbage palette");
+        state.poll_titlebar_palette_at(t0 + Duration::from_millis(2400));
+        state.poll_titlebar_palette_at(t0 + Duration::from_millis(3000));
+        assert_eq!(
+            state.decoration.borrow().titlebar_color_focused,
+            [45, 45, 45, 255],
+            "unparseable palette keeps the colours already on screen"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
