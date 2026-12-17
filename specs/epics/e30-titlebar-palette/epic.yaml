@@ -1,0 +1,19 @@
+id: e30
+slug: titlebar-palette
+title: "Titlebar Palette Inheritance (wallpaper colours, darkened)"
+wsjf_rank: 29
+status: planned
+stories:
+  - e30s01
+description: |
+  Titlebars inherit colours from the wallpaper palette file the shell
+  generates (kit's generated/colors.json — the same file kit exports
+  to GTK/KDE themes in scripts/colors/export_app_themes.sh), the way
+  GTK and KDE apps inherit theirs. eswm watches the palette file on
+  the existing 500ms config-watch tick, derives focused/unfocused
+  titlebar colours by darkening the palette's surface_container_high
+  anchor (with a luminance cap so light palettes still land in dark
+  chrome), and writes them into the configured titlebar colours.
+  Opt-in via titlebar_palette_path; manual titlebar colour setters
+  remain the fallback and the no-palette default. Deferred: kit-side
+  push via esctl, border inheritance, per-output palettes.

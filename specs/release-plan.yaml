@@ -355,3 +355,18 @@ epics:
       single window (picker enumerates since e26) instead of
       falling back to the whole monitor. Deferred: pointer cursor
       metadata session (s02), own portal backend/dialog (COSMIC-style).
+
+  - id: e30
+    slug: titlebar-palette
+    title: "Titlebar Palette Inheritance (wallpaper colours, darkened)"
+    wsjf_rank: 29
+    status: planned
+    stories: [e30s01]
+    description: |
+      Titlebars inherit the shell's wallpaper palette (kit's
+      generated/colors.json — the same file kit exports to GTK/KDE
+      themes), darkened into chrome: focused anchor x0.70 capped at
+      0.32 luma, unfocused x0.52 capped at 0.24. Opt-in via
+      titlebar_palette_path, watched on the e24s01 500ms tick with a
+      300ms quiet period; manual titlebar colours stay the fallback.
+      Spec: specs/epics/e30-titlebar-palette/e30s01-titlebar-palette.md.

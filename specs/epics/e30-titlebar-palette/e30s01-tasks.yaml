@@ -1,0 +1,51 @@
+spec: specs/epics/e30-titlebar-palette/e30s01-titlebar-palette.md
+story_id: e30s01
+title: 'Titlebar palette inheritance — watch the shell palette file, derive dark chrome colours'
+bcps: 3
+status: in_progress
+tasks:
+  - id: e30s01t1
+    description: 'RED: titlebar_palette unit tests — anchor chain (snake+camel), darken math, luma caps on light palette, focused lighter than unfocused at defaults, invalid JSON / missing anchor None, ~/ expansion'
+    verify: cargo test --bin eswm titlebar_palette
+    status: passing
+    categories: [e30-titlebar-palette, palette-derivation, tdd-red]
+  - id: e30s01t2
+    description: 'GREEN: src/titlebar_palette.rs derivation + read, DecorationConfig palette fields (path None, darkenings 0.70/0.52)'
+    verify: 'cargo test --bin eswm titlebar_palette && cargo clippy --all-targets'
+    status: passing
+    categories: [e30-titlebar-palette, palette-derivation, tdd-green]
+  - id: e30s01t3
+    description: 'RED: lua config tests — titlebar_palette_path + darkening keys apply, out-of-range/wrong-type rejected naming the key changing nothing, dsp setters set and reject'
+    verify: cargo test --bin eswm titlebar_palette_config
+    status: passing
+    categories: [e30-titlebar-palette, lua-config, tdd-red]
+  - id: e30s01t4
+    description: 'GREEN: ConfigValues + CONFIG_KEYS + validate (0.0..=1.0) + apply lines, es.dsp.set_titlebar_palette_path / _focused_darkening / _unfocused_darkening setters'
+    verify: 'cargo test --bin eswm titlebar_palette_config && cargo clippy --all-targets'
+    status: passing
+    categories: [e30-titlebar-palette, lua-config, tdd-green]
+  - id: e30s01t5
+    description: 'RED: watcher tests — poll adopts temp palette file, unchanged mtime is a no-op, changed file applies after quiet period, garbage keeps old colours'
+    verify: cargo test --bin eswm titlebar_palette_poll
+    status: passing
+    categories: [e30-titlebar-palette, watcher, tdd-red]
+  - id: e30s01t6
+    description: 'GREEN: State palette watch fields + poll_titlebar_palette_at riding poll_config_reload_at tick, synchronous apply on config reload success before decoration sync'
+    verify: 'cargo test --bin eswm titlebar_palette && cargo clippy --all-targets'
+    status: passing
+    categories: [e30-titlebar-palette, watcher, tdd-green]
+  - id: e30s01t7
+    description: 'Docs: README + config.default.lua palette lines (kit path example); operator live config.lua backed up md5-verified then switched from manual (28,28,28) titlebar setters to the palette path'
+    verify: grep -q titlebar_palette_path README.md config.default.lua
+    status: passing
+    categories: [e30-titlebar-palette, docs]
+  - id: e30s01t8
+    description: 'Operator live-DRM UAT (spec section 18 row 5): wallpaper change recolors titlebars within ~1s, darker than app, focused lighter than unfocused, glyphs legible'
+    verify: 'verify-script: specs/epics/e30-titlebar-palette/e30s01-titlebar-palette.md §18'
+    status: failing
+    categories: [e30-titlebar-palette, uat]
+  - id: e30s01t9
+    description: 'Preflight: clippy (baseline warnings only) + full test suite + build green; ledgers (release-plan, execution-status, state) updated'
+    verify: 'cargo clippy --all-targets && cargo test && cargo build'
+    status: passing
+    categories: [e30-titlebar-palette, preflight]
