@@ -2,7 +2,7 @@ spec: specs/epics/e30-titlebar-palette/e30s01-titlebar-palette.md
 story_id: e30s01
 title: 'Titlebar palette inheritance — watch the shell palette file, derive dark chrome colours'
 bcps: 3
-status: in_progress
+status: completed
 tasks:
   - id: e30s01t1
     description: 'RED: titlebar_palette unit tests — anchor chain (snake+camel), darken math, luma caps on light palette, focused lighter than unfocused at defaults, invalid JSON / missing anchor None, ~/ expansion'
@@ -42,7 +42,7 @@ tasks:
   - id: e30s01t8
     description: 'Operator live-DRM UAT (spec section 18 row 5): wallpaper change recolors titlebars within ~1s, darker than app, focused lighter than unfocused, glyphs legible'
     verify: 'verify-script: specs/epics/e30-titlebar-palette/e30s01-titlebar-palette.md §18'
-    status: failing
+    status: passing
     categories: [e30-titlebar-palette, uat]
   - id: e30s01t9
     description: 'Preflight: clippy (baseline warnings only) + full test suite + build green; ledgers (release-plan, execution-status, state) updated'

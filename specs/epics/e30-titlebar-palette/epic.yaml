@@ -2,7 +2,7 @@ id: e30
 slug: titlebar-palette
 title: "Titlebar Palette Inheritance (wallpaper colours, darkened)"
 wsjf_rank: 29
-status: planned
+status: completed
 stories:
   - e30s01
 description: |
