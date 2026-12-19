@@ -138,8 +138,8 @@ pub struct GlassSettings {
     pub bevel: f64,
     /// Degrees clockwise from the top.
     pub bevel_angle: f64,
-    /// Layer-glass quad corner radius in px (windows take their frame
-    /// corners instead). 0 = square.
+    pub slab: bool,
+    /// Layer or slab window corner radius in logical pixels.
     pub corner_radius: f64,
 }
 
@@ -164,6 +164,7 @@ impl Default for GlassSettings {
             xray: false,
             bevel: 0.0,
             bevel_angle: 315.0,
+            slab: false,
             corner_radius: 0.0,
         }
     }
@@ -205,6 +206,7 @@ pub fn resolve_glass_preset(
         xray: config.glass_xray,
         bevel: config.glass_bevel as f64,
         bevel_angle: config.glass_bevel_angle as f64,
+        slab: false,
         corner_radius: 0.0,
     };
     let theme = config.glass_theme;
@@ -314,6 +316,9 @@ fn apply_glass_values(out: &mut GlassSettings, values: &crate::wm::GlassValues) 
     }
     if let Some(v) = values.bevel_angle {
         out.bevel_angle = v as f64;
+    }
+    if let Some(v) = values.slab {
+        out.slab = v;
     }
     if let Some(v) = values.corner_radius {
         out.corner_radius = v as f64;
@@ -852,7 +857,7 @@ const GLASS_VALUE_KEYS: &[&str] = &[
     "tint", "brightness", "contrast", "saturation", "vibrancy", "adaptive_dim",
     "adaptive_boost", "noise", "fresnel", "specular", "specular_angle", "chromatic",
     "refraction", "refraction_spread", "self_sample", "xray", "bevel", "bevel_angle",
-    "corner_radius",
+    "corner_radius", "slab",
 ];
 
 /// Optional glass values from one table (e22s03): theme variants and
@@ -898,6 +903,7 @@ fn parse_glass_values(
         refraction_spread: bounded("refraction_spread", 0.0, 1.0)?,
         self_sample: bounded("self_sample", 0.0, 1.0)?,
         xray: config_bool(table, "xray")?,
+        slab: config_bool(table, "slab")?,
         bevel: bounded("bevel", 0.0, 1.0)?,
         bevel_angle: {
             let a = config_number(table, "bevel_angle")?;

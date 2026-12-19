@@ -1540,8 +1540,8 @@ pub struct GlassValues {
     pub xray: Option<bool>,
     pub bevel: Option<f32>,
     pub bevel_angle: Option<f32>,
-    /// Quad corner radius in px (layer glass only; windows take their
-    /// frame corners). 0 = square corners.
+    pub slab: Option<bool>,
+    /// Layer or slab window corner radius in logical pixels.
     pub corner_radius: Option<f32>,
 }
 
