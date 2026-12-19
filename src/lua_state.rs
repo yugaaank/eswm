@@ -4425,6 +4425,69 @@ mod tests {
         assert_eq!(cfg.dock_height_for("HDMI-A-1"), 40, "invalid Lua left dock untouched");
     }
 
+    // e32s03t1: master orientation + dwindle keys parse, validate by name,
+    // and leave the previous config untouched on rejection.
+    #[test]
+    fn e32_lua_master_orientation_and_dwindle_ratio_config() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        lua.load(
+            r#"
+            es.config {
+                tiling_layout = "dwindle",
+                master_orientation = "right",
+                dwindle_split_ratio = 1.5,
+            }
+            "#,
+        )
+        .exec()
+        .expect("es.config e32 keys");
+        {
+            let cfg = decoration.borrow();
+            assert_eq!(cfg.tiling_layout, TilingLayout::Dwindle);
+            assert_eq!(cfg.master_orientation, MasterOrientation::Right);
+            assert!((cfg.dwindle_split_ratio - 1.5).abs() < f64::EPSILON);
+        }
+        // Bad orientation names the key and changes nothing.
+        let err = lua
+            .load(r#"es.config { master_orientation = "sideways" }"#)
+            .exec()
+            .expect_err("bad orientation must fail");
+        assert!(err.to_string().contains("master_orientation"), "{err}");
+        assert_eq!(decoration.borrow().master_orientation, MasterOrientation::Right);
+        // Out-of-range ratio names the key too.
+        let err = lua
+            .load(r#"es.config { dwindle_split_ratio = 4.0 }"#)
+            .exec()
+            .expect_err("ratio out of range must fail");
+        assert!(err.to_string().contains("dwindle_split_ratio"), "{err}");
+    }
+
+    #[test]
+    fn e32_lua_dsp_setters_and_general_layout() {
+        let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
+        lua.load(r#"es.dsp.set_master_orientation("top")"#).exec().expect("setter");
+        assert_eq!(decoration.borrow().master_orientation, MasterOrientation::Top);
+        lua.load(r#"es.dsp.set_dwindle_split_ratio(0.5)"#).exec().expect("setter");
+        assert!((decoration.borrow().dwindle_split_ratio - 0.5).abs() < f64::EPSILON);
+        lua.load(r#"es.dsp.set_tiling_layout("dwindle")"#).exec().expect("setter");
+        assert_eq!(decoration.borrow().tiling_layout, TilingLayout::Dwindle);
+        lua.load(r#"es.config { general = { layout = "dwindle" } }"#)
+            .exec()
+            .expect("general layout");
+        assert_eq!(decoration.borrow().tiling_layout, TilingLayout::Dwindle);
+        // Setter rejections name the bad value.
+        let err = lua
+            .load(r#"es.dsp.set_master_orientation("diagonal")"#)
+            .exec()
+            .expect_err("bad setter value must fail");
+        assert!(err.to_string().contains("diagonal"), "{err}");
+        let err = lua
+            .load(r#"es.dsp.set_dwindle_split_ratio(9.0)"#)
+            .exec()
+            .expect_err("bad ratio must fail");
+        assert!(err.to_string().contains("dwindle"), "{err}");
+    }
+
     // e09s04t1: `es.config{}` is a declarative call, not a bag of values.
     #[test]
     fn config_table_callable_applies_validated_values() {
