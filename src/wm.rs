@@ -3866,7 +3866,8 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{maximized_decoration, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
+    use super::{maximized_decoration, DwindleTree, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
+    use std::collections::BTreeMap;
     use crate::control::EventKind;
     use serde_json::{json, Value};
     use std::time::Duration;
@@ -4476,6 +4477,107 @@ mod tests {
         let stack_edge = TilingSplitEdge { axis: SplitAxis::Vertical, first: s1, second: s2 };
         assert!(manager.adjust_split(output, stack_edge, 100.0));
         assert!(manager.window(s1).unwrap().target_rect.width > w1);
+    }
+
+    // e32s02t1: dwindle tree ops — split the focused leaf along its long
+    // side, fall back to the last leaf, removal promotes the sibling
+    // (the tree equivalent of musical chairs: loser's seat goes to family).
+    #[test]
+    fn dwindle_tree_insert_splits_focused_leaf_by_aspect() {
+        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
+            (1, Rect { x: 0, y: 0, width: 1000, height: 500 }), // wide -> vertical split
+            (2, Rect { x: 0, y: 0, width: 500, height: 1000 }), // tall -> horizontal split
+        ]);
+        let tree = DwindleTree::Leaf(1).insert(2, Some(1), 0.5, &rects);
+        assert_eq!(tree.leaves(), vec![1, 2]);
+        match &tree {
+            DwindleTree::Split { axis, .. } => assert_eq!(*axis, SplitAxis::Vertical),
+            other => panic!("expected vertical split, got {other:?}"),
+        }
+        // Focused leaf 2 (tall) splits horizontally; new leaf goes second.
+        let tree = tree.insert(3, Some(2), 0.5, &rects);
+        assert_eq!(tree.leaves(), vec![1, 2, 3]);
+        match &tree {
+            DwindleTree::Split { second, .. } => match &**second {
+                DwindleTree::Split { axis, .. } => assert_eq!(*axis, SplitAxis::Horizontal),
+                other => panic!("expected horizontal sub-split, got {other:?}"),
+            },
+            other => panic!("expected split root, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dwindle_tree_remove_promotes_sibling_subtree() {
+        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
+            (1, Rect { x: 0, y: 0, width: 1000, height: 500 }),
+            (2, Rect { x: 0, y: 0, width: 500, height: 500 }),
+        ]);
+        let tree = DwindleTree::Leaf(1)
+            .insert(2, Some(1), 0.5, &rects)
+            .insert(3, Some(2), 0.5, &rects)
+            .insert(4, Some(3), 0.5, &rects);
+        // Remove leaf 2: its sibling subtree (3 split with 4) takes the slot.
+        let tree = tree.remove(2).expect("tree survives");
+        assert_eq!(tree.leaves(), vec![1, 3, 4]);
+        // Removing the last leaf empties the tree.
+        let tree = tree.remove(1).unwrap().remove(3).unwrap().remove(4);
+        assert!(tree.is_none());
+    }
+
+    #[test]
+    fn dwindle_tree_insert_falls_back_to_last_leaf() {
+        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
+            (7, Rect { x: 0, y: 0, width: 800, height: 400 }),
+        ]);
+        // Focused id not in tree (focus in transit) -> split the last leaf.
+        let tree = DwindleTree::Leaf(7).insert(8, Some(999), 0.5, &rects);
+        assert_eq!(tree.leaves(), vec![7, 8]);
+    }
+
+    // e32s02t3: dwindle arrange — rects tile the inner area, close promotes
+    // the sibling into the freed slot, float toggle drops the leaf.
+    #[test]
+    fn dwindle_arrange_tiles_and_promotes_on_close() {
+        let (mut manager, output) = manager();
+        manager.set_tiling_layout(TilingLayout::Dwindle);
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
+
+        // inner with outer/inner 0 and 2px borders: 1916x1076 at (2,2).
+        // 1st split (focused=first, wide) vertical even: 958 + 958.
+        // 2nd split (focused=second, tall 958x1076) horizontal even.
+        let r1 = manager.window(first).unwrap().target_rect;
+        let r2 = manager.window(second).unwrap().target_rect;
+        let r3 = manager.window(third).unwrap().target_rect;
+        assert_eq!((r1.x, r1.width, r1.height), (2, 958, 1076));
+        assert_eq!((r2.x, r2.width, r2.height), (960, 958, 538));
+        assert_eq!((r3.x, r3.width, r3.height), (960, 958, 538));
+        assert_eq!(r3.y, 540);
+
+        // Closing the middle window promotes its sibling to the full half.
+        assert!(manager.remove_window(second).is_some());
+        let r3 = manager.window(third).unwrap().target_rect;
+        assert_eq!((r3.x, r3.y, r3.width, r3.height), (960, 2, 958, 1076));
+    }
+
+    #[test]
+    fn dwindle_arrange_float_toggle_drops_and_reinserts_leaf() {
+        let (mut manager, output) = manager();
+        manager.set_tiling_layout(TilingLayout::Dwindle);
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        manager.focus_window(first);
+        manager.toggle_window_mode(first);
+        // First floats: second takes the whole inner rect.
+        let r2 = manager.window(second).unwrap().target_rect;
+        assert_eq!((r2.x, r2.y, r2.width, r2.height), (2, 2, 1916, 1076));
+        // Back to tiled: splits the focused/last leaf again.
+        manager.toggle_window_mode(first);
+        let r1 = manager.window(first).unwrap().target_rect;
+        let r2 = manager.window(second).unwrap().target_rect;
+        assert_eq!(r1.width + r2.width, 1916);
+        assert!(r1.width > 0 && r2.width > 0);
     }
 
     // e10s02t8: reset restores every split input on the output in one pass.
