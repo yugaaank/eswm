@@ -60,6 +60,24 @@ es.gesture { fingers = 3, direction = "swipe", mods = "Super", action = "move" }
 es.gesture { fingers = 3, direction = "swipe", mods = "Super+Shift", action = "resize" }
 es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_zoom", mode = "live" }
 
+-- Layout actions (e32s04-s06). Harmless no-ops when the current layout
+-- does not support them — binds never leak to the focused client.
+-- Master ratio (mfact) and orientation edge:
+es.bind("Super+period", "increase_master_ratio")
+es.bind("Super+comma", "decrease_master_ratio")
+es.bind("Super+Alt+period", "cycle_master_orientation_next")
+es.bind("Super+Alt+comma", "cycle_master_orientation_prev")
+-- Multiple masters share the master area:
+es.bind("Super+Alt+M", "add_master")
+es.bind("Super+Alt+Shift+M", "remove_master")
+-- Dwindle split ops (no-ops outside the dwindle layout):
+es.bind("Super+Alt+T", "dwindle_toggle_split")
+es.bind("Super+Alt+S", "dwindle_swap_split")
+es.bind("Super+Alt+equal", "dwindle_split_increase")
+es.bind("Super+Alt+minus", "dwindle_split_decrease")
+es.bind("Super+Alt+H", "dwindle_preselect", 1) -- next split horizontal
+es.bind("Super+Alt+V", "dwindle_preselect", 0) -- next split vertical
+
 -- Quit
 es.bind("Super+Shift+Q", "quit")
 
