@@ -10,12 +10,18 @@ neighbour in that direction. Bind actions `focus_left`, `focus_right`,
 ## Algorithm
 
 From the focused window's `target_rect`, consider the arranged tiled
-windows on its output. A candidate must lie in the requested direction
-(edge-to-edge, allowing the gap/border tolerance) and overlap the
-focused rect on the orthogonal axis. Score: primary-axis edge distance
-first, then orthogonal centre distance. No candidate → no-op (no wrap,
-Hyprland-style). Works identically across layouts since it reads
-arranged rects, not layout internals.
+windows on its output, following Hyprland's `WindowQuery::inDirection`
+bbox method: a candidate must be adjacent along the movement axis
+(touching within 2px, gapped on the correct side, or overlapping by at
+most half of the smaller window while never fully containing the
+current one) and share more than 1px on the orthogonal axis. The winner
+is the largest orthogonal intersection, first in window order on ties.
+
+Deviation by operator decision (2026-12-19): at an edge the focus
+wraps to the far side (Up from the topmost goes to the bottom-most,
+preferring orthogonal alignment), so every arrow always moves.
+Works identically across layouts since it reads arranged rects, not
+layout internals.
 
 Default binds in `config.default.lua`: `Super+Left/Right/Up/Down`.
 
@@ -26,5 +32,6 @@ focus.
 
 1. Master, 3 windows: focus master → `Super+Right` lands on top stack;
    `Super+Down` → bottom stack; `Super+Left` → back to master.
-2. Edge direction (e.g. `Super+Up` on top stack) does nothing.
+2. Edge direction wraps: `Super+Up` on the topmost window lands on the
+   bottom-most, `Super+Left` on the master lands in the stack column.
 3. Dwindle 2×2: arrows traverse the grid both axes.

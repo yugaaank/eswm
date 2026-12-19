@@ -4195,9 +4195,18 @@ impl WindowManager {
     }
 
     /// Move focus to the next/previous window of the active workspace.
-    /// e32s07: move focus to the nearest arranged neighbour in `dir`
-    /// (Hyprland `movefocus`). Overlapping candidates on the orthogonal
-    /// axis win; edge distance breaks ties; no wrap at screen edges.
+    /// e32s07: move focus in `dir` (Hyprland `movefocus`).
+    ///
+    /// Scoring follows Hyprland's `WindowQuery::inDirection` bbox method:
+    /// a candidate must be adjacent along the movement axis (touching
+    /// within 2px, or overlapping by at most half of the smaller window,
+    /// never fully containing the current one) and share more than one
+    /// pixel on the orthogonal axis. The winner is the largest orthogonal
+    /// intersection, first in window order on ties.
+    ///
+    /// Deviation by operator decision (2026-12-19): at an edge the focus
+    /// *wraps* to the far side instead of dead-ending, so every arrow
+    /// always moves somewhere.
     pub fn focus_direction(&mut self, dir: Direction) -> bool {
         let Some(current_id) = self.focused else {
             return false;
@@ -4216,10 +4225,32 @@ impl WindowManager {
         }
         let cur_right = current.x + current.width as i32;
         let cur_bottom = current.y + current.height as i32;
-        let cur_cx = current.x + current.width as i32 / 2;
-        let cur_cy = current.y + current.height as i32 / 2;
-        // (primary edge distance, orthogonal centre distance, overlaps)
-        let mut best: Option<(i32, i32, bool, WindowId)> = None;
+
+        // Hyprland isAdjacent: `a` is the near side of the searched-from box,
+        // `b` the far side of the candidate along the movement axis.
+        fn adjacent(a_min: i32, a_max: i32, b_min: i32, b_max: i32) -> bool {
+            const STICK: i32 = 2;
+            const MAX_OVERLAP_RATIO: f64 = 0.5;
+            let delta = a_min - b_max;
+            if delta.abs() < STICK {
+                return true;
+            }
+            if delta >= STICK {
+                // Candidate is fully beyond with a gap: still adjacent as
+                // long as it is on the correct side (gaps must not orphan).
+                return true;
+            }
+            // Overlapping: reject full containment, cap at half the smaller.
+            let overlap = -delta;
+            let size_a = a_max - a_min;
+            let size_b = b_max - b_min;
+            if (b_min <= a_min && b_max >= a_max) || (a_min <= b_min && a_max >= b_max) {
+                return false;
+            }
+            (overlap as f64) <= (size_a.min(size_b) as f64) * MAX_OVERLAP_RATIO
+        }
+
+        let mut best: Option<(i32, WindowId)> = None;
         for id in self.arranged_tiled_ids(output) {
             if id == current_id {
                 continue;
@@ -4232,47 +4263,73 @@ impl WindowManager {
             }
             let right = rect.x + rect.width as i32;
             let bottom = rect.y + rect.height as i32;
-            // 2px tolerance: border/gap rounding must not orphan a neighbour.
-            let (primary, overlaps, orth) = match dir {
+            // Argument roles match Hyprland: `a` is the near side of the
+            // box being searched from, `b` the far side of the candidate.
+            let (is_adjacent, intersect) = match dir {
                 Direction::Right => (
-                    rect.x - cur_right,
-                    rect.y < cur_bottom && bottom > current.y,
-                    (rect.y + rect.height as i32 / 2 - cur_cy).abs(),
+                    adjacent(rect.x, right, current.x, cur_right),
+                    cur_bottom.min(bottom) - current.y.max(rect.y),
                 ),
                 Direction::Left => (
-                    current.x - right,
-                    rect.y < cur_bottom && bottom > current.y,
-                    (rect.y + rect.height as i32 / 2 - cur_cy).abs(),
+                    adjacent(current.x, cur_right, rect.x, right),
+                    cur_bottom.min(bottom) - current.y.max(rect.y),
                 ),
                 Direction::Down => (
-                    rect.y - cur_bottom,
-                    rect.x < cur_right && right > current.x,
-                    (rect.x + rect.width as i32 / 2 - cur_cx).abs(),
+                    adjacent(rect.y, bottom, current.y, cur_bottom),
+                    cur_right.min(right) - current.x.max(rect.x),
                 ),
                 Direction::Up => (
-                    current.y - bottom,
-                    rect.x < cur_right && right > current.x,
-                    (rect.x + rect.width as i32 / 2 - cur_cx).abs(),
+                    adjacent(current.y, cur_bottom, rect.y, bottom),
+                    cur_right.min(right) - current.x.max(rect.x),
                 ),
             };
-            if primary < -2 {
+            if !is_adjacent || intersect <= 1 {
                 continue;
             }
-            let candidate = (primary.max(-2), orth, overlaps, id);
-            let better = match best {
-                None => true,
-                Some((bp, bo, bov, _)) => {
-                    // Overlapping tier always beats non-overlapping.
-                    (candidate.2, std::cmp::Reverse(candidate.0), std::cmp::Reverse(candidate.1))
-                        > (bov, std::cmp::Reverse(bp), std::cmp::Reverse(bo))
-                }
-            };
-            if better {
-                best = Some(candidate);
+            if best.is_none_or(|(best_intersect, _)| intersect > best_intersect) {
+                best = Some((intersect, id));
             }
         }
-        let Some((_, _, _, target)) = best else {
-            return false;
+
+        // Wrap: nothing ahead, so take the far side along the direction,
+        // preferring candidates that still line up on the orthogonal axis.
+        let target = match best {
+            Some((_, id)) => id,
+            None => {
+                let mut wrapped: Option<(i32, i32, WindowId)> = None;
+                for id in self.arranged_tiled_ids(output) {
+                    if id == current_id {
+                        continue;
+                    }
+                    let Some(rect) = self.windows.get(&id).map(|w| w.target_rect) else {
+                        continue;
+                    };
+                    if rect.width == 0 || rect.height == 0 {
+                        continue;
+                    }
+                    let right = rect.x + rect.width as i32;
+                    let bottom = rect.y + rect.height as i32;
+                    let (far, intersect) = match dir {
+                        Direction::Up => (bottom, cur_right.min(right) - current.x.max(rect.x)),
+                        Direction::Down => (-rect.y, cur_right.min(right) - current.x.max(rect.x)),
+                        Direction::Left => (right, cur_bottom.min(bottom) - current.y.max(rect.y)),
+                        Direction::Right => (-rect.x, cur_bottom.min(bottom) - current.y.max(rect.y)),
+                    };
+                    let better = match wrapped {
+                        None => true,
+                        Some((far_best, intersect_best, _)) => {
+                            (far, intersect) > (far_best, intersect_best)
+                        }
+                    };
+                    if better {
+                        wrapped = Some((far, intersect, id));
+                    }
+                }
+                match wrapped {
+                    Some((_, _, id)) => id,
+                    None => return false,
+                }
+            }
         };
         self.focus_window(target)
     }
