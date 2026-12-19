@@ -8815,6 +8815,37 @@ mod tests {
             assert!(state.redraw_needed);
         }
     }
+    // e32s04t5: the 8 layout actions route through execute_action; percent
+    // arg scales the step, default step is 0.05.
+    #[test]
+    fn layout_actions_dispatch_through_execute_action() {
+        let display = wayland_server::Display::<State>::new().unwrap();
+        let mut state = crate::new_state("test", &display.handle(), true);
+        let output = state
+            .wm
+            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let master = state.wm.add_window(output, "kitty", "one").unwrap();
+        let _stack = state.wm.add_window(output, "kitty", "two").unwrap();
+        let before = state.wm.window(master).unwrap().target_rect.width;
+        let result = execute_action(&mut state, "increase_master_ratio", None, &None, &None);
+        assert!(matches!(result, FilterResult::Intercept(())));
+        assert!(state.wm.window(master).unwrap().target_rect.width > before);
+        // Percent arg: +20 -> +0.20 share.
+        let mid = state.wm.window(master).unwrap().target_rect.width;
+        let _ = execute_action(&mut state, "increase_master_ratio", Some(20), &None, &None);
+        assert!(state.wm.window(master).unwrap().target_rect.width > mid);
+        let _ = execute_action(&mut state, "cycle_master_orientation_next", None, &None, &None);
+        assert_eq!(
+            state.wm.outputs().find(|o| o.id == output).unwrap().master_orientation,
+            wm::MasterOrientation::Right
+        );
+        // Dwindle ops: no tree under master layout is a clean no-op intercept.
+        for action in ["dwindle_toggle_split", "dwindle_swap_split", "dwindle_split_increase", "dwindle_split_decrease"] {
+            let result = execute_action(&mut state, action, None, &None, &None);
+            assert!(matches!(result, FilterResult::Intercept(())), "{action}");
+        }
+    }
+
     use smithay::backend::allocator::Format;
 
     // e09s02t4 — a configured origin beats auto placement, and the first

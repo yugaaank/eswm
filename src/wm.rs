@@ -4882,6 +4882,96 @@ mod tests {
         assert!(r1.width > 0 && r2.width > 0);
     }
 
+    // e32s04t1: dwindle split ops act on the focused leaf's immediate
+    // parent only — Hyprland's togglesplit/swapsplit/splitratio semantics,
+    // because rotating the whole tree would punish bystanders.
+    #[test]
+    fn layout_actions_tree_ops_hit_immediate_parent_only() {
+        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
+            (1, Rect { x: 0, y: 0, width: 1000, height: 500 }),
+            (3, Rect { x: 0, y: 0, width: 500, height: 1000 }),
+        ]);
+        // Tree: V[1, H[2, 3]] — leaf 3's parent is the inner H split.
+        let mut tree = DwindleTree::Leaf(1)
+            .insert(2, Some(1), 0.5, &rects)
+            .insert(3, Some(2), 0.5, &rects);
+        assert!(tree.toggle_split(3));
+        match &tree {
+            DwindleTree::Split { axis, second, .. } => {
+                assert_eq!(*axis, SplitAxis::Vertical, "outer split untouched");
+                match &**second {
+                    DwindleTree::Split { axis, .. } => assert_eq!(*axis, SplitAxis::Vertical),
+                    other => panic!("inner split expected, got {other:?}"),
+                }
+            }
+            other => panic!("split root expected, got {other:?}"),
+        }
+        // Swap leaf 3's parent children: [2,3] -> [3,2] inside.
+        assert!(tree.swap_split(3));
+        assert_eq!(tree.leaves(), vec![1, 3, 2]);
+        // Share adjust clamps at the floor.
+        assert!(tree.adjust_share(3, 10.0));
+        match &tree {
+            DwindleTree::Split { second, .. } => match &**second {
+                DwindleTree::Split { share, .. } => assert!((*share - 0.95).abs() < f64::EPSILON),
+                other => panic!("inner split expected, got {other:?}"),
+            },
+            other => panic!("split root expected, got {other:?}"),
+        }
+        // Root leaf has no parent: all ops refuse.
+        let mut single = DwindleTree::Leaf(9);
+        assert!(!single.toggle_split(9));
+        assert!(!single.swap_split(9));
+        assert!(!single.adjust_share(9, 0.1));
+    }
+
+    #[test]
+    fn layout_actions_tree_focused_ops_arrange() {
+        let (mut manager, output) = manager();
+        manager.set_tiling_layout(TilingLayout::Dwindle);
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        // Focused is `second`; toggling its parent split rotates the pair
+        // from side-by-side to stacked.
+        assert!(manager.toggle_focused_split());
+        let r1 = manager.window(first).unwrap().target_rect;
+        let r2 = manager.window(second).unwrap().target_rect;
+        assert_eq!(r1.width, r2.width);
+        assert!(r2.y > r1.y, "second window moved below first after togglesplit");
+        assert!(manager.swap_focused_split());
+        let r2 = manager.window(second).unwrap().target_rect;
+        assert_eq!(r2.y, 2, "swapsplit moved focused window to the first slot");
+    }
+
+    // e32s04t3: relative master ratio + orientation cycle on focused output.
+    #[test]
+    fn layout_actions_master_ratio_and_orientation_cycle() {
+        let (mut manager, output) = manager();
+        let master = manager.add_window(output, "kitty", "one").unwrap();
+        let _stack = manager.add_window(output, "kitty", "two").unwrap();
+        let before = manager.window(master).unwrap().target_rect.width;
+        assert!(manager.adjust_master_ratio(0.1));
+        assert!(manager.window(master).unwrap().target_rect.width > before);
+        // Clamp survives a violent delta.
+        assert!(manager.adjust_master_ratio(10.0));
+        assert!(manager.window(master).unwrap().target_rect.width <= 1916);
+        // Cycle: Left -> Right -> Top -> Bottom -> Left, prev wraps back.
+        for expected in [
+            MasterOrientation::Right,
+            MasterOrientation::Top,
+            MasterOrientation::Bottom,
+            MasterOrientation::Left,
+        ] {
+            assert!(manager.cycle_master_orientation(1));
+            assert_eq!(manager.outputs.get(&output).unwrap().master_orientation, expected);
+        }
+        assert!(manager.cycle_master_orientation(-1));
+        assert_eq!(
+            manager.outputs.get(&output).unwrap().master_orientation,
+            MasterOrientation::Bottom
+        );
+    }
+
     // e10s02t8: reset restores every split input on the output in one pass.
     #[test]
     fn reset_tiling_splits_restores_defaults() {

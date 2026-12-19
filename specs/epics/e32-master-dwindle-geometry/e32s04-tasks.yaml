@@ -1,0 +1,46 @@
+spec: specs/epics/e32-master-dwindle-geometry/e32s04-layout-actions.md
+story_id: e32s04
+title: 'Layout actions — mfact, orientation cycle, dwindle split ops'
+bcps: 5
+status: in_progress
+tasks:
+  - id: e32s04t1
+    description: 'RED: wm tests — tree toggle_split flips only immediate parent axis, swap_split swaps parent children, adjust_share clamps; WM focused ops arrange'
+    verify: cargo test --bin eswm layout_actions_tree
+    status: failing
+    categories: [e32-master-dwindle-geometry, layout-actions, dwindle-tree, tdd-red]
+  - id: e32s04t2
+    description: 'GREEN: DwindleTree toggle_split/swap_split/adjust_share + WindowManager focused ops (toggle/swap/adjust focused split) arranging focused output'
+    verify: 'cargo test --bin eswm layout_actions_tree && cargo clippy --all-targets'
+    status: failing
+    categories: [e32-master-dwindle-geometry, layout-actions, dwindle-tree, tdd-green]
+  - id: e32s04t3
+    description: 'RED: wm tests — adjust_master_ratio relative+clamped, cycle_master_orientation next/prev wraps L->R->T->B'
+    verify: cargo test --bin eswm layout_actions_master
+    status: failing
+    categories: [e32-master-dwindle-geometry, layout-actions, master, tdd-red]
+  - id: e32s04t4
+    description: 'GREEN: WindowManager::adjust_master_ratio + cycle_master_orientation on focused output'
+    verify: 'cargo test --bin eswm layout_actions_master && cargo clippy --all-targets'
+    status: failing
+    categories: [e32-master-dwindle-geometry, layout-actions, master, tdd-green]
+  - id: e32s04t5
+    description: 'RED: udev dispatch test — 8 new action names route through execute_action (percent arg step, default 0.05)'
+    verify: cargo test --bin eswm layout_actions_dispatch
+    status: failing
+    categories: [e32-master-dwindle-geometry, layout-actions, dispatch, tdd-red]
+  - id: e32s04t6
+    description: 'GREEN: execute_action arms for the 8 actions; README/config.example bind examples'
+    verify: 'cargo test --bin eswm layout_actions && cargo clippy --all-targets && grep -q increase_master_ratio README.md'
+    status: failing
+    categories: [e32-master-dwindle-geometry, layout-actions, dispatch, tdd-green]
+  - id: e32s04t7
+    description: 'Preflight: clippy (baseline only) + full suite + build green; ledgers updated'
+    verify: 'cargo clippy --all-targets && cargo test && cargo build'
+    status: failing
+    categories: [e32-master-dwindle-geometry, preflight]
+  - id: e32s04t8
+    description: 'Operator live-DRM UAT (§18): postpone per operator 2026-12-19'
+    verify: 'verify-script: specs/epics/e32-master-dwindle-geometry/e32s04-layout-actions.md §18'
+    status: failing
+    categories: [e32-master-dwindle-geometry, uat]
