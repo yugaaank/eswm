@@ -865,6 +865,15 @@ mod tests {
     }
 
     #[test]
+    fn window_base_rejects_shared_scene_with_clients() {
+        let mut key = BackdropKey::default();
+        assert!(!key.requires_layers_only(false));
+        assert!(key.requires_layers_only(true));
+        key.windows.push((2, 1, 0, 0, 900, 600));
+        assert!(key.requires_layers_only(false));
+    }
+
+    #[test]
     fn blur_rects_skip_undamaged_regions() {
         // The cache contract (e18s02t4): identical keys reuse the
         // snapshot — no re-render, no alloc, no fence. Any commit or
