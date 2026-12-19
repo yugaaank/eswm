@@ -11,3 +11,11 @@ border, shadow and glass. Keep plain frost and client pixels unchanged.
 
 Verify Lua inheritance and validation, pane geometry and offscreen GLES
 with a pixel ramp, followed by preflight and a release build.
+
+## Separate edge detail
+
+For refractive slab windows, use the original capture from the same cache
+as the frost. Lightly filter it at refracted coordinates and blend into
+the frost through the bezel. Keep all interior, layer, and non-slab paths
+unchanged. Do not add a capture or a full-output pass. Check a striped
+source against flat frost in offscreen GLES, including alpha and fallback.

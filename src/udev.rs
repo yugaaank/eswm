@@ -5859,9 +5859,8 @@ impl State {
 
     /// BUG-2026-12-07-GLASS-XRAY-LOOK: refresh (or reuse) one
     /// window's private backdrop — the below-stack snapshot
-    /// excluding the window itself, blurred with the same two
-    /// shared passes. Returns the texture to sample plus the
-    /// per-window tap radius (0.0 when the pre-blurred pair hit).
+    /// excluding the window itself. Return frost and its matching raw
+    /// source together so an overlapping lens never sees through a window.
     #[allow(clippy::too_many_arguments)]
     fn refresh_per_window_backdrop(
         backdrops: &mut HashMap<wm::WindowId, PerWindowBackdrop>,
@@ -5874,7 +5873,7 @@ impl State {
         deco_scale: f64,
         out_size: Size<i32, Physical>,
         backdrop_blur: f32,
-    ) -> Option<(GlesTexture, f32)> {
+    ) -> Option<(GlesTexture, f32, Option<GlesTexture>)> {
         let mut key = crate::backdrop::BackdropKey::default();
         for t in placed.iter().filter(|t| below_ids.contains(&t.3)) {
             let commit = wm
@@ -5943,9 +5942,9 @@ impl State {
         if entry.blurred_key == key
             && let Some(tex) = entry.blur_texture.clone()
         {
-            Some((tex, 0.0))
+            Some((tex, 0.0, entry.texture.clone()))
         } else {
-            entry.texture.clone().map(|tex| (tex, backdrop_blur))
+            entry.texture.clone().map(|tex| (tex, backdrop_blur, None))
         }
     }
 
@@ -7914,18 +7913,23 @@ impl State {
                     .outer;
                     // e22s04: xray windows sample the layers-only
                     // snapshot; everyone else the shared one.
-                    let (mut window_tex, mut window_radius) = if udev
+                    let (mut window_tex, mut window_radius, mut edge_tex) = if udev
                         .backdrop_key.requires_layers_only(glass_settings.xray)
                     {
                         if udev.backdrop_xray_blurred_key == frame_xray_key
                             && let Some(tex) = udev.backdrop_xray_blur_texture.clone()
                         {
-                            (Some(tex), 0.0)
+                            (Some(tex), 0.0, udev.backdrop_xray_texture.clone())
                         } else {
-                            (udev.backdrop_xray_texture.clone(), backdrop_blur)
+                            (udev.backdrop_xray_texture.clone(), backdrop_blur, None)
                         }
                     } else {
-                        (backdrop_texture.clone(), composite_blur_radius)
+                        let raw = if composite_blur_radius == 0.0 {
+                            udev.backdrop_texture.clone()
+                        } else {
+                            None
+                        };
+                        (backdrop_texture.clone(), composite_blur_radius, raw)
                     };
                     // BUG-2026-12-07-GLASS-XRAY-LOOK: a window
                     // overlapping another gets a private backdrop
@@ -7937,7 +7941,7 @@ impl State {
                             overlapping_below_windows(&window_stack, *id, titlebar_height);
                         if !below_ids.is_empty()
                             && let Some(out_size) = mode_size
-                            && let Some((tex, radius)) = Self::refresh_per_window_backdrop(
+                            && let Some((tex, radius, raw)) = Self::refresh_per_window_backdrop(
                                 &mut udev.per_window_backdrops,
                                 &self.wm,
                                 &mut renderer,
@@ -7952,10 +7956,12 @@ impl State {
                         {
                             window_tex = Some(tex);
                             window_radius = radius;
+                            edge_tex = raw;
                         }
                     }
                     if let Some(backdrop_tex) = window_tex {
                         use smithay::backend::renderer::Texture;
+                        let frost_size = (backdrop_tex.width(), backdrop_tex.height());
                         let snapshot_scale = [
                             win_size.w as f32 / (ds as f32 * backdrop_tex.width().max(1) as f32),
                             win_size.h as f32 / (ds as f32 * backdrop_tex.height().max(1) as f32),
@@ -8042,7 +8048,8 @@ impl State {
                             &glass_settings,
                         ).with_source_scale(snapshot_scale)
                             .with_optics(pointer_location, deco_scale, optics)
-                            .with_slab(&glass_settings, deco_scale, None);
+                            .with_slab(&glass_settings, deco_scale, None)
+                            .with_edge_detail(&glass_settings, frost_size, edge_tex.as_ref());
                         elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }
                 }

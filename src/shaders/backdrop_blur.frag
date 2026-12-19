@@ -52,6 +52,8 @@ uniform vec2 bevel_dir;
 // rendered alpha, mask_blur_tex the cached interior distance field. Coverage
 // and rim then follow the painted shape, not this rect.
 uniform sampler2D mask_tex;
+uniform sampler2D edge_tex;
+uniform int edge_detail;
 uniform sampler2D mask_blur_tex;
 uniform int use_mask;
 uniform vec2 mask_size;
@@ -135,7 +137,18 @@ vec4 blur_sample(vec2 uv) {
 
 // A small disk over the cached backdrop softens masked controls. Rotate
 // successive sample vectors to avoid a regular grid on thin wallpaper lines.
-vec4 pane_sample(vec2 uv, vec2 pad, vec2 texel) {
+vec4 pane_sample(vec2 uv, vec2 pad, vec2 texel, float clarity) {
+    if (clarity > 0.0) {
+        // Frost makes a fine interior but a terrible magnifying glass.
+        // Lightly filter the original scene at the bent ray, not at the
+        // unshifted window pixel. Keep the blend premultiplied.
+        vec2 p = clamp(uv, pad, 1.0 - pad);
+        vec2 d = texel * min(slab.z, 1.5);
+        vec2 cross_d = vec2(d.x, -d.y);
+        vec4 detail = texture2D(edge_tex, p + d) + texture2D(edge_tex, p - d)
+                    + texture2D(edge_tex, p + cross_d) + texture2D(edge_tex, p - cross_d);
+        return mix(texture2D(tex, p), detail * 0.25, clarity);
+    }
     if (slab.z == 0.0 || use_mask != 1 || blur_step.x > 0.0)
         return blur_sample(clamp(uv, pad, 1.0 - pad));
     vec4 sum = vec4(0.0);
@@ -258,18 +271,21 @@ void main() {
     // and spectral separation independent of this interior displacement.
     vec2 uv = v_coords + offset;
     uv.y += (slab.x - coords.y) * slab.w * texel.y;
-    vec4 color = pane_sample(uv, pad, texel);
+    float clarity = edge_detail == 1
+        ? 0.88 * window_lens * (1.0 - smoothstep(0.12, 1.0, depth))
+        : 0.0;
+    vec4 color = pane_sample(uv, pad, texel, clarity);
     if (color.a <= 0.0) discard;
     color.rgb /= color.a;
     float dispersion = min(chromatic_aberration * (slab_active ? 1.0 : optics.y), 0.5) * refraction_strength;
     if (dispersion > 0.001 && length(ray.xy) * thickness >= 0.5 * max(-ray.z, 0.30)) {
         vec2 split = offset * dispersion;
-        vec3 red = straight_rgb(pane_sample(uv - split, pad, texel));
-        vec3 blue = straight_rgb(pane_sample(uv + split, pad, texel));
+        vec3 red = straight_rgb(pane_sample(uv - split, pad, texel, clarity));
+        vec3 blue = straight_rgb(pane_sample(uv + split, pad, texel, clarity));
         color.rb = vec2(red.r, blue.b);
         if (slab_active && use_mask == 0) {
-            vec3 a = straight_rgb(pane_sample(uv - split * 0.5, pad, texel));
-            vec3 b = straight_rgb(pane_sample(uv + split * 0.5, pad, texel));
+            vec3 a = straight_rgb(pane_sample(uv - split * 0.5, pad, texel, clarity));
+            vec3 b = straight_rgb(pane_sample(uv + split * 0.5, pad, texel, clarity));
             color.rgb = 0.5 * (color.rgb + vec3(a.r, (a.g + b.g) * 0.5, b.b));
         }
     }

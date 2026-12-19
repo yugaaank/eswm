@@ -424,7 +424,9 @@ reload by name.
 
 With blur enabled, `slab = true` magnifies the backdrop vertically by
 up to 8% at full refraction. Client text stays at its original size.
-A positive preset `corner_radius` also rounds the selected window frame.
+The refractive rim samples a lightly filtered copy of the same scene,
+fading into the frosted interior. A positive preset `corner_radius`
+also rounds the selected window frame.
 Masked shell panels use their painted bounds for the lens.
 
 ### Run arbitrary commands on keypress

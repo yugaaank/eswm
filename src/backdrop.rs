@@ -342,6 +342,10 @@ fn slab_lens(bounds: Rectangle<i32, Physical>, scale: f32, strength: f32) -> [f3
     [center, bezel, scale, 1.0 - (1.0 + 0.08 * strength).recip()]
 }
 
+fn edge_detail(glass: &GlassSettings, frost: (u32, u32), source: (u32, u32)) -> bool {
+    glass.slab && glass.refraction > 0.0 && glass.refraction_spread > 0.0 && frost == source
+}
+
 fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
     vec![
         Uniform::new("geo_origin", u.geo_origin),
@@ -368,6 +372,8 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("bevel_strength", u.bevel),
         Uniform::new("bevel_dir", u.bevel_dir),
         Uniform::new("mask_tex", 1i32),
+        Uniform::new("edge_tex", 3i32),
+        Uniform::new("edge_detail", 0i32),
         Uniform::new("mask_blur_tex", 2i32),
         Uniform::new("use_mask", u.use_mask),
         Uniform::new("mask_size", u.mask_size),
@@ -564,6 +570,8 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("bevel_strength", UniformType::_1f),
                 UniformName::new("bevel_dir", UniformType::_2f),
                 UniformName::new("mask_tex", UniformType::_1i),
+                UniformName::new("edge_tex", UniformType::_1i),
+                UniformName::new("edge_detail", UniformType::_1i),
                 UniformName::new("mask_blur_tex", UniformType::_1i),
                 UniformName::new("use_mask", UniformType::_1i),
                 UniformName::new("mask_size", UniformType::_2f),
@@ -595,6 +603,7 @@ pub struct BlurElement {
     /// None = rounded-rect coverage (windows, rect fallback).
     mask: Option<GlesTexture>,
     mask_blur: Option<GlesTexture>,
+    edge: Option<GlesTexture>,
 }
 
 impl BlurElement {
@@ -623,7 +632,24 @@ impl BlurElement {
             corners,
             mask: None,
             mask_blur: None,
+            edge: None,
         }
+    }
+
+    pub fn with_edge_detail(
+        mut self,
+        glass: &GlassSettings,
+        frost: (u32, u32),
+        raw: Option<&GlesTexture>,
+    ) -> Self {
+        if let Some(tex) = raw
+            && edge_detail(glass, frost, (tex.width(), tex.height()))
+            && let Some(flag) = self.uniforms.iter_mut().find(|u| u.name == "edge_detail")
+        {
+            self.edge = Some(tex.clone());
+            flag.value = 1i32.into();
+        }
+        self
     }
 
     pub fn with_optics(mut self, cursor: Point<f64, Logical>, scale: f64, optics: [f32; 3]) -> Self {
@@ -787,6 +813,14 @@ impl<R: Renderer + AsGlRenderer> RenderElement<R> for BlurElement {
         if let Some(program) = self.program.as_ref() {
             R::gl_frame(frame).override_default_tex_program(program.clone(), self.uniforms.clone());
         }
+        if let Some(edge) = self.edge.as_ref() {
+            use smithay::backend::renderer::gles::ffi;
+            let _ = R::gl_frame(frame).with_context(|gl| unsafe {
+                gl.ActiveTexture(ffi::TEXTURE3);
+                gl.BindTexture(ffi::TEXTURE_2D, edge.tex_id());
+                gl.ActiveTexture(ffi::TEXTURE0);
+            });
+        }
         if let Some(mask) = self.mask.as_ref() {
             // Bind hard alpha + interior distance masks to units 1/2 (the shader's
             // mask_tex samplers); unit 0 stays smithay's source texture.
@@ -813,6 +847,15 @@ impl<R: Renderer + AsGlRenderer> RenderElement<R> for BlurElement {
             damage,
             opaque_regions,
         );
+        if self.edge.is_some() {
+            // The next capture may render into this texture.
+            use smithay::backend::renderer::gles::ffi;
+            let _ = R::gl_frame(frame).with_context(|gl| unsafe {
+                gl.ActiveTexture(ffi::TEXTURE3);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+                gl.ActiveTexture(ffi::TEXTURE0);
+            });
+        }
         R::gl_frame(frame).clear_tex_program_override();
         if let Err(err) = result {
             tracing::warn!("backdrop blur draw failed: {err:?}");
