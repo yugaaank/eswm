@@ -155,6 +155,7 @@ impl DwindleTree {
     /// Split `focused` (fallback: last leaf) and put `id` in the second
     /// half. Axis follows the target leaf's aspect in `rects`: wider than
     /// tall splits vertically, like Hyprland's default dwindle.
+    #[allow(dead_code)] // public tree API; prod reconcile uses insert_with_axis
     pub fn insert(self, id: WindowId, focused: Option<WindowId>, share: f64, rects: &std::collections::BTreeMap<WindowId, Rect>) -> Self {
         self.insert_with_axis(id, focused, share, rects, None)
     }
