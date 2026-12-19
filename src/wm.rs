@@ -105,6 +105,144 @@ pub enum TilingLayout {
     #[default]
     Master,
     Equal,
+    /// Binary-tree tiling (e32s02): each workspace owns a `DwindleTree`.
+    Dwindle,
+}
+
+/// e32s02: per-workspace binary split tree for the Dwindle layout.
+/// A leaf is one tiled window; a split divides its rect between its two
+/// subtrees, `share` being the first child's fraction of the axis.
+/// Trees are tiled-only: floating windows leave the tree (their sibling
+/// subtree is promoted into the freed slot), exactly like Hyprland's
+/// tiled tree forgets floaters the moment they float.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DwindleTree {
+    Leaf(WindowId),
+    Split {
+        axis: SplitAxis,
+        share: f64,
+        first: Box<DwindleTree>,
+        second: Box<DwindleTree>,
+    },
+}
+
+impl DwindleTree {
+    pub fn leaves(&self) -> Vec<WindowId> {
+        match self {
+            DwindleTree::Leaf(id) => vec![*id],
+            DwindleTree::Split { first, second, .. } => {
+                let mut out = first.leaves();
+                out.extend(second.leaves());
+                out
+            }
+        }
+    }
+
+    pub fn contains(&self, id: WindowId) -> bool {
+        match self {
+            DwindleTree::Leaf(leaf) => *leaf == id,
+            DwindleTree::Split { first, second, .. } => first.contains(id) || second.contains(id),
+        }
+    }
+
+    fn last_leaf(&self) -> WindowId {
+        match self {
+            DwindleTree::Leaf(id) => *id,
+            DwindleTree::Split { second, .. } => second.last_leaf(),
+        }
+    }
+
+    /// Split `focused` (fallback: last leaf) and put `id` in the second
+    /// half. Axis follows the target leaf's aspect in `rects`: wider than
+    /// tall splits vertically, like Hyprland's default dwindle.
+    pub fn insert(self, id: WindowId, focused: Option<WindowId>, share: f64, rects: &std::collections::BTreeMap<WindowId, Rect>) -> Self {
+        if self.contains(id) {
+            return self;
+        }
+        let target = focused
+            .filter(|candidate| self.contains(*candidate))
+            .unwrap_or_else(|| self.last_leaf());
+        let axis = rects
+            .get(&target)
+            .filter(|rect| rect.width != 0 || rect.height != 0)
+            .map_or(SplitAxis::Vertical, |rect| {
+                if rect.width >= rect.height {
+                    SplitAxis::Vertical
+                } else {
+                    SplitAxis::Horizontal
+                }
+            });
+        let share = if share.is_finite() {
+            share.clamp(0.05, 0.95)
+        } else {
+            0.5
+        };
+        fn split_leaf(
+            tree: DwindleTree,
+            target: WindowId,
+            id: WindowId,
+            axis: SplitAxis,
+            share: f64,
+        ) -> DwindleTree {
+            match tree {
+                DwindleTree::Leaf(leaf) if leaf == target => DwindleTree::Split {
+                    axis,
+                    share,
+                    first: Box::new(DwindleTree::Leaf(leaf)),
+                    second: Box::new(DwindleTree::Leaf(id)),
+                },
+                DwindleTree::Leaf(leaf) => DwindleTree::Leaf(leaf),
+                DwindleTree::Split { axis: a, share: s, first, second } => DwindleTree::Split {
+                    axis: a,
+                    share: s,
+                    first: Box::new(split_leaf(*first, target, id, axis, share)),
+                    second: Box::new(split_leaf(*second, target, id, axis, share)),
+                },
+            }
+        }
+        split_leaf(self, target, id, axis, share)
+    }
+
+    /// Remove `id`; its sibling subtree takes the freed slot unchanged.
+    /// Returns None when the tree empties or the id was not present —
+    /// callers reconcile against the arranged set first, so a missing id
+    /// here means the tree was already consistent.
+    pub fn remove(self, id: WindowId) -> Option<DwindleTree> {
+        match self {
+            DwindleTree::Leaf(leaf) => {
+                if leaf == id {
+                    None
+                } else {
+                    Some(DwindleTree::Leaf(leaf))
+                }
+            }
+            DwindleTree::Split { axis, share, first, second } => {
+                if first.contains(id) {
+                    match first.remove(id) {
+                        None => Some(*second),
+                        Some(first) => Some(DwindleTree::Split {
+                            axis,
+                            share,
+                            first: Box::new(first),
+                            second,
+                        }),
+                    }
+                } else if second.contains(id) {
+                    match second.remove(id) {
+                        None => Some(*first),
+                        Some(second) => Some(DwindleTree::Split {
+                            axis,
+                            share,
+                            first,
+                            second: Box::new(second),
+                        }),
+                    }
+                } else {
+                    Some(DwindleTree::Split { axis, share, first, second })
+                }
+            }
+        }
+    }
 }
 
 /// Which edge of the output the Master area hugs (e32s01). `Left` is the
@@ -424,6 +562,10 @@ pub struct Workspace {
     pub output: OutputId,
     pub windows: Vec<WindowId>,
     pub focused: Option<WindowId>,
+    /// Dwindle split tree over this workspace's tiled windows (e32s02).
+    /// None until the Dwindle layout first arranges this workspace;
+    /// reconciled against the tiled set on every dwindle arrange.
+    pub dwindle_tree: Option<DwindleTree>,
 }
 
 /// Adjustable layout inputs for one output (e10s02). Stored on the output, not
@@ -714,6 +856,10 @@ pub struct WindowManager {
     /// to hand the microphone to the event socket.
     pub events: EventBus,
     wm_mode: WmMode,
+    /// Dwindle first-child share input (e32s02): Hyprland's
+    /// `default_split_ratio` shape — 1.0 = even, clamped 0.1..=1.9,
+    /// converted to a share as r/(1+r) at insert time.
+    dwindle_split_ratio: f64,
     cascade_count: u32,
     /// Outer gap (px) between tiled windows and the output / work-area edge.
     /// Outer gap (px) between tiled windows and the output / work-area edge.
@@ -1497,6 +1643,7 @@ impl WindowManager {
             titlebar_color_unfocused: [42, 44, 47, 255],
             titlebar_height: 0,
             dock_height: 0,
+            dwindle_split_ratio: 1.0,
             dirty: true,
             ..Self::default()
         }
@@ -2020,6 +2167,7 @@ impl WindowManager {
                 output,
                 windows: Vec::new(),
                 focused: None,
+                dwindle_tree: None,
             },
         );
         true
@@ -2087,6 +2235,31 @@ impl WindowManager {
             output.tiling_layout = layout;
             self.dirty = true;
         }
+        // e32s02: leaving dwindle discards its trees; coming back rebuilds
+        // lazily from window order on the next arrange.
+        if layout != TilingLayout::Dwindle {
+            for workspace in self.workspaces.values_mut() {
+                workspace.dwindle_tree = None;
+            }
+        }
+    }
+
+    /// e32s02: set the dwindle split ratio (0.1..=1.9, default 1.0 even).
+    /// Non-finite input is rejected; existing splits keep their shares.
+    #[allow(dead_code)] // caller is the Lua surface (e32s03)
+    pub fn set_dwindle_split_ratio(&mut self, ratio: f64) {
+        if ratio.is_finite() {
+            self.dwindle_split_ratio = ratio.clamp(0.1, 1.9);
+        }
+    }
+
+    fn dwindle_share(&self) -> f64 {
+        let ratio = if self.dwindle_split_ratio > 0.0 {
+            self.dwindle_split_ratio
+        } else {
+            1.0
+        };
+        ratio / (1.0 + ratio)
     }
 
     /// e32s01: point the Master area at another edge. Applies immediately
@@ -3576,6 +3749,69 @@ impl WindowManager {
                     }
                 }
             }
+            TilingLayout::Dwindle => {
+                // e32s02: reconcile the workspace tree with the arranged
+                // tiled set, then walk it. Reconciling here (instead of at
+                // every add/remove/move call site) means the tree can never
+                // drift from reality: float toggles, closes and cross-
+                // workspace moves all converge on the next arrange pass.
+                let workspace_id = output_state.active_workspace;
+                let focused = self
+                    .workspaces
+                    .get(&workspace_id)
+                    .and_then(|workspace| workspace.focused);
+                let mut rects: std::collections::BTreeMap<WindowId, Rect> = tiled
+                    .iter()
+                    .filter_map(|id| self.windows.get(id).map(|w| (*id, w.target_rect)))
+                    .collect();
+                let share = self.dwindle_share();
+                let mut tree = self
+                    .workspaces
+                    .get_mut(&workspace_id)
+                    .and_then(|workspace| workspace.dwindle_tree.take());
+                if let Some(existing) = tree.take() {
+                    // Drop leaves that left the tiled set (closed/floated/moved).
+                    let mut kept = Some(existing);
+                    let stale: Vec<WindowId> = kept
+                        .as_ref()
+                        .map(|tree| tree.leaves())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|id| !tiled.contains(id))
+                        .collect();
+                    for id in stale {
+                        kept = kept.and_then(|tree| tree.remove(id));
+                    }
+                    tree = kept;
+                }
+                for id in &tiled {
+                    if tree.as_ref().is_some_and(|tree| tree.contains(*id)) {
+                        continue;
+                    }
+                    // Refresh provisional rects so the aspect choice for the
+                    // next split uses current geometry, not last arrange's.
+                    if let Some(current) = &tree {
+                        let mut provisional = Vec::new();
+                        dwindle_walk(current, inner, 0, 0, &mut provisional);
+                        rects.extend(provisional);
+                    }
+                    tree = Some(match tree {
+                        Some(existing) => existing.insert(*id, focused, share, &rects),
+                        None => DwindleTree::Leaf(*id),
+                    });
+                }
+                let mut assigned = Vec::new();
+                if let Some(current) = &tree {
+                    let gap_v = inner_gap + tb_h as u32;
+                    dwindle_walk(current, inner, inner_gap, gap_v, &mut assigned);
+                }
+                if let Some(workspace) = self.workspaces.get_mut(&workspace_id) {
+                    workspace.dwindle_tree = tree;
+                }
+                for (id, rect) in assigned {
+                    self.set_target_rect(id, rect);
+                }
+            }
             TilingLayout::Equal => {
                 // Equal arranges windows in equal-sized cells with inner gaps
                 // between all cells. Floating windows keep their own geometry;
@@ -3752,6 +3988,7 @@ impl WindowManager {
                 output,
                 windows: Vec::new(),
                 focused: None,
+                dwindle_tree: None,
             },
         );
         id
@@ -3801,6 +4038,56 @@ pub fn maximized_decoration(
 /// `titlebar_height` is added to vertical gaps between rows so that a lower
 /// window's titlebar (which extends upward from its target_rect) never overlaps
 /// the window above it.
+/// e32s02: walk a dwindle tree over `rect`, assigning each leaf its slice.
+/// `gap_vertical` separates children of a vertical split, `gap_horizontal`
+/// children of a horizontal one (callers pass inner_gap + titlebar_height
+/// for the latter, the same accounting Master uses for stack rows).
+pub fn dwindle_walk(
+    tree: &DwindleTree,
+    rect: Rect,
+    gap_vertical: u32,
+    gap_horizontal: u32,
+    out: &mut Vec<(WindowId, Rect)>,
+) {
+    match tree {
+        DwindleTree::Leaf(id) => out.push((*id, rect)),
+        DwindleTree::Split { axis, share, first, second } => match axis {
+            SplitAxis::Vertical => {
+                let available = rect.width.saturating_sub(gap_vertical);
+                let first_w = ((available as f64 * share).floor() as u64) as u32;
+                dwindle_walk(first, Rect { width: first_w, ..rect }, gap_vertical, gap_horizontal, out);
+                dwindle_walk(
+                    second,
+                    Rect {
+                        x: rect.x + first_w as i32 + gap_vertical as i32,
+                        width: available.saturating_sub(first_w),
+                        ..rect
+                    },
+                    gap_vertical,
+                    gap_horizontal,
+                    out,
+                );
+            }
+            SplitAxis::Horizontal => {
+                let available = rect.height.saturating_sub(gap_horizontal);
+                let first_h = ((available as f64 * share).floor() as u64) as u32;
+                dwindle_walk(first, Rect { height: first_h, ..rect }, gap_vertical, gap_horizontal, out);
+                dwindle_walk(
+                    second,
+                    Rect {
+                        y: rect.y + first_h as i32 + gap_horizontal as i32,
+                        height: available.saturating_sub(first_h),
+                        ..rect
+                    },
+                    gap_vertical,
+                    gap_horizontal,
+                    out,
+                );
+            }
+        },
+    }
+}
+
 pub fn equal_split(
     assigned: &mut Vec<(WindowId, Rect)>,
     window_ids: &[WindowId],
@@ -3866,7 +4153,7 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{maximized_decoration, DwindleTree, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
+    use super::{maximized_decoration, DwindleTree, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowId, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
     use std::collections::BTreeMap;
     use crate::control::EventKind;
     use serde_json::{json, Value};
