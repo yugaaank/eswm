@@ -96,7 +96,7 @@ es.bind("Super+1", "switch_workspace", 1)
 es.dsp.set_border_size(2)
 es.dsp.set_outer_gap(10)
 es.dsp.set_titlebar_height(30)
-es.dsp.set_layout_mode("tiling")
+es.dsp.set_wm_mode("tiling")
 ```
 
 No hardcoded keybinds; empty config = no keybinds. See `config.example.lua` for a complete example.
@@ -451,7 +451,7 @@ es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders; 0 
 es.dsp.set_titlebar_inherit_window(true)           -- opt-in clone of the window's top-row colours, blurred flat into dark chrome slightly lighter than black (default off)
 es.dsp.set_titlebar_palette_path("~/colors.json")  -- opt-in: inherit titlebar colours from a wallpaper palette file (kit's generated colors.json / any matugen Material palette), darkened into chrome; "" clears (default off)
 es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar with close/maximize/minimize buttons when > 0
-es.dsp.set_layout_mode("tiling")                   -- "tiling" or "floating"; default mode for new windows
+es.dsp.set_wm_mode("tiling")                   -- "tiling" or "floating"; default mode for new windows
 ```
 
 Values default to a 2px border, 10px gaps, green focused / gray unfocused
@@ -503,10 +503,25 @@ changes. `blur_app_ids` lists apps that frost even while focused.
 
 ## Layout mode
 
-`set_layout_mode("tiling")` (default) -> new windows are tiled.
-`set_layout_mode("floating")` -> new windows are floating by default.
+`set_wm_mode("tiling")` (default) -> new windows are tiled.
+`set_wm_mode("floating")` -> new windows are floating by default.
 The mode persists in config.lua across restarts. Individual windows can still
 be toggled between tiled/floating with `Super+Space` or `toggle_window_mode`.
+
+## Tiling layouts
+
+`es.dsp.set_tiling_layout("master" | "equal" | "dwindle")` picks the tiling
+algorithm per output (config key `tiling_layout` does the same):
+
+- **master** — one master window plus a stack. `es.dsp.set_master_orientation("left" | "right" | "top" | "bottom")`
+  (config key `master_orientation`) chooses which edge the master area hugs;
+  default `left`.
+- **equal** — equal-sized grid cells.
+- **dwindle** — a binary split tree per workspace: each new tiled window
+  splits the focused leaf (along its longer side), and closing a window
+  promotes its sibling into the freed slot.
+  `es.dsp.set_dwindle_split_ratio(f)` (config key `dwindle_split_ratio`,
+  0.1..=1.9, default 1.0) sets the new-split ratio; 1.0 is even.
 
 ## Floating windows
 
@@ -580,7 +595,7 @@ es.bind_cmd("Super+r", "rofi -show drun")
 es.dsp.set_border_size(2)
 es.dsp.set_outer_gap(10)
 es.dsp.set_titlebar_height(30)
-es.dsp.set_layout_mode("tiling")
+es.dsp.set_wm_mode("tiling")
 ```
 
 ## Keybinds (DRM backend)

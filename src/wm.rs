@@ -1345,6 +1345,10 @@ pub struct DecorationConfig {
     pub wm_mode: WmMode,
     /// Tiling layout algorithm for the output this decoration is applied to.
     pub tiling_layout: TilingLayout,
+    /// Edge the Master area hugs (e32s03 Lua surface; per-output in the WM).
+    pub master_orientation: MasterOrientation,
+    /// Dwindle first-child split ratio input, 0.1..=1.9 (e32s03).
+    pub dwindle_split_ratio: f64,
     /// Draw a soft drop shadow behind every window (see `src/shadow.rs`).
     /// On by default: the shadow is wide and faint, so it adds depth without
     /// announcing itself.
@@ -1501,6 +1505,8 @@ impl DecorationConfig {
             min_window_height: MIN_WINDOW_HEIGHT,
             wm_mode: WmMode::Tiling,
             tiling_layout: TilingLayout::Master,
+            master_orientation: MasterOrientation::Left,
+            dwindle_split_ratio: 1.0,
             shadow_enabled: true,
             // Wide and faint on purpose: a shadow you can point at is a
             // shadow doing too much. Black at ~59% peak, which the logistic
@@ -2278,6 +2284,15 @@ impl WindowManager {
     pub fn set_master_orientation(&mut self, orientation: MasterOrientation) {
         if let Some(output_id) = self.focused_output_id() {
             self.set_master_orientation_on(output_id, orientation);
+        }
+    }
+
+    /// e32s03: decoration sync applies one orientation to every output —
+    /// the config key is global, the storage is per-output, so fan it out.
+    pub fn set_master_orientation_all(&mut self, orientation: MasterOrientation) {
+        let ids: Vec<OutputId> = self.outputs.keys().copied().collect();
+        for id in ids {
+            self.set_master_orientation_on(id, orientation);
         }
     }
 

@@ -2,7 +2,7 @@ spec: specs/epics/e32-master-dwindle-geometry/e32s02-dwindle-tree.md
 story_id: e32s02
 title: 'Dwindle binary tree — insert/remove/promote + arrange'
 bcps: 8
-status: planned
+status: in_progress
 tasks:
   - id: e32s02t1
     description: 'RED: tree unit tests — split focused leaf (aspect axis, second child), fallback last leaf, remove promotes sibling subtree, float-toggle remove + un-float reinsert, cross-workspace move re-homes leaf'

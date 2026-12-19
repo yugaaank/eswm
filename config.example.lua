@@ -154,6 +154,9 @@ es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_
 
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows
+es.dsp.set_tiling_layout("master")                 -- "master" | "equal" | "dwindle" (per output)
+es.dsp.set_master_orientation("left")              -- master area edge: "left" | "right" | "top" | "bottom"
+es.dsp.set_dwindle_split_ratio(1.0)                -- dwindle first-child ratio input, 0.1..=1.9 (1.0 = even)
 
 -- Tiling splits: drag within 6px of an internal boundary to resize adjacent
 -- tiled windows. Ratios are per output and survive re-arrangements.

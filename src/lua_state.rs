@@ -14,7 +14,7 @@ use serde_json::Value;
 use xkbcommon::xkb;
 
 use crate::control::{Event, EventKind};
-use crate::wm::{ClientMode, DecorationConfig, DockEntry, FocusCycleScope, MaximizeMode, TilingLayout, WindowManager, WindowRule, WorkspaceId, WmMode};
+use crate::wm::{ClientMode, DecorationConfig, DockEntry, FocusCycleScope, MasterOrientation, MaximizeMode, TilingLayout, WindowManager, WindowRule, WorkspaceId, WmMode};
 
 /// Display/input settings supplied by Lua config. Shared with the compositor
 /// via Arc<Mutex<_>> so setters take effect without reloading the config file.
@@ -678,6 +678,8 @@ fn validate_min_window_size(w: u32, h: u32) -> Result<(u32, u32), mlua::Error> {
 struct ConfigValues {
     wm_mode: Option<WmMode>,
     tiling_layout: Option<TilingLayout>,
+    master_orientation: Option<MasterOrientation>,
+    dwindle_split_ratio: Option<f64>,
     border_size: Option<u32>,
     outer_gap: Option<u32>,
     inner_gap: Option<u32>,
@@ -779,6 +781,7 @@ struct ConfigValues {
 
 const CONFIG_KEYS: &[&str] = &[
     "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
+    "master_orientation", "dwindle_split_ratio",
     "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
     "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
     "titlebar_color_unfocused", "titlebar_palette_path",
@@ -1214,9 +1217,29 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.wm_mode = config_enum(table, "wm_mode", &["tiling", "floating"])?.map(|mode| {
         if mode == "floating" { WmMode::Floating } else { WmMode::Tiling }
     });
-    values.tiling_layout = config_enum(table, "tiling_layout", &["master", "equal"])?.map(|mode| {
-        if mode == "equal" { TilingLayout::Equal } else { TilingLayout::Master }
+    values.tiling_layout = config_enum(table, "tiling_layout", &["master", "equal", "dwindle"])?.map(|mode| {
+        match mode.as_str() {
+            "equal" => TilingLayout::Equal,
+            "dwindle" => TilingLayout::Dwindle,
+            _ => TilingLayout::Master,
+        }
     });
+    values.master_orientation = config_enum(table, "master_orientation", &["left", "right", "top", "bottom"])?.map(|mode| {
+        match mode.as_str() {
+            "right" => MasterOrientation::Right,
+            "top" => MasterOrientation::Top,
+            "bottom" => MasterOrientation::Bottom,
+            _ => MasterOrientation::Left,
+        }
+    });
+    values.dwindle_split_ratio = config_number(table, "dwindle_split_ratio")?;
+    if let Some(ratio) = values.dwindle_split_ratio
+        && !(0.1..=1.9).contains(&ratio)
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "config key 'dwindle_split_ratio': {ratio} is outside 0.1..=1.9"
+        )));
+    }
     values.border_size = config_uint(table, "border_size")?;
     values.outer_gap = config_uint(table, "outer_gap")?;
     values.inner_gap = config_uint(table, "inner_gap")?;
@@ -1306,8 +1329,12 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
 
     if let Some(general) = config_table_field(table, "general")? {
         check_config_keys(&general, &["layout", "mode"], "general.")?;
-        if let Some(layout) = config_enum(&general, "layout", &["master", "equal"])? {
-            values.tiling_layout = Some(if layout == "equal" { TilingLayout::Equal } else { TilingLayout::Master });
+        if let Some(layout) = config_enum(&general, "layout", &["master", "equal", "dwindle"])? {
+            values.tiling_layout = Some(match layout.as_str() {
+                "equal" => TilingLayout::Equal,
+                "dwindle" => TilingLayout::Dwindle,
+                _ => TilingLayout::Master,
+            });
         }
         if let Some(mode) = config_enum(&general, "mode", &["tiling", "floating"])? {
             values.wm_mode = Some(if mode == "floating" { WmMode::Floating } else { WmMode::Tiling });
@@ -1853,6 +1880,8 @@ fn apply_config_values(
         let mut dec = decoration.borrow_mut();
         if let Some(v) = values.wm_mode { dec.wm_mode = v; }
         if let Some(v) = values.tiling_layout { dec.tiling_layout = v; }
+        if let Some(v) = values.master_orientation { dec.master_orientation = v; }
+        if let Some(v) = values.dwindle_split_ratio { dec.dwindle_split_ratio = v; }
         if let Some(v) = values.border_size { dec.border_size = v; }
         if let Some(v) = values.outer_gap { dec.outer = v; }
         if let Some(v) = values.inner_gap { dec.inner = v; }
@@ -2997,20 +3026,57 @@ pub fn register_api(
     })?;
     dsp_table.set("set_wm_mode", dsp_set_wm_mode)?;
 
-    // es.dsp.set_tiling_layout("master"|"equal") -> tiling layout algorithm per output
+    // es.dsp.set_tiling_layout("master"|"equal"|"dwindle") -> tiling layout algorithm per output
     let dsp_set_tiling_layout = lua.create_function({
         let decoration = decoration.clone();
         move |_, mode: String| -> Result<(), mlua::Error> {
             let tiling = match mode.as_str() {
                 "master" => TilingLayout::Master,
                 "equal" => TilingLayout::Equal,
-                _ => return Err(mlua::Error::RuntimeError("tiling layout must be 'master' or 'equal'".into())),
+                "dwindle" => TilingLayout::Dwindle,
+                _ => return Err(mlua::Error::RuntimeError("tiling layout must be 'master', 'equal' or 'dwindle'".into())),
             };
             decoration.borrow_mut().tiling_layout = tiling;
             Ok(())
         }
     })?;
     dsp_table.set("set_tiling_layout", dsp_set_tiling_layout)?;
+
+    // es.dsp.set_master_orientation("left"|"right"|"top"|"bottom") -> edge
+    // the Master area hugs (e32s03). Applied to every output on sync.
+    let dsp_set_master_orientation = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, mode: String| -> Result<(), mlua::Error> {
+            let orientation = match mode.as_str() {
+                "left" => MasterOrientation::Left,
+                "right" => MasterOrientation::Right,
+                "top" => MasterOrientation::Top,
+                "bottom" => MasterOrientation::Bottom,
+                _ => return Err(mlua::Error::RuntimeError(format!(
+                    "master orientation must be 'left', 'right', 'top' or 'bottom', got {mode:?}"
+                ))),
+            };
+            decoration.borrow_mut().master_orientation = orientation;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_master_orientation", dsp_set_master_orientation)?;
+
+    // es.dsp.set_dwindle_split_ratio(f) -> dwindle first-child ratio input,
+    // 0.1..=1.9, 1.0 = even (e32s03).
+    let dsp_set_dwindle_split_ratio = lua.create_function({
+        let decoration = decoration.clone();
+        move |_, value: f64| -> Result<(), mlua::Error> {
+            if !value.is_finite() || !(0.1..=1.9).contains(&value) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "dwindle_split_ratio must be within 0.1..=1.9, got {value}"
+                )));
+            }
+            decoration.borrow_mut().dwindle_split_ratio = value;
+            Ok(())
+        }
+    })?;
+    dsp_table.set("set_dwindle_split_ratio", dsp_set_dwindle_split_ratio)?;
 
     // es.dsp.set_terminal("kitty") -> terminal program for spawn_terminal and TERMINAL env
     let dsp_set_terminal = lua.create_function(move |_, name: String| -> Result<(), mlua::Error> {

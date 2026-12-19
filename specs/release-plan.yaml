@@ -370,3 +370,16 @@ epics:
       titlebar_palette_path, watched on the e24s01 500ms tick with a
       300ms quiet period; manual titlebar colours stay the fallback.
       Spec: specs/epics/e30-titlebar-palette/e30s01-titlebar-palette.md.
+  - id: e32
+    slug: master-dwindle-geometry
+    title: "Master Orientation + Dwindle Layout (geometry core)"
+    wsjf_rank: 30
+    status: planned
+    stories: [e32s01, e32s02, e32s03]
+    description: |
+      Master orientation left/right/top/bottom per output (center deferred)
+      and a dwindle layout backed by a per-workspace binary split tree:
+      new windows split the focused leaf, closing promotes the sibling.
+      Geometry core only — mfact/layoutmsg actions, new-window placement
+      rules, smart/force split and multiple masters are follow-ups.
+      Spec: specs/epics/e32-master-dwindle-geometry/epic.yaml.

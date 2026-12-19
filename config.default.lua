@@ -63,6 +63,12 @@ es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_
 -- Quit
 es.bind("Super+Shift+Q", "quit")
 
+-- Tiling layouts (e32): master (default), equal grid, or dwindle binary tree.
+-- Master orientation picks the edge the master area hugs.
+--es.dsp.set_tiling_layout("dwindle")
+--es.dsp.set_master_orientation("right")        -- "left" | "right" | "top" | "bottom"
+--es.dsp.set_dwindle_split_ratio(1.0)           -- 0.1..=1.9, 1.0 = even splits
+
 -- Titlebar colours from the wallpaper palette (e30s01, opt-in):
 -- point eswm at the Material palette file your shell generates
 -- (kit writes ~/.local/state/quickshell/kit/user/generated/colors.json;

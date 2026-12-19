@@ -2,7 +2,7 @@ spec: specs/epics/e32-master-dwindle-geometry/e32s01-master-orientation.md
 story_id: e32s01
 title: 'Master orientation left/right/top/bottom in arrange_output'
 bcps: 5
-status: planned
+status: in_progress
 tasks:
   - id: e32s01t1
     description: 'RED: wm tests — right orientation mirrors left (master on right share), top/bottom put master row on that edge with horizontal stack, single window fills inner in all orientations, left default unchanged'
