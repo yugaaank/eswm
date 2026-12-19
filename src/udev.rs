@@ -7415,7 +7415,7 @@ impl State {
                     windows: Vec::new(),
                     layers: key.layers.clone(),
                 };
-                if glass_any_xray
+                if udev.backdrop_key.requires_layers_only(glass_any_xray)
                     && (udev.backdrop_xray_texture.is_none()
                         || crate::backdrop::backdrop_needs_refresh(
                             &udev.backdrop_xray_key,
@@ -7989,7 +7989,9 @@ impl State {
                     .outer;
                     // e22s04: xray windows sample the layers-only
                     // snapshot; everyone else the shared one.
-                    let (mut window_tex, mut window_radius) = if glass_settings.xray {
+                    let (mut window_tex, mut window_radius) = if udev
+                        .backdrop_key.requires_layers_only(glass_settings.xray)
+                    {
                         if udev.backdrop_xray_blurred_key == frame_xray_key
                             && let Some(tex) = udev.backdrop_xray_blur_texture.clone()
                         {

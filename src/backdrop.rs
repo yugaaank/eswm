@@ -178,6 +178,14 @@ pub struct BackdropKey {
     pub layers: Vec<(u32, CommitCounter, i32, i32, i32, i32)>,
 }
 
+impl BackdropKey {
+    /// Only the private overlap pass knows which clients are below a window.
+    /// The shell cache can contain Kitty itself. No terminal hall of mirrors.
+    pub fn requires_layers_only(&self, xray: bool) -> bool {
+        xray || !self.windows.is_empty()
+    }
+}
+
 /// Whether a placed window contributes its surface to the shared
 /// backdrop snapshot. The focused window stacks above every inactive
 /// frosted window, so including it would smear its edges through
