@@ -934,6 +934,12 @@ mod tests {
 
     // e22s02 — per-pass tap step on the downscaled snapshot texture.
     #[test]
+    fn liquid_taps_follow_source_resolution() {
+        assert_eq!(FilterPass::LiquidDown.step([1920., 1080.], 6.), [3./1920., 3./1080.]);
+        assert_eq!(FilterPass::LiquidUp.step([960., 540.], 6.), [0.75/960., 0.75/540.]);
+    }
+
+    #[test]
     fn glass_filter_offsets_are_in_source_pixels() {
         let size = [1920.0, 48.0];
         assert_eq!(FilterPass::Horizontal.step(size, 8.0), [2.0 / 1920.0, 0.0]);
