@@ -8952,6 +8952,24 @@ mod tests {
         assert_eq!(state.wm.window(w1).unwrap().target_rect.height, 1056);
     }
 
+    // e32s07t3: focus_left/right/up/down dispatch through execute_action.
+    #[test]
+    fn directional_focus_dispatch_through_execute_action() {
+        let display = wayland_server::Display::<State>::new().unwrap();
+        let mut state = crate::new_state("test", &display.handle(), true);
+        let output = state
+            .wm
+            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let master = state.wm.add_window(output, "kitty", "one").unwrap();
+        let stack = state.wm.add_window(output, "kitty", "two").unwrap();
+        assert!(state.wm.focus_window(master));
+        for (action, expected) in [("focus_right", stack), ("focus_left", master)] {
+            let result = execute_action(&mut state, action, None, &None, &None);
+            assert!(matches!(result, FilterResult::Intercept(())), "{action}");
+            assert_eq!(state.wm.focused_id(), Some(expected), "{action}");
+        }
+    }
+
     use smithay::backend::allocator::Format;
 
     // e09s02t4 — a configured origin beats auto placement, and the first

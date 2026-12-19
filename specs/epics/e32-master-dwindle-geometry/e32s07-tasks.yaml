@@ -1,0 +1,31 @@
+spec: specs/epics/e32-master-dwindle-geometry/e32s07-directional-focus.md
+story_id: e32s07
+title: 'Directional focus — Super+arrows geometric navigation'
+bcps: 5
+status: in_progress
+tasks:
+  - id: e32s07t1
+    description: 'RED: wm tests — master geometry navigation L/R/U/D + edge no-op; dwindle grid traversal both axes'
+    verify: cargo test --bin eswm directional_focus
+    status: failing
+    categories: [e32-master-dwindle-geometry, directional-focus, tdd-red]
+  - id: e32s07t2
+    description: 'GREEN: Direction enum + WindowManager::focus_direction geometric scoring over arranged tiled rects'
+    verify: 'cargo test --bin eswm directional_focus && cargo clippy --all-targets'
+    status: failing
+    categories: [e32-master-dwindle-geometry, directional-focus, tdd-green]
+  - id: e32s07t3
+    description: 'RED: udev dispatch — focus_left/right/up/down actions move focus'
+    verify: cargo test --bin eswm directional_focus_dispatch
+    status: failing
+    categories: [e32-master-dwindle-geometry, directional-focus, dispatch, tdd-red]
+  - id: e32s07t4
+    description: 'GREEN: execute_action arms + Super+arrows defaults in config.default.lua + README/example lines; preflight green'
+    verify: 'cargo test --bin eswm directional_focus && cargo clippy --all-targets && cargo test && cargo build && grep -q focus_left config.default.lua README.md'
+    status: failing
+    categories: [e32-master-dwindle-geometry, directional-focus, tdd-green]
+  - id: e32s07t5
+    description: 'Operator live-DRM UAT (§18): postponed per operator pattern'
+    verify: 'verify-script: specs/epics/e32-master-dwindle-geometry/e32s07-directional-focus.md §18'
+    status: failing
+    categories: [e32-master-dwindle-geometry, uat]

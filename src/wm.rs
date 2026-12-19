@@ -4500,7 +4500,7 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{maximized_decoration, DwindleTree, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowId, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
+    use super::{maximized_decoration, Direction, DwindleTree, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowId, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
     use std::collections::BTreeMap;
     use crate::control::EventKind;
     use serde_json::{json, Value};
@@ -5398,6 +5398,52 @@ mod tests {
         let r2 = manager.window(w2).unwrap().target_rect;
         assert_eq!((r2.x, r2.width, r2.height), (2, 1149, 1076));
         let _ = w3;
+    }
+
+    // e32s07t1: directional focus walks the arranged geometry — master to
+    // stack to stack-bottom, dead ends stay put (Hyprland movefocus-style).
+    #[test]
+    fn directional_focus_walks_master_geometry() {
+        let (mut manager, output) = manager();
+        let master = manager.add_window(output, "kitty", "master").unwrap();
+        let top = manager.add_window(output, "kitty", "top").unwrap();
+        let bottom = manager.add_window(output, "kitty", "bottom").unwrap();
+        assert_eq!(manager.focused_id(), Some(bottom));
+
+        assert!(manager.focus_direction(Direction::Left));
+        assert_eq!(manager.focused_id(), Some(master));
+        // Nothing above/below the full-height master.
+        assert!(!manager.focus_direction(Direction::Up));
+        assert!(!manager.focus_direction(Direction::Down));
+        assert_eq!(manager.focused_id(), Some(master));
+
+        assert!(manager.focus_direction(Direction::Right));
+        assert_eq!(manager.focused_id(), Some(top), "nearest overlapping stack window");
+        assert!(manager.focus_direction(Direction::Down));
+        assert_eq!(manager.focused_id(), Some(bottom));
+        assert!(manager.focus_direction(Direction::Up));
+        assert_eq!(manager.focused_id(), Some(top));
+        assert!(!manager.focus_direction(Direction::Right), "no wrap at the edge");
+    }
+
+    #[test]
+    fn directional_focus_traverses_dwindle_grid() {
+        let (mut manager, output) = manager();
+        manager.set_tiling_layout(TilingLayout::Dwindle);
+        let w1 = manager.add_window(output, "kitty", "one").unwrap();
+        let w2 = manager.add_window(output, "kitty", "two").unwrap();
+        let w3 = manager.add_window(output, "kitty", "three").unwrap();
+        let w4 = manager.add_window(output, "kitty", "four").unwrap();
+        // Dwindle shape: w1 left half; right half split w2 over w3, w4 split from w3.
+        assert!(manager.focus_window(w1));
+        assert!(manager.focus_direction(Direction::Right));
+        let right_side = manager.focused_id().unwrap();
+        assert!(right_side == w2 || right_side == w3);
+        // Down then Left returns toward w1's row.
+        let _ = manager.focus_direction(Direction::Down);
+        assert!(manager.focus_direction(Direction::Left));
+        assert_eq!(manager.focused_id(), Some(w1));
+        let _ = w4;
     }
 
     // e10s02t8: reset restores every split input on the output in one pass.
