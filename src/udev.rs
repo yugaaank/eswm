@@ -8920,6 +8920,27 @@ mod tests {
         assert_eq!(stored(&state), Some(wm::SplitAxis::Vertical));
     }
 
+    // e32s06t3: add_master/remove_master dispatch through execute_action.
+    #[test]
+    fn multi_master_dispatch_through_execute_action() {
+        let display = wayland_server::Display::<State>::new().unwrap();
+        let mut state = crate::new_state("test", &display.handle(), true);
+        let output = state
+            .wm
+            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let _w1 = state.wm.add_window(output, "kitty", "one").unwrap();
+        let w2 = state.wm.add_window(output, "kitty", "two").unwrap();
+        let _w3 = state.wm.add_window(output, "kitty", "three").unwrap();
+        assert!(state.wm.focus_window(w2));
+        for action in ["add_master", "remove_master"] {
+            let result = execute_action(&mut state, action, None, &None, &None);
+            assert!(matches!(result, FilterResult::Intercept(())), "{action}");
+        }
+        // add+remove round-trip: back to one full-height master.
+        let r1 = state.wm.workspaces().next().unwrap().windows[0];
+        assert_eq!(state.wm.window(r1).unwrap().target_rect.height, 1076);
+    }
+
     use smithay::backend::allocator::Format;
 
     // e09s02t4 — a configured origin beats auto placement, and the first

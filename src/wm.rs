@@ -5180,6 +5180,72 @@ mod tests {
         let _ = first;
     }
 
+    // e32s06t1: multiple masters share the master area in equal cells;
+    // add/remove follow Hyprland's focused-or-first/last fallback rules.
+    #[test]
+    fn multi_master_add_promotes_and_splits_column() {
+        let (mut manager, output) = manager();
+        let w1 = manager.add_window(output, "kitty", "one").unwrap();
+        let w2 = manager.add_window(output, "kitty", "two").unwrap();
+        let w3 = manager.add_window(output, "kitty", "three").unwrap();
+        // Focus w2 and promote it: implicit leader w1 is seeded, w2 joins.
+        assert!(manager.focus_window(w2));
+        assert!(manager.add_master());
+        // inner 1916x1076 at (2,2); master column 1149 wide, halved: 538 each.
+        let r1 = manager.window(w1).unwrap().target_rect;
+        let r2 = manager.window(w2).unwrap().target_rect;
+        let r3 = manager.window(w3).unwrap().target_rect;
+        assert_eq!((r1.x, r1.y, r1.width, r1.height), (2, 2, 1149, 538));
+        assert_eq!((r2.x, r2.y, r2.width, r2.height), (2, 540, 1149, 538));
+        assert_eq!((r3.x, r3.width, r3.height), (1151, 767));
+        // Removing the focused leader restores single-master geometry.
+        assert!(manager.remove_master());
+        let r1 = manager.window(w1).unwrap().target_rect;
+        assert_eq!((r1.width, r1.height), (1149, 1076));
+        // Below one leader: refused.
+        assert!(!manager.remove_master());
+    }
+
+    #[test]
+    fn multi_master_guards_and_top_row_split() {
+        let (mut manager, output) = manager();
+        let w1 = manager.add_window(output, "kitty", "one").unwrap();
+        let w2 = manager.add_window(output, "kitty", "two").unwrap();
+        // Two windows: adding a master would leave no stack — refused.
+        assert!(manager.focus_window(w2));
+        assert!(!manager.add_master());
+        // Three windows on Top: leaders share the row width equally.
+        let w3 = manager.add_window(output, "kitty", "three").unwrap();
+        manager.set_master_orientation_on(output, MasterOrientation::Top);
+        assert!(manager.focus_window(w3));
+        assert!(manager.add_master());
+        // Master row height = floor(1076*0.6)=645; widths 958 each (gap 0).
+        assert_eq!(manager.window(w1).unwrap().target_rect.width, 958);
+        assert_eq!(manager.window(w3).unwrap().target_rect.width, 958);
+        assert_eq!(manager.window(w3).unwrap().target_rect.x, 960);
+        let stack = manager.window(w2).unwrap().target_rect;
+        assert_eq!(stack.width, 1916);
+        assert_eq!(stack.y, 647);
+        // Second add would leave no stack: refused.
+        assert!(manager.focus_window(w2));
+        assert!(!manager.add_master());
+    }
+
+    #[test]
+    fn multi_master_dead_leader_reconciles_to_implicit() {
+        let (mut manager, output) = manager();
+        let w1 = manager.add_window(output, "kitty", "one").unwrap();
+        let w2 = manager.add_window(output, "kitty", "two").unwrap();
+        let w3 = manager.add_window(output, "kitty", "three").unwrap();
+        assert!(manager.focus_window(w2));
+        assert!(manager.add_master());
+        assert!(manager.remove_window(w1).is_some());
+        // w2 (explicit leader) is now the single master, full height.
+        let r2 = manager.window(w2).unwrap().target_rect;
+        assert_eq!((r2.x, r2.width, r2.height), (2, 1149, 1076));
+        let _ = w3;
+    }
+
     // e10s02t8: reset restores every split input on the output in one pass.
     #[test]
     fn reset_tiling_splits_restores_defaults() {

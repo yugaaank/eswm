@@ -1,0 +1,31 @@
+spec: specs/epics/e32-master-dwindle-geometry/e32s06-multiple-masters.md
+story_id: e32s06
+title: 'Multiple masters — addmaster/removemaster + equal-split leader area'
+bcps: 5
+status: in_progress
+tasks:
+  - id: e32s06t1
+    description: 'RED: wm tests — add_master promotes focused (seeds implicit leader), leaders split column equally, remove_master demotes + guards (no stack left / last leader), top orientation row split'
+    verify: cargo test --bin eswm multi_master
+    status: failing
+    categories: [e32-master-dwindle-geometry, multiple-masters, tdd-red]
+  - id: e32s06t2
+    description: 'GREEN: Workspace.master_ids + add_master/remove_master + arrange partition (leaders equal cells, stack unchanged) + adjust_split leader-aware arms'
+    verify: 'cargo test --bin eswm multi_master && cargo clippy --all-targets'
+    status: failing
+    categories: [e32-master-dwindle-geometry, multiple-masters, tdd-green]
+  - id: e32s06t3
+    description: 'RED: udev dispatch — add_master/remove_master actions route through execute_action'
+    verify: cargo test --bin eswm multi_master_dispatch
+    status: failing
+    categories: [e32-master-dwindle-geometry, multiple-masters, dispatch, tdd-red]
+  - id: e32s06t4
+    description: 'GREEN: execute_action arms + README/config.example lines; preflight green (clippy baseline, full suite, build)'
+    verify: 'cargo test --bin eswm multi_master && cargo clippy --all-targets && cargo test && cargo build'
+    status: failing
+    categories: [e32-master-dwindle-geometry, multiple-masters, tdd-green]
+  - id: e32s06t5
+    description: 'Operator live-DRM UAT (§18): postponed per operator 2026-12-19'
+    verify: 'verify-script: specs/epics/e32-master-dwindle-geometry/e32s06-multiple-masters.md §18'
+    status: failing
+    categories: [e32-master-dwindle-geometry, uat]
