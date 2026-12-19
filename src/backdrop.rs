@@ -959,6 +959,18 @@ mod tests {
 
     // e22s02 — per-pass tap step on the downscaled snapshot texture.
     #[test]
+    fn window_kawase_tracks_radius_and_odd_sizes() {
+        let size = Size::from((1919, 1079));
+        assert_eq!(kawase_levels(size, 0.0), 0);
+        assert_eq!(kawase_levels(size, 6.0), 1);
+        assert_eq!(kawase_levels(size, 8.0), 1);
+        assert_eq!(kawase_levels(size, 24.0), 3);
+        assert_eq!(kawase_levels(size, 512.0), 6);
+        assert_eq!(kawase_size(size, 1), Size::from((960, 540)));
+        assert_eq!(kawase_size(Size::from((1, 3)), 2), Size::from((1, 1)));
+    }
+
+    #[test]
     fn liquid_taps_follow_source_resolution() {
         assert_eq!(FilterPass::LiquidDown.step([1920., 1080.], 6.), [3./1920., 3./1080.]);
         assert_eq!(FilterPass::LiquidUp.step([960., 540.], 6.), [0.75/960., 0.75/540.]);
