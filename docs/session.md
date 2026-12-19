@@ -89,6 +89,22 @@ install -Dm644 resources/eswm-portals.conf \
   /usr/share/xdg-desktop-portal/eswm-portals.conf
 ```
 
+Then give the wlr backend its chooser. Screen sharing picks a source through
+`resources/portal-wlr-chooser.sh` (staged to `/usr/lib/eswm/portal-chooser.sh`
+by `install-assets.sh`, driven by `esctl`):
+
+```sh
+mkdir -p ~/.config/xdg-desktop-portal-wlr
+install -m644 resources/portal-wlr.conf ~/.config/xdg-desktop-portal-wlr/config
+install -m644 resources/portal-wlr.conf ~/.config/xdg-desktop-portal-wlr/eswm
+```
+
+Beware a stale user override: `~/.config/xdg-desktop-portal/eswm-portals.conf`
+outranks the system file above. An old copy that routes everything to GTK (or
+omits `ScreenCast`) silently un-shares the screen — Discord opens its picker
+and finds no sources. Keep it in step with `resources/eswm-portals.conf`, or
+remove it and let the system file speak.
+
 You need `xdg-desktop-portal`, `xdg-desktop-portal-gtk` and, for screen
 sharing, `xdg-desktop-portal-wlr` plus a running PipeWire session
 (`pipewire` + `wireplumber`). Qt applications normally use the Qt portal
@@ -128,8 +144,10 @@ eswm announces itself.
 
 When session export is enabled, eswm checks the running broker's environment.
 If `XDG_CURRENT_DESKTOP` or `WAYLAND_DISPLAY` still names another
-compositor, eswm restarts `xdg-desktop-portal.service` and
-`xdg-desktop-portal-gtk.service`. A broker that already says `eswm` is left
+compositor, eswm restarts `xdg-desktop-portal.service`,
+`xdg-desktop-portal-gtk.service` and `xdg-desktop-portal-wlr.service` (the
+capture backend keeps its own cached identity too, so the broker alone is
+not enough). A broker that already says `eswm` is left
 alone, and an unreadable, absent or identity-free broker is not guessed at.
 eswm does not try to stop dynamic D-Bus backend units by name; the restarted
 broker chooses its backend from the fresh environment.

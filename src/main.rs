@@ -8712,6 +8712,7 @@ mod tests {
             "usr/bin/eswm",
             "usr/share/wayland-sessions/eswm.desktop",
             "usr/share/xdg-desktop-portal/eswm-portals.conf",
+            "usr/lib/eswm/portal-chooser.sh",
             "usr/share/doc/eswm/README.md",
             "usr/share/doc/eswm/session.md",
             "usr/share/doc/eswm/LICENSE",
@@ -8721,6 +8722,30 @@ mod tests {
         }
         assert!(helper.contains("755"), "binary mode missing from layout");
         assert!(helper.contains("644"), "data mode missing from layout");
+    }
+
+    #[test]
+    fn packaging_portal_chooser_speaks_portal_wlr_simple() {
+        // The chooser once hard-coded a debug-build esctl path, so every share
+        // offered an empty sky. It resolves esctl at runtime now, and prints
+        // exactly the two lines portal-wlr's simple chooser understands.
+        let chooser = include_str!("../resources/portal-wlr-chooser.sh");
+        for needle in ["Monitor: ", "Window: ", "command -v esctl"] {
+            assert!(chooser.contains(needle), "chooser missing {needle}");
+        }
+        assert!(
+            !chooser.contains("target/debug"),
+            "chooser must not hard-code a build-tree esctl path: {chooser}"
+        );
+        let conf = include_str!("../resources/portal-wlr.conf");
+        assert!(
+            conf.contains("chooser_cmd=/usr/lib/eswm/portal-chooser.sh"),
+            "portal-wlr config must point at the staged chooser: {conf}"
+        );
+        assert!(
+            conf.contains("chooser_type=simple"),
+            "portal-wlr config must use the simple chooser: {conf}"
+        );
     }
 
     #[test]

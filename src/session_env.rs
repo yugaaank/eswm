@@ -133,9 +133,15 @@ pub fn portal_reconcile_action(
 }
 
 /// The restart is explicit: no `try-restart`, no service discovery magic, and
-/// no attempt to guess a dynamic D-Bus backend unit name.
+/// no attempt to guess a dynamic D-Bus backend unit name. The wlr backend is
+/// in the list because restarting only the broker left its capture backend
+/// wearing the previous compositor's badge — Discord knocked, nobody home.
 pub fn portal_restart_commands() -> Vec<std::process::Command> {
-    ["xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service"]
+    [
+        "xdg-desktop-portal.service",
+        "xdg-desktop-portal-gtk.service",
+        "xdg-desktop-portal-wlr.service",
+    ]
         .iter()
         .map(|unit| {
             let mut command = std::process::Command::new("systemctl");
@@ -837,7 +843,11 @@ mod tests {
     #[test]
     fn portal_restart_commands_are_explicit_and_ordered() {
         let commands = super::portal_restart_commands();
-        let units = ["xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service"];
+        let units = [
+            "xdg-desktop-portal.service",
+            "xdg-desktop-portal-gtk.service",
+            "xdg-desktop-portal-wlr.service",
+        ];
         assert_eq!(commands.len(), units.len());
 
         for (command, unit) in commands.iter().zip(units) {
@@ -867,7 +877,11 @@ mod tests {
         });
         assert_eq!(
             invoked,
-            ["stale portal broker restart", "stale portal broker restart"]
+            [
+                "stale portal broker restart",
+                "stale portal broker restart",
+                "stale portal broker restart"
+            ]
         );
     }
 

@@ -15,6 +15,7 @@ assets=(
     "target/release/eswm|usr/bin/eswm|755"
     "resources/eswm.desktop|usr/share/wayland-sessions/eswm.desktop|644"
     "resources/eswm-portals.conf|usr/share/xdg-desktop-portal/eswm-portals.conf|644"
+    "resources/portal-wlr-chooser.sh|usr/lib/eswm/portal-chooser.sh|755"
     "README.md|usr/share/doc/eswm/README.md|644"
     "docs/session.md|usr/share/doc/eswm/session.md|644"
     "LICENSE|usr/share/doc/eswm/LICENSE|644"
