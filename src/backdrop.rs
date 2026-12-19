@@ -349,8 +349,6 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
 pub enum FilterPass {
     LiquidDown,
     LiquidUp,
-    Horizontal,
-    Vertical,
     DistanceX,
     DistanceY,
 }
@@ -363,13 +361,61 @@ impl FilterPass {
                 let tap = if matches!(self, Self::LiquidDown) { spacing * 2.0 } else { spacing * 0.5 };
                 size.map(|n| tap / n.max(1.0))
             }
-            Self::Vertical | Self::DistanceY => [0.0, spacing / size[1].max(1.0)],
-            Self::Horizontal | Self::DistanceX => [spacing / size[0].max(1.0), 0.0],
+            Self::DistanceY => [0.0, spacing / size[1].max(1.0)],
+            Self::DistanceX => [spacing / size[0].max(1.0), 0.0],
         }
     }
 }
 
-/// One gaussian blur pass over a whole texture (e22s02): draws `src`
+fn kawase_size(size: Size<i32, Physical>, level: usize) -> Size<i32, Physical> {
+    let divisor = 1 << level;
+    let scale = |n: i32| 1 + (n.max(1) - 1) / divisor;
+    Size::from((scale(size.w), scale(size.h)))
+}
+
+fn kawase_levels(size: Size<i32, Physical>, radius: f32) -> usize {
+    if radius <= 0.0 || size.w <= 0 || size.h <= 0 {
+        return 0;
+    }
+    let mut levels = 1;
+    while levels < 6 && radius > 8.0 * (1 << (levels - 1)) as f32 {
+        levels += 1;
+    }
+    levels
+}
+
+/// Reuse each smaller target on ascent. Never read and write the same texture.
+pub fn window_blur<R: AsGlRenderer>(
+    renderer: &mut R,
+    mut src: GlesTexture,
+    levels: &mut Vec<Option<GlesTexture>>,
+    output: &mut Option<GlesTexture>,
+    size: Size<i32, Physical>,
+    radius: f32,
+) -> Option<GlesTexture> {
+    let count = kawase_levels(size, radius);
+    if count == 0 {
+        return None;
+    }
+    levels.resize(count, None);
+    let step = radius / (1 << (count - 1)) as f32;
+    for (i, dst) in levels.iter_mut().enumerate() {
+        src = blur_texture_pass(
+            renderer, src, dst, kawase_size(size, i + 1),
+            step, FilterPass::LiquidDown,
+        )?;
+    }
+    for i in (0..count).rev() {
+        let dst = if i == 0 { &mut *output } else { &mut levels[i - 1] };
+        src = blur_texture_pass(
+            renderer, src, dst, kawase_size(size, i),
+            step, FilterPass::LiquidUp,
+        )?;
+    }
+    Some(src)
+}
+
+/// One filter pass over a whole texture: draws `src`
 /// through the backdrop program (identity grading, square corners)
 /// into the cached `dst` texture. Runs once per snapshot refresh —
 /// the per-window cost afterwards is a single sample. Returns None
@@ -378,14 +424,12 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
     renderer: &mut R,
     src: GlesTexture,
     dst: &mut Option<GlesTexture>,
-    dst_size: &mut Size<i32, Physical>,
     tex_size: Size<i32, Physical>,
     radius_downscaled_px: f32,
     pass: FilterPass,
 ) -> Option<GlesTexture> {
     let program = program(renderer)?;
     let gl = renderer.gl_renderer();
-    // Both passes share the size field. Check each actual allocation on resize.
     if dst.as_ref().is_none_or(|tex| {
         tex.width() != tex_size.w as u32 || tex.height() != tex_size.h as u32
     }) {
@@ -395,7 +439,6 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
             Size::<i32, smithay::utils::Buffer>::from((tex_size.w, tex_size.h)),
         )
         .ok();
-        *dst_size = tex_size;
     }
     let mut tex = dst.clone()?;
     let geometry = Rectangle::new(Point::from((0, 0)), tex_size);
@@ -411,7 +454,6 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
         FilterPass::LiquidUp => 6,
         FilterPass::DistanceX => 3,
         FilterPass::DistanceY => 4,
-        _ => 2,
     };
     let buffer = TextureBuffer::from_texture(gl, src, 1, Transform::Normal, None);
     let elem = TextureRenderElement::from_texture_buffer(
@@ -979,9 +1021,9 @@ mod tests {
     #[test]
     fn glass_filter_offsets_are_in_source_pixels() {
         let size = [1920.0, 48.0];
-        assert_eq!(FilterPass::Horizontal.step(size, 8.0), [2.0 / 1920.0, 0.0]);
-        assert_eq!(FilterPass::Vertical.step(size, 8.0), [0.0, 2.0 / 48.0]);
-        assert_eq!(FilterPass::Horizontal.step(size, 0.0), [0.0; 2]);
+        assert_eq!(FilterPass::DistanceX.step(size, 8.0), [2.0 / 1920.0, 0.0]);
+        assert_eq!(FilterPass::DistanceY.step(size, 8.0), [0.0, 2.0 / 48.0]);
+        assert_eq!(FilterPass::DistanceX.step(size, 0.0), [0.0; 2]);
     }
 
     #[test]

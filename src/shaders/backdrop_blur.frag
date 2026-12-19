@@ -1,5 +1,5 @@
-// e22s01 liquid glass over the shared backdrop snapshot: gaussian
-// blur sample, then optical terms — edge refraction toward the
+// Liquid glass over a Dual Kawase backdrop.
+// Optical terms include edge refraction toward the
 // window center, chromatic split at the rim, fresnel glow, angled
 // specular light, frosted grain, color grading and tint — masked to
 // the per-corner rounded rect (same SDF coverage as
@@ -115,16 +115,6 @@ vec4 filter_tap(vec2 uv) {
     return texture2D(tex, clamp(uv, 0.0, 1.0));
 }
 
-vec4 gaussian_axis(vec2 uv) {
-    vec4 sum = filter_tap(uv) * 70.0;
-    for (int i = 1; i <= 4; ++i) {
-        vec2 delta = float(i) * blur_step;
-        float weight = i == 1 ? 56.0 : (i == 2 ? 28.0 : (i == 3 ? 8.0 : 1.0));
-        sum += weight * (filter_tap(uv + delta) + filter_tap(uv - delta));
-    }
-    return sum / 256.0;
-}
-
 vec4 blur_sample(vec2 uv) {
     if (blur_step.x == 0.0 && blur_step.y == 0.0) return texture2D(tex, uv);
     vec2 s = blur_step * mask_uv_scale;
@@ -161,10 +151,6 @@ void main() {
     }
     if (use_mask >= 3) {
         gl_FragColor = vec4(silhouetteDistance(v_coords) / reach, 0.0, 0.0, 1.0);
-        return;
-    }
-    if (use_mask == 2) {
-        gl_FragColor = gaussian_axis(v_coords);
         return;
     }
     if (alpha <= 0.0) {

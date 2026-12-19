@@ -1,0 +1,11 @@
+# Window glass composition
+
+Keep the shadow outside the original rounded frame even when offset.
+Use a layers-only base for windows, adding only lower overlapping windows
+via the private cache. Preserve the separate shell source and explicit
+self-sampling. Filter window snapshots with radius-dependent Dual Kawase
+passes and invalidate on radius or output changes. Keep client text sharp.
+
+Test offset geometry, focus-independent sourcing and pyramid sizes.
+Run preflight and GLSL validation. Compare focused and inactive Kitty
+over widgets on DRM with native opacity unchanged.

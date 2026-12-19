@@ -265,18 +265,17 @@ pub struct UdevData {
     /// e22s02: pre-blurred snapshot (two shared passes at refresh)
     /// plus its scratch texture and the key it was blurred under.
     backdrop_blur_texture: Option<GlesTexture>,
-    liquid_half: Option<GlesTexture>,
+    liquid_levels: Vec<Option<GlesTexture>>,
     liquid_full: Option<GlesTexture>,
     backdrop_filters: (f32, f32),
-    backdrop_blur_mid_texture: Option<GlesTexture>,
-    backdrop_blur_size: Size<i32, Physical>,
+    backdrop_levels: Vec<Option<GlesTexture>>,
     backdrop_blurred_key: crate::backdrop::BackdropKey,
     /// e22s04 xray: layers-only snapshot + its blur pair/key.
     backdrop_xray_texture: Option<GlesTexture>,
     backdrop_xray_blur_texture: Option<GlesTexture>,
-    backdrop_xray_blur_mid_texture: Option<GlesTexture>,
+    backdrop_xray_levels: Vec<Option<GlesTexture>>,
     backdrop_xray_size: Size<i32, Physical>,
-    backdrop_xray_blur_size: Size<i32, Physical>,
+    backdrop_xray_radius: f32,
     backdrop_xray_key: crate::backdrop::BackdropKey,
     backdrop_xray_blurred_key: crate::backdrop::BackdropKey,
     /// BUG-2026-12-08: last snapshot refresh times (throttle).
@@ -311,9 +310,9 @@ struct PerWindowBackdrop {
     blurred_key: crate::backdrop::BackdropKey,
     texture: Option<GlesTexture>,
     blur_texture: Option<GlesTexture>,
-    blur_mid_texture: Option<GlesTexture>,
+    levels: Vec<Option<GlesTexture>>,
     size: Size<i32, Physical>,
-    blur_size: Size<i32, Physical>,
+    radius: f32,
     last_refresh: Option<Instant>,
 }
 
@@ -329,7 +328,6 @@ struct LayerGlassMask {
     mask: GlesTexture,
     blur: Option<GlesTexture>,
     blur_mid: Option<GlesTexture>,
-    blur_size: Size<i32, Physical>,
     generated_at: Instant,
     /// Fraction of texels with alpha > 10 at generation time. Empty
     /// (closed popover) masks must not throttle the next regeneration
@@ -750,17 +748,16 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_key: crate::backdrop::BackdropKey::default(),
         backdrop_size: Size::from((0, 0)),
         backdrop_blur_texture: None,
-        liquid_half: None,
+        liquid_levels: Vec::new(),
         liquid_full: None,
         backdrop_filters: (0.0, 0.0),
-        backdrop_blur_mid_texture: None,
-        backdrop_blur_size: Size::from((0, 0)),
+        backdrop_levels: Vec::new(),
         backdrop_blurred_key: crate::backdrop::BackdropKey::default(),
         backdrop_xray_texture: None,
         backdrop_xray_blur_texture: None,
-        backdrop_xray_blur_mid_texture: None,
+        backdrop_xray_levels: Vec::new(),
         backdrop_xray_size: Size::from((0, 0)),
-        backdrop_xray_blur_size: Size::from((0, 0)),
+        backdrop_xray_radius: 0.0,
         backdrop_xray_key: crate::backdrop::BackdropKey::default(),
         backdrop_xray_blurred_key: crate::backdrop::BackdropKey::default(),
         backdrop_last_refresh: None,
@@ -2001,7 +1998,6 @@ fn layer_glass_mask_texture(
         mask: mask_tex.clone(),
         blur: None,
         blur_mid: None,
-        blur_size: Size::from((0, 0)),
         generated_at: Instant::now(),
         coverage,
     };
@@ -2009,7 +2005,6 @@ fn layer_glass_mask_texture(
         renderer,
         mask_tex.clone(),
         &mut entry.blur_mid,
-        &mut entry.blur_size,
         size,
         0.0,
         crate::backdrop::FilterPass::DistanceX,
@@ -2017,7 +2012,6 @@ fn layer_glass_mask_texture(
         renderer,
         mid,
         &mut entry.blur,
-        &mut entry.blur_size,
         size,
         0.0,
         crate::backdrop::FilterPass::DistanceY,
@@ -5901,7 +5895,7 @@ impl State {
             ));
         }
         let entry = backdrops.entry(id).or_default();
-        if entry.texture.is_none()
+        if entry.texture.is_none() || entry.radius != backdrop_blur || entry.size != out_size
             || (entry.key != key && backdrop_refresh_due(entry.last_refresh, Instant::now()))
         {
             let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> = Vec::new();
@@ -5929,7 +5923,7 @@ impl State {
                 ));
             }
             entry.last_refresh = Some(Instant::now());
-            snapshot_shared_backdrop(
+            entry.texture = snapshot_shared_backdrop(
                 renderer,
                 &mut entry.texture,
                 &mut entry.size,
@@ -5937,33 +5931,14 @@ impl State {
                 &below,
             );
             entry.key = key.clone();
-            entry.blurred_key = crate::backdrop::BackdropKey::default();
-            let pass_radius =
-                backdrop_blur / crate::backdrop::BACKDROP_DOWNSCALE as f32 / 2.0;
-            if pass_radius > 0.0
-                && let Some(snap) = entry.texture.clone()
-            {
-                let tex_size = entry.size;
-                if let Some(mid) = crate::backdrop::blur_texture_pass(
-                    renderer,
-                    snap,
-                    &mut entry.blur_mid_texture,
-                    &mut entry.blur_size,
-                    tex_size,
-                    pass_radius,
-                    crate::backdrop::FilterPass::Horizontal,
-                ) && let Some(_blurred) = crate::backdrop::blur_texture_pass(
-                    renderer,
-                    mid,
-                    &mut entry.blur_texture,
-                    &mut entry.blur_size,
-                    tex_size,
-                    pass_radius,
-                    crate::backdrop::FilterPass::Vertical,
-                ) {
-                    entry.blurred_key = key.clone();
-                }
-            }
+            entry.radius = backdrop_blur;
+            entry.blur_texture = entry.texture.clone().and_then(|snap| {
+                crate::backdrop::window_blur(
+                    renderer, snap, &mut entry.levels,
+                    &mut entry.blur_texture, entry.size, backdrop_blur,
+                )
+            });
+            entry.blurred_key = key.clone();
         }
         if entry.blurred_key == key
             && let Some(tex) = entry.blur_texture.clone()
@@ -6930,11 +6905,7 @@ impl State {
                     } else {
                         backdrop_blur
                     };
-                    let snap_size = if udev.backdrop_blur_texture.is_some() {
-                        udev.backdrop_blur_size
-                    } else {
-                        udev.backdrop_size
-                    };
+                    let snap_size = udev.backdrop_size;
                     // Alpha-mask shape first: the surface's own rendered
                     // alpha decides where glass draws (dock pill, popover
                     // bubble), so no frost leaks onto bare wallpaper in
@@ -7266,7 +7237,9 @@ impl State {
                         size.h,
                     ));
                 }
-                let frost = frost_wanted || !blur_eligible.is_empty();
+                let share_liquid = liquid_wanted && liquid_radius == backdrop_blur && backdrop_blur <= 8.0;
+                let frost = frost_wanted
+                    || (!share_liquid && !blur_eligible.is_empty() && key.windows.is_empty());
                 let filters = (
                     if liquid_wanted { liquid_radius } else { 0.0 },
                     if frost { backdrop_blur } else { 0.0 },
@@ -7324,7 +7297,7 @@ impl State {
                         info!("backdrop capture start");
                     }
                     let capture_started = Instant::now();
-                    snapshot_shared_backdrop(
+                    udev.backdrop_texture = snapshot_shared_backdrop(
                         &mut renderer,
                         &mut udev.backdrop_texture,
                         &mut udev.backdrop_size,
@@ -7336,59 +7309,28 @@ impl State {
                         warn!(ms = capture_ms, "slow backdrop snapshot");
                     }
                     let capture_started = Instant::now();
-                    // e22s02: two shared blur passes over the fresh
-                    // snapshot, paid once here instead of per window
-                    // per frame. Failure just leaves the raw snapshot
-                    // + per-window taps as the fallback.
-                    let pass_radius = backdrop_blur
-                        / crate::backdrop::BACKDROP_DOWNSCALE as f32
-                        / 2.0;
+                    // A six-pixel window and shell can reuse the same filtered image.
                     if liquid_wanted && let Some(raw) = udev.backdrop_texture.clone() {
-                        use crate::backdrop::{FilterPass, blur_texture_pass};
-                        let full = udev.backdrop_size;
-                        let half = Size::from(((full.w + 1) / 2, (full.h + 1) / 2));
-                        let mut size = half;
-                        let filtered = blur_texture_pass(
-                            &mut renderer, raw, &mut udev.liquid_half, &mut size,
-                            half, liquid_radius, FilterPass::LiquidDown,
-                        ).and_then(|mid| blur_texture_pass(
-                            &mut renderer, mid, &mut udev.liquid_full, &mut size,
-                            full, liquid_radius, FilterPass::LiquidUp,
-                        ));
-                        udev.liquid_full = filtered;
+                        udev.liquid_full = crate::backdrop::window_blur(
+                            &mut renderer, raw, &mut udev.liquid_levels,
+                            &mut udev.liquid_full, udev.backdrop_size, liquid_radius,
+                        );
                     } else {
                         udev.liquid_full = None;
-                        udev.liquid_half = None;
+                        udev.liquid_levels.clear();
                     }
                     udev.backdrop_filters = filters;
                     if !frost {
                         udev.backdrop_blur_texture = None;
-                        udev.backdrop_blur_mid_texture = None;
-                    }
-                    if frost && pass_radius > 0.0
-                        && let Some(snap) = udev.backdrop_texture.clone()
-                    {
-                        let tex_size = udev.backdrop_size;
-                        if let Some(mid) = crate::backdrop::blur_texture_pass(
-                            &mut renderer,
-                            snap,
-                            &mut udev.backdrop_blur_mid_texture,
-                            &mut udev.backdrop_blur_size,
-                            tex_size,
-                            pass_radius,
-                            crate::backdrop::FilterPass::Horizontal,
-                        ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
-                            &mut renderer,
-                            mid,
-                            &mut udev.backdrop_blur_texture,
-                            &mut udev.backdrop_blur_size,
-                            tex_size,
-                            pass_radius,
-                            crate::backdrop::FilterPass::Vertical,
-                        ) {
-                            let _ = blurred;
-                            udev.backdrop_blurred_key = key.clone();
-                        }
+                        udev.backdrop_levels.clear();
+                    } else {
+                        udev.backdrop_blur_texture = udev.backdrop_texture.clone().and_then(|snap| {
+                            crate::backdrop::window_blur(
+                                &mut renderer, snap, &mut udev.backdrop_levels,
+                                &mut udev.backdrop_blur_texture, udev.backdrop_size, backdrop_blur,
+                            )
+                        });
+                        udev.backdrop_blurred_key = key.clone();
                     }
                     let blur_ms = capture_started.elapsed().as_millis();
                     if blur_ms > 100 {
@@ -7399,7 +7341,10 @@ impl State {
                 }
                 // Pre-blurred texture when its key matches; the
                 // per-window tap radius drops to zero in that case.
-                if udev.backdrop_blurred_key == key
+                if share_liquid && let Some(tex) = udev.liquid_full.clone() {
+                    backdrop_texture = Some(tex);
+                    composite_blur_radius = 0.0;
+                } else if udev.backdrop_blurred_key == key
                     && let Some(blurred) = udev.backdrop_blur_texture.clone()
                 {
                     backdrop_texture = Some(blurred);
@@ -7417,11 +7362,10 @@ impl State {
                 };
                 if udev.backdrop_key.requires_layers_only(glass_any_xray)
                     && (udev.backdrop_xray_texture.is_none()
-                        || crate::backdrop::backdrop_needs_refresh(
-                            &udev.backdrop_xray_key,
-                            &frame_xray_key,
-                        ))
-                    && backdrop_refresh_due(udev.backdrop_xray_last_refresh, Instant::now())
+                        || udev.backdrop_xray_radius != backdrop_blur
+                        || udev.backdrop_xray_size != out_size
+                        || (udev.backdrop_xray_key != frame_xray_key
+                            && backdrop_refresh_due(udev.backdrop_xray_last_refresh, Instant::now())))
                 {
                     let mut below_xray: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
@@ -7437,42 +7381,23 @@ impl State {
                     }
                     if below_xray.is_empty() {
                         udev.backdrop_xray_texture = None;
+                        udev.backdrop_xray_blur_texture = None;
                     } else {
-                        snapshot_shared_backdrop(
+                        udev.backdrop_xray_texture = snapshot_shared_backdrop(
                             &mut renderer,
                             &mut udev.backdrop_xray_texture,
                             &mut udev.backdrop_xray_size,
                             out_size,
                             &below_xray,
                         );
-                        let pass_radius = backdrop_blur
-                            / crate::backdrop::BACKDROP_DOWNSCALE as f32
-                            / 2.0;
-                        if pass_radius > 0.0
-                            && let Some(snap) = udev.backdrop_xray_texture.clone()
-                        {
-                            let tex_size = udev.backdrop_xray_size;
-                            if let Some(mid) = crate::backdrop::blur_texture_pass(
-                                &mut renderer,
-                                snap,
-                                &mut udev.backdrop_xray_blur_mid_texture,
-                                &mut udev.backdrop_xray_blur_size,
-                                tex_size,
-                                pass_radius,
-                                crate::backdrop::FilterPass::Horizontal,
-                            ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
-                                &mut renderer,
-                                mid,
-                                &mut udev.backdrop_xray_blur_texture,
-                                &mut udev.backdrop_xray_blur_size,
-                                tex_size,
-                                pass_radius,
-                                crate::backdrop::FilterPass::Vertical,
-                            ) {
-                                let _ = blurred;
-                                udev.backdrop_xray_blurred_key = frame_xray_key.clone();
-                            }
-                        }
+                        udev.backdrop_xray_radius = backdrop_blur;
+                        udev.backdrop_xray_blur_texture = udev.backdrop_xray_texture.clone().and_then(|snap| {
+                            crate::backdrop::window_blur(
+                                &mut renderer, snap, &mut udev.backdrop_xray_levels,
+                                &mut udev.backdrop_xray_blur_texture, udev.backdrop_xray_size, backdrop_blur,
+                            )
+                        });
+                        udev.backdrop_xray_blurred_key = frame_xray_key.clone();
                     }
                     udev.backdrop_xray_key = frame_xray_key.clone();
                     udev.backdrop_xray_last_refresh = Some(Instant::now());
