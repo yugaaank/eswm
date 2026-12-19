@@ -375,7 +375,7 @@ epics:
     title: "Master Orientation + Dwindle Layout (geometry core)"
     wsjf_rank: 30
     status: planned
-    stories: [e32s01, e32s02, e32s03]
+    stories: [e32s01, e32s02, e32s03, e32s04, e32s05, e32s06]
     description: |
       Master orientation left/right/top/bottom per output (center deferred)
       and a dwindle layout backed by a per-workspace binary split tree:

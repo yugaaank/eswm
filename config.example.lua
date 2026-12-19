@@ -53,6 +53,9 @@ es.bind("Super+M", "toggle_minimize")
 -- es.bind("Super+Alt+equal", "dwindle_split_increase")
 -- es.bind("Super+Alt+V", "dwindle_preselect", 0)  -- next split vertical
 -- es.bind("Super+Alt+H", "dwindle_preselect", 1)  -- next split horizontal
+-- Multiple masters (master layout only):
+-- es.bind("Super+Alt+M", "add_master")     -- focused window joins the master area
+-- es.bind("Super+Alt+Shift+M", "remove_master")
 
 -- Quit eswm
 es.bind("Super+Alt+Backspace", "quit")

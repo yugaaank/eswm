@@ -628,6 +628,9 @@ pub struct Workspace {
     /// e32s05: one-shot forced split axis for the next inserted dwindle
     /// window (Hyprland `preselect`). Cleared on use.
     pub preselect_axis: Option<SplitAxis>,
+    /// e32s06: explicit master leaders in order (Hyprland `addmaster`).
+    /// Empty = implicit single master, the first tiled window.
+    pub master_ids: Vec<WindowId>,
     /// Dwindle split tree over this workspace's tiled windows (e32s02).
     /// None until the Dwindle layout first arranges this workspace;
     /// reconciled against the tiled set on every dwindle arrange.
@@ -2240,6 +2243,7 @@ impl WindowManager {
                 windows: Vec::new(),
                 focused: None,
                 preselect_axis: None,
+                master_ids: Vec::new(),
                 dwindle_tree: None,
             },
         );
@@ -2362,6 +2366,110 @@ impl WindowManager {
         if let Some(workspace) = self.workspaces.get_mut(&window.workspace) {
             workspace.preselect_axis = Some(axis);
         }
+    }
+
+    /// e32s06: partition a workspace's tiled ids into (leaders, stack).
+    /// Explicit `master_ids` filtered to the tiled set win; empty (or all
+    /// stale) falls back to the implicit single leader, `tiled[0]`.
+    fn master_partition(&self, workspace: &Workspace, tiled: &[WindowId]) -> (Vec<WindowId>, Vec<WindowId>) {
+        let explicit: Vec<WindowId> = workspace
+            .master_ids
+            .iter()
+            .copied()
+            .filter(|id| tiled.contains(id))
+            .collect();
+        let leaders = if explicit.is_empty() {
+            tiled.first().copied().map(|id| vec![id]).unwrap_or_default()
+        } else {
+            explicit
+        };
+        let stack = tiled
+            .iter()
+            .copied()
+            .filter(|id| !leaders.contains(id))
+            .collect();
+        (leaders, stack)
+    }
+
+    /// e32s06: Hyprland `addmaster` — promote the focused window (or the
+    /// first stack window when focus already leads) to master. The first
+    /// promotion seeds the implicit leader so single-master history is
+    /// preserved. Refused when it would leave no stack window.
+    pub fn add_master(&mut self) -> bool {
+        let Some(focused) = self.focused_id() else {
+            return false;
+        };
+        let Some(window) = self.windows.get(&focused) else {
+            return false;
+        };
+        let (workspace_id, output) = (window.workspace, window.output);
+        let tiled = self.arranged_tiled_ids(output);
+        if !tiled.contains(&focused) {
+            return false;
+        }
+        let Some(workspace) = self.workspaces.get(&workspace_id) else {
+            return false;
+        };
+        let (leaders, stack) = self.master_partition(workspace, &tiled);
+        if leaders.len() + 2 > tiled.len() {
+            return false;
+        }
+        let candidate = if leaders.contains(&focused) {
+            let Some(first_stack) = stack.first().copied() else {
+                return false;
+            };
+            first_stack
+        } else {
+            focused
+        };
+        let Some(workspace) = self.workspaces.get_mut(&workspace_id) else {
+            return false;
+        };
+        if workspace.master_ids.is_empty() {
+            // Seed with the implicit leader so adding a second master
+            // does not demote the historic first window.
+            workspace.master_ids = leaders.clone();
+        }
+        if workspace.master_ids.contains(&candidate) {
+            return false;
+        }
+        workspace.master_ids.push(candidate);
+        self.dirty = true;
+        self.arrange_output(output);
+        true
+    }
+
+    /// e32s06: Hyprland `removemaster` — demote the focused leader (or
+    /// the last leader when focus is in the stack). Refused below the
+    /// implicit single leader.
+    pub fn remove_master(&mut self) -> bool {
+        let Some(focused) = self.focused_id() else {
+            return false;
+        };
+        let Some(window) = self.windows.get(&focused) else {
+            return false;
+        };
+        let (workspace_id, output) = (window.workspace, window.output);
+        let tiled = self.arranged_tiled_ids(output);
+        let Some(workspace) = self.workspaces.get(&workspace_id) else {
+            return false;
+        };
+        let (leaders, _stack) = self.master_partition(workspace, &tiled);
+        if leaders.len() <= 1 {
+            return false;
+        }
+        let target = if leaders.contains(&focused) {
+            focused
+        } else {
+            *leaders.last().unwrap()
+        };
+        let Some(workspace) = self.workspaces.get_mut(&workspace_id) else {
+            return false;
+        };
+        workspace.master_ids.retain(|id| *id != target);
+        self.dirty = true;
+        self.arrange_output(output);
+        true
     }
 
     /// e32s04: Hyprland `togglesplit` on the focused window.
@@ -3615,10 +3723,22 @@ impl WindowManager {
         }
         let share = delta_px / total_px;
 
-        // e32s01t4: the master/stack boundary is ids {0, 1} in every
-        // orientation; which geographic side the master sits on decides
-        // the sign (dragging right grows a left master, shrinks a right one).
-        let master_boundary = (first == 0 && second == 1) || (first == 1 && second == 0);
+        // e32s01t4/e32s06: the master/stack boundary separates the leader
+        // set from the stack in every orientation; which geographic side
+        // the masters sit on decides the sign (dragging right grows a
+        // left master, shrinks a right one). Leader↔leader edges refuse.
+        let (leaders, stack_ids) = self
+            .workspaces
+            .get(&state.active_workspace)
+            .map(|ws| self.master_partition(ws, &ids))
+            .unwrap_or_default();
+        let first_leader = leaders.contains(&edge.first);
+        let second_leader = leaders.contains(&edge.second);
+        let master_boundary = first_leader != second_leader;
+        let stack_pair = stack_ids
+            .iter()
+            .position(|id| *id == edge.first)
+            .zip(stack_ids.iter().position(|id| *id == edge.second));
         let update = |splits: &mut TilingSplits| match (state.tiling_layout, edge.axis) {
             (TilingLayout::Master, _) if master_boundary => {
                 let master_first = matches!(
@@ -3629,14 +3749,14 @@ impl WindowManager {
                 splits.master_ratio = clamp_master_ratio(splits.master_ratio + signed);
                 true
             }
-            (TilingLayout::Master, _) if first >= 1 && second >= 1 => {
-                let n = ids.len().saturating_sub(1);
+            (TilingLayout::Master, _) if let Some((stack_first, stack_second)) = stack_pair => {
+                let n = stack_ids.len();
                 let mut weights = if splits.stack_weights.len() >= n {
                     splits.stack_weights.clone()
                 } else {
                     vec![1.0; n]
                 };
-                if !shift_pair(&mut weights, first - 1, second - 1, share) {
+                if !shift_pair(&mut weights, stack_first, stack_second, share) {
                     return false;
                 }
                 splits.stack_weights = weights;
@@ -3793,7 +3913,21 @@ impl WindowManager {
                 // transpose/mirror, because a master in the middle of
                 // nowhere helps nobody (center is a follow-up).
                 let ratio = output_state.splits.master_ratio;
-                let stack = &tiled[1..];
+                // e32s06: leaders share the master area; everyone else stacks.
+                // Write back only the filtered *explicit* list: persisting
+                // the implicit [tiled[0]] fallback would freeze leadership
+                // against Vec-order swaps (swap_focused exchanges slots).
+                let (leaders, stack_vec) = self.master_partition(&workspace, &tiled);
+                let stack: &[WindowId] = &stack_vec;
+                let explicit: Vec<WindowId> = workspace
+                    .master_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| tiled.contains(id))
+                    .collect();
+                if let Some(ws) = self.workspaces.get_mut(&output_state.active_workspace) {
+                    ws.master_ids = explicit;
+                }
                 match output_state.master_orientation {
                     MasterOrientation::Left | MasterOrientation::Right => {
                         let master_width = if tiled.len() == 1 {
@@ -3807,15 +3941,25 @@ impl WindowManager {
                             }
                             _ => inner.x,
                         };
-                        self.set_target_rect(
-                            tiled[0],
-                            Rect {
-                                x: master_x,
-                                y: inner.y,
-                                width: master_width,
-                                height: inner.height,
-                            },
-                        );
+                        // Leaders split the column height equally (the
+                        // single-leader case is the historic full height).
+                        let leader_gap = inner_gap as i32 + tb_h;
+                        let leader_cell_h = (inner.height as i32
+                            - leader_gap * (leaders.len() - 1) as i32)
+                            / leaders.len() as i32;
+                        let mut leader_top = inner.y;
+                        for id in &leaders {
+                            self.set_target_rect(
+                                *id,
+                                Rect {
+                                    x: master_x,
+                                    y: leader_top,
+                                    width: master_width,
+                                    height: leader_cell_h as u32,
+                                },
+                            );
+                            leader_top += leader_cell_h + leader_gap;
+                        }
                         // floating windows keep their own geometry; the tiler ignores them
                         // Inner gap only between master column and stack column.
                         // Stack windows fill the remaining height without gaps between them.
@@ -3874,15 +4018,24 @@ impl WindowManager {
                             }
                             _ => inner.y,
                         };
-                        self.set_target_rect(
-                            tiled[0],
-                            Rect {
-                                x: inner.x,
-                                y: master_y,
-                                width: inner.width,
-                                height: master_height,
-                            },
-                        );
+                        // Leaders split the row width equally.
+                        let leader_gap = inner_gap as i32;
+                        let leader_cell_w = (inner.width as i32
+                            - leader_gap * (leaders.len() - 1) as i32)
+                            / leaders.len() as i32;
+                        let mut leader_left = inner.x;
+                        for id in &leaders {
+                            self.set_target_rect(
+                                *id,
+                                Rect {
+                                    x: leader_left,
+                                    y: master_y,
+                                    width: leader_cell_w as u32,
+                                    height: master_height,
+                                },
+                            );
+                            leader_left += leader_cell_w + leader_gap;
+                        }
                         if !stack.is_empty() {
                             let stack_y = if master_y == inner.y {
                                 inner.y + master_height as i32 + inner_gap as i32
@@ -4174,6 +4327,7 @@ impl WindowManager {
                 windows: Vec::new(),
                 focused: None,
                 preselect_axis: None,
+                master_ids: Vec::new(),
                 dwindle_tree: None,
             },
         );
@@ -5197,7 +5351,7 @@ mod tests {
         let r3 = manager.window(w3).unwrap().target_rect;
         assert_eq!((r1.x, r1.y, r1.width, r1.height), (2, 2, 1149, 538));
         assert_eq!((r2.x, r2.y, r2.width, r2.height), (2, 540, 1149, 538));
-        assert_eq!((r3.x, r3.width, r3.height), (1151, 767));
+        assert_eq!((r3.x, r3.width, r3.height), (1151, 767, 1076));
         // Removing the focused leader restores single-master geometry.
         assert!(manager.remove_master());
         let r1 = manager.window(w1).unwrap().target_rect;

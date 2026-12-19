@@ -3540,6 +3540,17 @@ pub(crate) fn execute_action(
         // e32s04: layout actions. Optional arg is percent (10 -> ±0.10);
         // default step 0.05. Wrong-layout binds stay Intercept (a bind
         // must never leak the keypress to the focused client).
+        // e32s06: Hyprland addmaster/removemaster.
+        "add_master" => {
+            if state.wm.add_master() {
+                crate::apply_layout(state);
+            }
+        }
+        "remove_master" => {
+            if state.wm.remove_master() {
+                crate::apply_layout(state);
+            }
+        }
         "increase_master_ratio" | "decrease_master_ratio" => {
             let step = arg.filter(|a| *a != 0).map(|a| a as f64 / 100.0).unwrap_or(0.05);
             let delta = if action == "decrease_master_ratio" { -step.abs() } else { step.abs() };
@@ -8928,7 +8939,7 @@ mod tests {
         let output = state
             .wm
             .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
-        let _w1 = state.wm.add_window(output, "kitty", "one").unwrap();
+        let w1 = state.wm.add_window(output, "kitty", "one").unwrap();
         let w2 = state.wm.add_window(output, "kitty", "two").unwrap();
         let _w3 = state.wm.add_window(output, "kitty", "three").unwrap();
         assert!(state.wm.focus_window(w2));
@@ -8937,8 +8948,8 @@ mod tests {
             assert!(matches!(result, FilterResult::Intercept(())), "{action}");
         }
         // add+remove round-trip: back to one full-height master.
-        let r1 = state.wm.workspaces().next().unwrap().windows[0];
-        assert_eq!(state.wm.window(r1).unwrap().target_rect.height, 1076);
+        // (Fixture defaults: outer/inner 10 + border 2 -> inner height 1056.)
+        assert_eq!(state.wm.window(w1).unwrap().target_rect.height, 1056);
     }
 
     use smithay::backend::allocator::Format;

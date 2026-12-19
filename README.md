@@ -518,7 +518,9 @@ be toggled between tiled/floating with `Super+Space` or `toggle_window_mode`.
 `es.dsp.set_tiling_layout("master" | "equal" | "dwindle")` picks the tiling
 algorithm per output (config key `tiling_layout` does the same):
 
-- **master** — one master window plus a stack. `es.dsp.set_master_orientation("left" | "right" | "top" | "bottom")`
+- **master** — one master window plus a stack (bind `add_master` /
+  `remove_master` to share the master area between several windows).
+  `es.dsp.set_master_orientation("left" | "right" | "top" | "bottom")`
   (config key `master_orientation`) chooses which edge the master area hugs;
   default `left`.
 - **equal** — equal-sized grid cells.
