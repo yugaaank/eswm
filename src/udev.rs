@@ -8888,6 +8888,29 @@ mod tests {
         }
     }
 
+    // e32s05t3: dwindle_preselect arg encoding (0=vertical, 1=horizontal,
+    // omitted = vertical).
+    #[test]
+    fn preselect_dispatch_maps_arg_to_axis() {
+        let display = wayland_server::Display::<State>::new().unwrap();
+        let mut state = crate::new_state("test", &display.handle(), true);
+        let output = state
+            .wm
+            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let _w = state.wm.add_window(output, "kitty", "one").unwrap();
+        let stored = |state: &State| {
+            state
+                .wm
+                .workspaces()
+                .find(|w| !w.windows.is_empty())
+                .and_then(|w| w.preselect_axis)
+        };
+        let _ = execute_action(&mut state, "dwindle_preselect", Some(1), &None, &None);
+        assert_eq!(stored(&state), Some(wm::SplitAxis::Horizontal));
+        let _ = execute_action(&mut state, "dwindle_preselect", None, &None, &None);
+        assert_eq!(stored(&state), Some(wm::SplitAxis::Vertical));
+    }
+
     use smithay::backend::allocator::Format;
 
     // e09s02t4 — a configured origin beats auto placement, and the first

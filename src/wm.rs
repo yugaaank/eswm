@@ -5115,6 +5115,35 @@ mod tests {
         );
     }
 
+    // e32s05t1: preselect forces the next split axis once, overriding the
+    // aspect rule — the compositor equivalent of calling dibs.
+    #[test]
+    fn preselect_forces_axis_once_in_tree_and_arrange() {
+        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
+            (1, Rect { x: 0, y: 0, width: 1000, height: 200 }),
+        ]);
+        // Wide leaf would split vertically by aspect; override forces horizontal.
+        let tree = DwindleTree::Leaf(1).insert_with_axis(2, Some(1), 0.5, &rects, Some(SplitAxis::Horizontal));
+        match &tree {
+            DwindleTree::Split { axis, .. } => assert_eq!(*axis, SplitAxis::Horizontal),
+            other => panic!("split expected, got {other:?}"),
+        }
+
+        let (mut manager, output) = manager();
+        manager.set_tiling_layout(TilingLayout::Dwindle);
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        manager.set_focused_preselect(SplitAxis::Horizontal);
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        let r2 = manager.window(second).unwrap().target_rect;
+        assert_eq!(r2.x, 2, "preselected horizontal split stacks below, not beside");
+        assert!(r2.y > 2);
+        // Consumed: the next window follows aspect again (second is tall -> horizontal too,
+        // so instead verify the stored preselect cleared).
+        let ws = manager.workspaces.values().find(|w| w.windows.contains(&second)).unwrap();
+        assert!(ws.preselect_axis.is_none(), "preselect is one-shot");
+        let _ = first;
+    }
+
     // e10s02t8: reset restores every split input on the output in one pass.
     #[test]
     fn reset_tiling_splits_restores_defaults() {
