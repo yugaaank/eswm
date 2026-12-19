@@ -989,6 +989,16 @@ mod tests {
 
     // e22s01 — uniform derivation carries grading and edge terms.
     #[test]
+    fn glass_scales_separate_lens_dispersion_and_hairlines() {
+        assert_eq!(glass_scales(None, 1.0), [1.0; 3]);
+        assert_eq!(glass_scales(Some((3840, 2160).into()), 1.5), [1.0; 3]);
+        let [lens, split, pixel] = glass_scales(Some((1920, 1200).into()), 1.0);
+        assert!((lens - 0.60858).abs() < 0.0001);
+        assert!((split - 0.55556).abs() < 0.0001);
+        assert!((pixel - 0.66667).abs() < 0.0001);
+    }
+
+    #[test]
     fn glass_pointer_tracks_cursor_at_fractional_scale() {
         let cursor = Point::from((80.0, 36.0));
         assert_eq!(glass_pointer(cursor, 1.25), [100.0, 45.0, 150.0]);
