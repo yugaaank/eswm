@@ -265,6 +265,9 @@ pub struct UdevData {
     /// e22s02: pre-blurred snapshot (two shared passes at refresh)
     /// plus its scratch texture and the key it was blurred under.
     backdrop_blur_texture: Option<GlesTexture>,
+    liquid_half: Option<GlesTexture>,
+    liquid_full: Option<GlesTexture>,
+    backdrop_filters: (f32, f32),
     backdrop_blur_mid_texture: Option<GlesTexture>,
     backdrop_blur_size: Size<i32, Physical>,
     backdrop_blurred_key: crate::backdrop::BackdropKey,
@@ -747,6 +750,9 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         backdrop_key: crate::backdrop::BackdropKey::default(),
         backdrop_size: Size::from((0, 0)),
         backdrop_blur_texture: None,
+        liquid_half: None,
+        liquid_full: None,
+        backdrop_filters: (0.0, 0.0),
         backdrop_blur_mid_texture: None,
         backdrop_blur_size: Size::from((0, 0)),
         backdrop_blurred_key: crate::backdrop::BackdropKey::default(),
@@ -1610,55 +1616,8 @@ fn snapshot_shared_backdrop(
         let mut frame = gl.render(&mut target, tex_size, Transform::Normal).ok()?;
         let _ = frame.clear(Color32F::TRANSPARENT, &damage);
         draw_render_elements(&mut frame, 1.0, &elements, &damage).ok()?;
-        // UAT diagnostic: a near-black/empty snapshot makes every
-        // glass surface read as flat dark tint ("no liquid glass").
-        // Warn only then, so a healthy capture stays silent.
-        let cx = (tex_size.w / 2).max(0);
-        let cy = (tex_size.h / 2).max(0);
-        let mut px = [0u8; 4 * 16];
-        let _ = frame.with_context(|gl| unsafe {
-            gl.ReadPixels(
-                cx.saturating_sub(2),
-                cy.saturating_sub(2),
-                4,
-                4,
-                smithay::backend::renderer::gles::ffi::RGBA,
-                smithay::backend::renderer::gles::ffi::UNSIGNED_BYTE,
-                px.as_mut_ptr() as *mut std::ffi::c_void,
-            );
-        });
-        let mean = |i: usize| -> f32 {
-            px.iter().skip(i).step_by(4).map(|v| *v as f32).sum::<f32>() / 16.0
-        };
-        let (mr, mg, mb, ma) = (mean(0), mean(1), mean(2), mean(3));
-        // Bottom strip (dock region) + top strip (bar region): a
-        // capture can have centre content yet empty edges if the
-        // wallpaper element landed offset/scaled wrong in the FBO.
-        let mut strip = |y: i32| -> (f32, f32) {
-            let mut buf = [0u8; 4 * 64];
-            let _ = frame.with_context(|gl| unsafe {
-                gl.ReadPixels(
-                    0,
-                    y,
-                    64,
-                    1,
-                    smithay::backend::renderer::gles::ffi::RGBA,
-                    smithay::backend::renderer::gles::ffi::UNSIGNED_BYTE,
-                    buf.as_mut_ptr() as *mut std::ffi::c_void,
-                );
-            });
-            let lum: f32 = buf.iter().step_by(4).map(|v| *v as f32).sum(); // skip(0) heroically skipped nothing.
-            let alp: f32 = buf.iter().skip(3).step_by(4).map(|v| *v as f32).sum();
-            (lum / 64.0, alp / 64.0)
-        };
-        let (bot_lum, bot_a) = strip(tex_size.h.saturating_sub(1));
-        let (top_lum, top_a) = strip(0);
-        if ma < 12.0 || (mr + mg + mb) < 24.0 || bot_a < 12.0 || top_a < 12.0 {
-            warn!(
-                "backdrop snapshot content: centre rgba=({mr:.0},{mg:.0},{mb:.0},{ma:.0}) top lum/a=({top_lum:.0}/{top_a:.0}) bottom lum/a=({bot_lum:.0}/{bot_a:.0}) below={} tex={tex_size:?}",
-                elements.len(),
-            );
-        }
+        // Keep the snapshot on the GPU. Three diagnostic readbacks per
+        // refresh were making the CPU queue for a wallpaper autograph.
         // No fence wait: snapshot and composite are submitted on the
         // same GL context in one frame, so ordering is guaranteed.
         // The sync point just needs to live until the block ends.
@@ -6787,6 +6746,9 @@ impl State {
         // or not); wakes the shared snapshot capture below so a
         // windows-less desktop frosts its layers too.
         let mut layer_glass_wanted = false;
+        let mut liquid_wanted = false;
+        let mut frost_wanted = false;
+        let liquid_radius = (6.0 * output.current_scale().fractional_scale() as f32).min(backdrop_blur);
         let mut layer_glass_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_glass_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_shadow_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
@@ -6932,8 +6894,10 @@ impl State {
                     global_loc,
                     input_bounds,
                 );
-                if backdrop_blur > 0.0 && layer_glass_setting.is_some() {
+                if backdrop_blur > 0.0 && let Some(settings) = layer_glass_setting {
                     layer_glass_wanted = true;
+                    liquid_wanted |= settings.refraction > 0.0;
+                    frost_wanted |= settings.refraction <= 0.0;
                 }
                 // UAT diagnostic (once per surface): which gate keeps
                 // bar/dock hosts out of mask generation entirely.
@@ -7004,17 +6968,14 @@ impl State {
                     // With an alpha mask the quad discards outside the
                     // painted shape, so mask glass is safe there; the
                     // rect fallback stays gated.
-                    // Mask glass samples the RAW full-res snapshot with a
-                    // light in-shader blur (6px, hyprlerp's liquid blur
-                    // radius ballpark): the pre-blurred snapshot's
-                    // ~14px sigma erased thin backdrop detail (wallpaper
-                    // veins) entirely, reading as flat black in UAT.
-                    // Refraction, not frost amount, sells liquid glass.
-                    // Retain the raw fallback only when the shared filter failed.
-                    let (glass_tex, glass_radius, glass_snap_size) = if mask_pair.is_some() && layer_radius > 0.0 {
-                        match udev.backdrop_texture.clone() {
-                            Some(raw) => (raw, 6.0, udev.backdrop_size),
-                            None => (snapshot_tex, layer_radius, snap_size),
+                    // Keep the wallpaper detail the lens needs, even with heavy window frost.
+                    let (glass_tex, glass_radius, glass_snap_size) = if layer_glass.refraction > 0.0 {
+                        if let Some(tex) = udev.liquid_full.clone() {
+                            (tex, 0.0, udev.backdrop_size)
+                        } else if let Some(raw) = udev.backdrop_texture.clone() {
+                            (raw, liquid_radius, udev.backdrop_size)
+                        } else {
+                            (snapshot_tex, layer_radius, snap_size)
                         }
                     } else {
                         (snapshot_tex, layer_radius, snap_size)
@@ -7305,9 +7266,16 @@ impl State {
                         size.h,
                     ));
                 }
-                let needs = (udev.backdrop_texture.is_none()
-                    || crate::backdrop::backdrop_needs_refresh(&udev.backdrop_key, &key))
-                    && backdrop_refresh_due(udev.backdrop_last_refresh, Instant::now());
+                let frost = frost_wanted || !blur_eligible.is_empty();
+                let filters = (
+                    if liquid_wanted { liquid_radius } else { 0.0 },
+                    if frost { backdrop_blur } else { 0.0 },
+                );
+                let needs = udev.backdrop_texture.is_none()
+                    || udev.backdrop_filters != filters
+                    || udev.backdrop_size != out_size
+                    || (crate::backdrop::backdrop_needs_refresh(&udev.backdrop_key, &key)
+                        && (liquid_wanted || backdrop_refresh_due(udev.backdrop_last_refresh, Instant::now())));
                 if needs {
                     let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
@@ -7375,7 +7343,29 @@ impl State {
                     let pass_radius = backdrop_blur
                         / crate::backdrop::BACKDROP_DOWNSCALE as f32
                         / 2.0;
-                    if pass_radius > 0.0
+                    if liquid_wanted && let Some(raw) = udev.backdrop_texture.clone() {
+                        use crate::backdrop::{FilterPass, blur_texture_pass};
+                        let full = udev.backdrop_size;
+                        let half = Size::from(((full.w + 1) / 2, (full.h + 1) / 2));
+                        let mut size = half;
+                        let filtered = blur_texture_pass(
+                            &mut renderer, raw, &mut udev.liquid_half, &mut size,
+                            half, liquid_radius, FilterPass::LiquidDown,
+                        ).and_then(|mid| blur_texture_pass(
+                            &mut renderer, mid, &mut udev.liquid_full, &mut size,
+                            full, liquid_radius, FilterPass::LiquidUp,
+                        ));
+                        udev.liquid_full = filtered;
+                    } else {
+                        udev.liquid_full = None;
+                        udev.liquid_half = None;
+                    }
+                    udev.backdrop_filters = filters;
+                    if !frost {
+                        udev.backdrop_blur_texture = None;
+                        udev.backdrop_blur_mid_texture = None;
+                    }
+                    if frost && pass_radius > 0.0
                         && let Some(snap) = udev.backdrop_texture.clone()
                     {
                         let tex_size = udev.backdrop_size;

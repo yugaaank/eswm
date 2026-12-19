@@ -127,7 +127,7 @@ vec4 gaussian_axis(vec2 uv) {
 
 vec4 blur_sample(vec2 uv) {
     if (blur_step.x == 0.0 && blur_step.y == 0.0) return texture2D(tex, uv);
-    vec2 s = blur_step;
+    vec2 s = blur_step * mask_uv_scale;
     vec4 c = texture2D(tex, uv) * 4.0;
     c += texture2D(tex, uv + vec2( s.x, 0.0)) * 2.0;
     c += texture2D(tex, uv + vec2(-s.x, 0.0)) * 2.0;
@@ -141,6 +141,24 @@ vec4 blur_sample(vec2 uv) {
 }
 
 void main() {
+    // Liquid pyramid. A bar is a crop, not a very short monitor.
+    if (use_mask == 5 || use_mask == 6) {
+        vec2 p = v_coords;
+        vec2 d = blur_step;
+        vec2 other = vec2(d.x, -d.y);
+        vec4 corners = filter_tap(p + d) + filter_tap(p - d)
+                     + filter_tap(p + other) + filter_tap(p - other);
+        if (use_mask == 5) {
+            gl_FragColor = 0.5 * filter_tap(p) + 0.125 * corners;
+        } else {
+            vec2 x = vec2(2.0 * d.x, 0.0);
+            vec2 y = vec2(0.0, 2.0 * d.y);
+            vec4 axes = filter_tap(p + x) + filter_tap(p - x)
+                      + filter_tap(p + y) + filter_tap(p - y);
+            gl_FragColor = (axes + 2.0 * corners) / 12.0;
+        }
+        return;
+    }
     if (use_mask >= 3) {
         gl_FragColor = vec4(silhouetteDistance(v_coords) / reach, 0.0, 0.0, 1.0);
         return;

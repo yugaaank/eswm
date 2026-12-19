@@ -339,6 +339,8 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
 
 #[derive(Clone, Copy)]
 pub enum FilterPass {
+    LiquidDown,
+    LiquidUp,
     Horizontal,
     Vertical,
     DistanceX,
@@ -349,6 +351,10 @@ impl FilterPass {
     fn step(self, size: [f32; 2], radius: f32) -> [f32; 2] {
         let spacing = radius.max(0.0) / 4.0;
         match self {
+            Self::LiquidDown | Self::LiquidUp => {
+                let tap = if matches!(self, Self::LiquidDown) { spacing * 2.0 } else { spacing * 0.5 };
+                size.map(|n| tap / n.max(1.0))
+            }
             Self::Vertical | Self::DistanceY => [0.0, spacing / size[1].max(1.0)],
             Self::Horizontal | Self::DistanceX => [spacing / size[0].max(1.0), 0.0],
         }
@@ -391,8 +397,10 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
         Corners::default(),
         radius_downscaled_px,
     );
-    u.blur_step = pass.step(u.geo_size, radius_downscaled_px);
+    u.blur_step = pass.step([src.width() as f32, src.height() as f32], radius_downscaled_px);
     u.use_mask = match pass {
+        FilterPass::LiquidDown => 5,
+        FilterPass::LiquidUp => 6,
         FilterPass::DistanceX => 3,
         FilterPass::DistanceY => 4,
         _ => 2,
