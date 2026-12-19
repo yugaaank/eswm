@@ -174,6 +174,8 @@ Supported actions: `spawn_terminal`, `close_window`, `switch_workspace`,
 `swap_focused_prev/next`, `focus_workspace_prev/next`, `alt_tab_next`,
 `alt_tab_prev`, `toggle_fullscreen`,
 `toggle_maximized`, `toggle_window_mode`, `toggle_layout_mode`, `spawn_fuzzel`,
+Directional focus (e32s07): `focus_left`, `focus_right`, `focus_up`,
+`focus_down` move focus to the nearest tiled neighbour in that direction.
 Layout actions (e32s04): `increase_master_ratio` / `decrease_master_ratio`
 (optional percent arg, default ±0.05), `cycle_master_orientation_next` /
 `_prev`, and for dwindle `dwindle_toggle_split`, `dwindle_swap_split`,

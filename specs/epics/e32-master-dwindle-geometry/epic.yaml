@@ -38,6 +38,11 @@ stories:
     bcps: 8
     delta: ADDED
     status: planned
+  - id: e32s07
+    title: Directional focus (Super+arrows)
+    bcps: 5
+    delta: ADDED
+    status: in_progress
   - id: e32s06
     title: Multiple masters (addmaster/removemaster)
     bcps: 5

@@ -41,6 +41,12 @@ es.bind("Super+Space", "toggle_window_mode")
 es.bind("Super+Shift+Space", "toggle_window_mode")
 es.bind("Super+M", "toggle_minimize")
 
+-- Directional focus between tiled windows (e32s07)
+es.bind("Super+Left", "focus_left")
+es.bind("Super+Right", "focus_right")
+es.bind("Super+Up", "focus_up")
+es.bind("Super+Down", "focus_down")
+
 -- Layout actions (e32s04): optional percent arg scales the step (default ±0.05)
 -- es.bind("Super+comma", "decrease_master_ratio")
 -- es.bind("Super+period", "increase_master_ratio")

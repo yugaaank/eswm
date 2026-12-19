@@ -3540,6 +3540,18 @@ pub(crate) fn execute_action(
         // e32s04: layout actions. Optional arg is percent (10 -> ±0.10);
         // default step 0.05. Wrong-layout binds stay Intercept (a bind
         // must never leak the keypress to the focused client).
+        // e32s07: Hyprland movefocus l/r/u/d.
+        "focus_left" | "focus_right" | "focus_up" | "focus_down" => {
+            let direction = match action {
+                "focus_left" => wm::Direction::Left,
+                "focus_right" => wm::Direction::Right,
+                "focus_up" => wm::Direction::Up,
+                _ => wm::Direction::Down,
+            };
+            if state.wm.focus_direction(direction) {
+                crate::apply_layout(state);
+            }
+        }
         // e32s06: Hyprland addmaster/removemaster.
         "add_master" => {
             if state.wm.add_master() {

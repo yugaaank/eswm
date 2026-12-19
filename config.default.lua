@@ -60,6 +60,12 @@ es.gesture { fingers = 3, direction = "swipe", mods = "Super", action = "move" }
 es.gesture { fingers = 3, direction = "swipe", mods = "Super+Shift", action = "resize" }
 es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_zoom", mode = "live" }
 
+-- Directional focus between tiled windows (e32s07): geometric nearest-neighbour.
+es.bind("Super+Left", "focus_left")
+es.bind("Super+Right", "focus_right")
+es.bind("Super+Up", "focus_up")
+es.bind("Super+Down", "focus_down")
+
 -- Layout actions (e32s04-s06). Harmless no-ops when the current layout
 -- does not support them — binds never leak to the focused client.
 -- Master ratio (mfact) and orientation edge:

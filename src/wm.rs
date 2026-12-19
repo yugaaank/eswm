@@ -321,6 +321,16 @@ pub enum MasterOrientation {
     Bottom,
 }
 
+/// Cardinal direction for geometric focus navigation (e32s07) —
+/// Hyprland's `movefocus l/r/u/d` in a trench coat.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// How a maximized window meets the screen edge.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MaximizeMode {
@@ -4185,6 +4195,88 @@ impl WindowManager {
     }
 
     /// Move focus to the next/previous window of the active workspace.
+    /// e32s07: move focus to the nearest arranged neighbour in `dir`
+    /// (Hyprland `movefocus`). Overlapping candidates on the orthogonal
+    /// axis win; edge distance breaks ties; no wrap at screen edges.
+    pub fn focus_direction(&mut self, dir: Direction) -> bool {
+        let Some(current_id) = self.focused else {
+            return false;
+        };
+        let Some(output) = self.windows.get(&current_id).map(|w| w.output) else {
+            return false;
+        };
+        // Rects must reflect the current layout, not last season's.
+        self.dirty = true;
+        self.arrange_output(output);
+        let Some(current) = self.windows.get(&current_id).map(|w| w.target_rect) else {
+            return false;
+        };
+        if current.width == 0 || current.height == 0 {
+            return false;
+        }
+        let cur_right = current.x + current.width as i32;
+        let cur_bottom = current.y + current.height as i32;
+        let cur_cx = current.x + current.width as i32 / 2;
+        let cur_cy = current.y + current.height as i32 / 2;
+        // (primary edge distance, orthogonal centre distance, overlaps)
+        let mut best: Option<(i32, i32, bool, WindowId)> = None;
+        for id in self.arranged_tiled_ids(output) {
+            if id == current_id {
+                continue;
+            }
+            let Some(rect) = self.windows.get(&id).map(|w| w.target_rect) else {
+                continue;
+            };
+            if rect.width == 0 || rect.height == 0 {
+                continue;
+            }
+            let right = rect.x + rect.width as i32;
+            let bottom = rect.y + rect.height as i32;
+            // 2px tolerance: border/gap rounding must not orphan a neighbour.
+            let (primary, overlaps, orth) = match dir {
+                Direction::Right => (
+                    rect.x - cur_right,
+                    rect.y < cur_bottom && bottom > current.y,
+                    (rect.y + rect.height as i32 / 2 - cur_cy).abs(),
+                ),
+                Direction::Left => (
+                    current.x - right,
+                    rect.y < cur_bottom && bottom > current.y,
+                    (rect.y + rect.height as i32 / 2 - cur_cy).abs(),
+                ),
+                Direction::Down => (
+                    rect.y - cur_bottom,
+                    rect.x < cur_right && right > current.x,
+                    (rect.x + rect.width as i32 / 2 - cur_cx).abs(),
+                ),
+                Direction::Up => (
+                    current.y - bottom,
+                    rect.x < cur_right && right > current.x,
+                    (rect.x + rect.width as i32 / 2 - cur_cx).abs(),
+                ),
+            };
+            if primary < -2 {
+                continue;
+            }
+            let candidate = (primary.max(-2), orth, overlaps, id);
+            let better = match best {
+                None => true,
+                Some((bp, bo, bov, _)) => {
+                    // Overlapping tier always beats non-overlapping.
+                    (candidate.2, std::cmp::Reverse(candidate.0), std::cmp::Reverse(candidate.1))
+                        > (bov, std::cmp::Reverse(bp), std::cmp::Reverse(bo))
+                }
+            };
+            if better {
+                best = Some(candidate);
+            }
+        }
+        let Some((_, _, _, target)) = best else {
+            return false;
+        };
+        self.focus_window(target)
+    }
+
     pub fn cycle_focus(&mut self, delta: i32) -> bool {
         self.cycle_focus_scoped(delta, FocusCycleScope::Workspace)
     }
@@ -5434,16 +5526,23 @@ mod tests {
         let w2 = manager.add_window(output, "kitty", "two").unwrap();
         let w3 = manager.add_window(output, "kitty", "three").unwrap();
         let w4 = manager.add_window(output, "kitty", "four").unwrap();
-        // Dwindle shape: w1 left half; right half split w2 over w3, w4 split from w3.
+        // Shape: w1 left half; right half 2x2-ish [w2 top | w3 w4 bottom].
+        // Assert direction-consistent invariants, not 1px tie-breaks.
         assert!(manager.focus_window(w1));
         assert!(manager.focus_direction(Direction::Right));
-        let right_side = manager.focused_id().unwrap();
-        assert!(right_side == w2 || right_side == w3);
-        // Down then Left returns toward w1's row.
-        let _ = manager.focus_direction(Direction::Down);
+        let right = manager.focused_id().unwrap();
+        assert!(right != w1, "right must leave the master half");
+        assert!(manager.window(right).unwrap().target_rect.x >= 960);
         assert!(manager.focus_direction(Direction::Left));
-        assert_eq!(manager.focused_id(), Some(w1));
-        let _ = w4;
+        assert_eq!(manager.focused_id(), Some(w1), "left returns to the left half");
+        // Down from the top-right goes to the bottom row, Up comes back up.
+        assert!(manager.focus_window(w2));
+        assert!(manager.focus_direction(Direction::Down));
+        let below = manager.focused_id().unwrap();
+        assert!(below == w3 || below == w4);
+        assert!(manager.window(below).unwrap().target_rect.y >= 540);
+        assert!(manager.focus_direction(Direction::Up));
+        assert_eq!(manager.focused_id(), Some(w2));
     }
 
     // e10s02t8: reset restores every split input on the output in one pass.
