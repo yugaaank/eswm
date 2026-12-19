@@ -38,6 +38,11 @@ stories:
     bcps: 8
     delta: ADDED
     status: planned
+  - id: e32s04
+    title: Layout actions (mfact, orientation cycle, dwindle split ops)
+    bcps: 5
+    delta: ADDED
+    status: in_progress
   - id: e32s03
     title: Lua surface (set_master_orientation, dwindle layout name, split ratio) + docs
     bcps: 5

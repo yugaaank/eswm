@@ -9,7 +9,7 @@ Bindable actions on top of the e32 geometry core, mirroring Hyprland's
 | Action | Behaviour | Hyprland reference |
 |---|---|---|
 | `increase_master_ratio` / `decrease_master_ratio` | master share ±step on the focused output, clamped by existing `clamp_master_ratio` | `layoutmsg mfact ±` |
-| `cycle_master_orientation_next` / `_prev` | rotate orientation Left→Right→Top→Bottom→Left on the focused output | `layoutmsg orientationnext/prev` |
+| `cycle_master_orientation_next` / `_prev` | rotate orientation Left→Right→Top→Bottom→Left; writes through to DecorationConfig (apply_layout re-syncs decoration→WM every pass, all outputs follow) | `layoutmsg orientationnext/prev` |
 | `dwindle_toggle_split` | flip the axis of the focused leaf's parent split | `layoutmsg togglesplit` |
 | `dwindle_swap_split` | swap the two children of the focused leaf's parent split | `layoutmsg swapsplit` |
 | `dwindle_split_increase` / `_decrease` | parent split share ±step, clamped 0.05..=0.95 | `layoutmsg splitratio ±` |

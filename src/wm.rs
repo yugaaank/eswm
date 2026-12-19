@@ -203,6 +203,60 @@ impl DwindleTree {
         split_leaf(self, target, id, axis, share)
     }
 
+    /// e32s04: flip the split axis of `id`'s immediate parent split
+    /// (Hyprland `togglesplit`). False when `id` is the root leaf or absent.
+    pub fn toggle_split(&mut self, id: WindowId) -> bool {
+        match self {
+            DwindleTree::Leaf(_) => false,
+            DwindleTree::Split { axis, first, second, .. } => {
+                if is_leaf_child(first, id) || is_leaf_child(second, id) {
+                    *axis = match axis {
+                        SplitAxis::Vertical => SplitAxis::Horizontal,
+                        SplitAxis::Horizontal => SplitAxis::Vertical,
+                    };
+                    true
+                } else {
+                    first.toggle_split(id) || second.toggle_split(id)
+                }
+            }
+        }
+    }
+
+    /// e32s04: swap the two children of `id`'s immediate parent split
+    /// (Hyprland `swapsplit`).
+    pub fn swap_split(&mut self, id: WindowId) -> bool {
+        match self {
+            DwindleTree::Leaf(_) => false,
+            DwindleTree::Split { first, second, .. } => {
+                if is_leaf_child(first, id) || is_leaf_child(second, id) {
+                    std::mem::swap(&mut **first, &mut **second);
+                    true
+                } else {
+                    first.swap_split(id) || second.swap_split(id)
+                }
+            }
+        }
+    }
+
+    /// e32s04: adjust the immediate parent split's first-child share by
+    /// `delta`, clamped to 0.05..=0.95 (Hyprland `splitratio`).
+    pub fn adjust_share(&mut self, id: WindowId, delta: f64) -> bool {
+        if !delta.is_finite() {
+            return false;
+        }
+        match self {
+            DwindleTree::Leaf(_) => false,
+            DwindleTree::Split { share, first, second, .. } => {
+                if is_leaf_child(first, id) || is_leaf_child(second, id) {
+                    *share = (*share + delta).clamp(0.05, 0.95);
+                    true
+                } else {
+                    first.adjust_share(id, delta) || second.adjust_share(id, delta)
+                }
+            }
+        }
+    }
+
     /// Remove `id`; its sibling subtree takes the freed slot unchanged.
     /// Returns None when the tree empties or the id was not present —
     /// callers reconcile against the arranged set first, so a missing id
@@ -2259,6 +2313,87 @@ impl WindowManager {
         }
     }
 
+    /// e32s04: run a dwindle tree op on the focused window's parent split,
+    /// then re-arrange its output. False (no-op) without a focused tree.
+    fn focused_tree_op(&mut self, op: impl FnOnce(&mut DwindleTree, WindowId) -> bool) -> bool {
+        let Some(id) = self.focused_id() else {
+            return false;
+        };
+        let Some(window) = self.windows.get(&id) else {
+            return false;
+        };
+        let (workspace_id, output) = (window.workspace, window.output);
+        let Some(workspace) = self.workspaces.get_mut(&workspace_id) else {
+            return false;
+        };
+        let Some(tree) = workspace.dwindle_tree.as_mut() else {
+            return false;
+        };
+        if !op(tree, id) {
+            return false;
+        }
+        self.dirty = true;
+        self.arrange_output(output);
+        true
+    }
+
+    /// e32s04: Hyprland `togglesplit` on the focused window.
+    pub fn toggle_focused_split(&mut self) -> bool {
+        self.focused_tree_op(|tree, id| tree.toggle_split(id))
+    }
+
+    /// e32s04: Hyprland `swapsplit` on the focused window.
+    pub fn swap_focused_split(&mut self) -> bool {
+        self.focused_tree_op(|tree, id| tree.swap_split(id))
+    }
+
+    /// e32s04: Hyprland `splitratio` delta on the focused window's parent.
+    pub fn adjust_focused_split_share(&mut self, delta: f64) -> bool {
+        self.focused_tree_op(|tree, id| tree.adjust_share(id, delta))
+    }
+
+    /// e32s04: relative master-ratio change on the focused output
+    /// (Hyprland `mfact` delta), clamped like the drag path.
+    pub fn adjust_master_ratio(&mut self, delta: f64) -> bool {
+        if !delta.is_finite() {
+            return false;
+        }
+        let Some(output) = self.focused_output_id() else {
+            return false;
+        };
+        let Some(state) = self.outputs.get_mut(&output) else {
+            return false;
+        };
+        state.splits.master_ratio = clamp_master_ratio(state.splits.master_ratio + delta);
+        self.dirty = true;
+        self.arrange_output(output);
+        true
+    }
+
+    /// e32s04: rotate the focused output's master orientation
+    /// (Hyprland `orientationnext`/`prev`): Left→Right→Top→Bottom.
+    pub fn cycle_master_orientation(&mut self, delta: i32) -> bool {
+        let Some(output) = self.focused_output_id() else {
+            return false;
+        };
+        let Some(state) = self.outputs.get(&output) else {
+            return false;
+        };
+        const ORDER: [MasterOrientation; 4] = [
+            MasterOrientation::Left,
+            MasterOrientation::Right,
+            MasterOrientation::Top,
+            MasterOrientation::Bottom,
+        ];
+        let index = ORDER
+            .iter()
+            .position(|o| *o == state.master_orientation)
+            .unwrap_or(0);
+        let next = ORDER[(index as i32 + delta).rem_euclid(ORDER.len() as i32) as usize];
+        self.set_master_orientation_on(output, next);
+        true
+    }
+
     fn dwindle_share(&self) -> f64 {
         let ratio = if self.dwindle_split_ratio > 0.0 {
             self.dwindle_split_ratio
@@ -4053,6 +4188,13 @@ pub fn maximized_decoration(
 /// `titlebar_height` is added to vertical gaps between rows so that a lower
 /// window's titlebar (which extends upward from its target_rect) never overlaps
 /// the window above it.
+/// e32s04: is `tree` exactly the leaf `id`? Split ops act on the parent of
+/// such a child, never on deeper ancestors — one pair changes, the rest
+/// of the tree minds its own business.
+fn is_leaf_child(tree: &DwindleTree, id: WindowId) -> bool {
+    matches!(tree, DwindleTree::Leaf(leaf) if *leaf == id)
+}
+
 /// e32s02: walk a dwindle tree over `rect`, assigning each leaf its slice.
 /// `gap_vertical` separates children of a vertical split, `gap_horizontal`
 /// children of a horizontal one (callers pass inner_gap + titlebar_height
@@ -4889,6 +5031,7 @@ mod tests {
     fn layout_actions_tree_ops_hit_immediate_parent_only() {
         let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
             (1, Rect { x: 0, y: 0, width: 1000, height: 500 }),
+            (2, Rect { x: 0, y: 0, width: 500, height: 1000 }),
             (3, Rect { x: 0, y: 0, width: 500, height: 1000 }),
         ]);
         // Tree: V[1, H[2, 3]] — leaf 3's parent is the inner H split.

@@ -41,6 +41,17 @@ es.bind("Super+Space", "toggle_window_mode")
 es.bind("Super+Shift+Space", "toggle_window_mode")
 es.bind("Super+M", "toggle_minimize")
 
+-- Layout actions (e32s04): optional percent arg scales the step (default ±0.05)
+-- es.bind("Super+comma", "decrease_master_ratio")
+-- es.bind("Super+period", "increase_master_ratio")
+-- es.bind("Super+Alt+comma", "cycle_master_orientation_prev")
+-- es.bind("Super+Alt+period", "cycle_master_orientation_next")
+-- Dwindle only:
+-- es.bind("Super+Alt+T", "dwindle_toggle_split")
+-- es.bind("Super+Alt+S", "dwindle_swap_split")
+-- es.bind("Super+Alt+minus", "dwindle_split_decrease")
+-- es.bind("Super+Alt+equal", "dwindle_split_increase")
+
 -- Quit eswm
 es.bind("Super+Alt+Backspace", "quit")
 

@@ -3537,6 +3537,48 @@ pub(crate) fn execute_action(
                 crate::apply_layout(state);
             }
         }
+        // e32s04: layout actions. Optional arg is percent (10 -> ±0.10);
+        // default step 0.05. Wrong-layout binds stay Intercept (a bind
+        // must never leak the keypress to the focused client).
+        "increase_master_ratio" | "decrease_master_ratio" => {
+            let step = arg.filter(|a| *a != 0).map(|a| a as f64 / 100.0).unwrap_or(0.05);
+            let delta = if action == "decrease_master_ratio" { -step.abs() } else { step.abs() };
+            if state.wm.adjust_master_ratio(delta) {
+                crate::apply_layout(state);
+            }
+        }
+        "cycle_master_orientation_next" | "cycle_master_orientation_prev" => {
+            let delta = if action.ends_with("_prev") { -1 } else { 1 };
+            if state.wm.cycle_master_orientation(delta) {
+                // apply_layout re-syncs decoration -> WM every pass, so the
+                // new orientation must land in DecorationConfig too, or the
+                // sync stomps it back to the config value instantly.
+                if let Some(output) = state.wm.focused_output_id()
+                    && let Some(entry) = state.wm.outputs().find(|o| o.id == output)
+                {
+                    let orientation = entry.master_orientation;
+                    state.decoration.borrow_mut().master_orientation = orientation;
+                }
+                crate::apply_layout(state);
+            }
+        }
+        "dwindle_toggle_split" => {
+            if state.wm.toggle_focused_split() {
+                crate::apply_layout(state);
+            }
+        }
+        "dwindle_swap_split" => {
+            if state.wm.swap_focused_split() {
+                crate::apply_layout(state);
+            }
+        }
+        "dwindle_split_increase" | "dwindle_split_decrease" => {
+            let step = arg.filter(|a| *a != 0).map(|a| a as f64 / 100.0).unwrap_or(0.05);
+            let delta = if action == "dwindle_split_decrease" { -step.abs() } else { step.abs() };
+            if state.wm.adjust_focused_split_share(delta) {
+                crate::apply_layout(state);
+            }
+        }
         "exec_cmd" => {
             if let Some(cmd) = cmd {
                 let _ = crate::spawn_shell_command(cmd);
