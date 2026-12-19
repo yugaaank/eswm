@@ -5944,7 +5944,10 @@ impl State {
         {
             Some((tex, 0.0, entry.texture.clone()))
         } else {
-            entry.texture.clone().map(|tex| (tex, backdrop_blur, None))
+            entry
+                .texture
+                .clone()
+                .map(|tex| (tex, backdrop_blur, entry.texture.clone()))
         }
     }
 
@@ -7921,15 +7924,18 @@ impl State {
                         {
                             (Some(tex), 0.0, udev.backdrop_xray_texture.clone())
                         } else {
-                            (udev.backdrop_xray_texture.clone(), backdrop_blur, None)
+                            (
+                                udev.backdrop_xray_texture.clone(),
+                                backdrop_blur,
+                                udev.backdrop_xray_texture.clone(),
+                            )
                         }
                     } else {
-                        let raw = if composite_blur_radius == 0.0 {
-                            udev.backdrop_texture.clone()
-                        } else {
-                            None
-                        };
-                        (backdrop_texture.clone(), composite_blur_radius, raw)
+                        (
+                            backdrop_texture.clone(),
+                            composite_blur_radius,
+                            udev.backdrop_texture.clone(),
+                        )
                     };
                     // BUG-2026-12-07-GLASS-XRAY-LOOK: a window
                     // overlapping another gets a private backdrop

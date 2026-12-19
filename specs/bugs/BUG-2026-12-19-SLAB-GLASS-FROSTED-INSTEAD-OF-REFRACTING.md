@@ -1,6 +1,6 @@
 # BUG-2026-12-19: Slab glass loses refraction when the scene is preblurred
 
-status: open (fix in progress)
+status: fixed in code (operator visual check pending)
 severity: medium
 scope: window backdrop glass
 reported_by: operator

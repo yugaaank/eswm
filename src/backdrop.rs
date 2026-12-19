@@ -342,8 +342,14 @@ fn slab_lens(bounds: Rectangle<i32, Physical>, scale: f32, strength: f32) -> [f3
     [center, bezel, scale, 1.0 - (1.0 + 0.08 * strength).recip()]
 }
 
-fn edge_detail(glass: &GlassSettings, frost: (u32, u32), source: (u32, u32)) -> bool {
-    glass.slab && glass.refraction > 0.0 && glass.refraction_spread > 0.0 && frost == source
+fn edge_detail(glass: &GlassSettings, _frost: (u32, u32), source: (u32, u32)) -> bool {
+    // Both textures cover the same scene in normalized UV space; their pixel
+    // dimensions need not match (the blur pyramid likes to travel light).
+    glass.slab
+        && glass.refraction > 0.0
+        && glass.refraction_spread > 0.0
+        && source.0 > 0
+        && source.1 > 0
 }
 
 fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {

@@ -271,9 +271,10 @@ void main() {
     // and spectral separation independent of this interior displacement.
     vec2 uv = v_coords + offset;
     uv.y += (slab.x - coords.y) * slab.w * texel.y;
-    float clarity = edge_detail == 1
-        ? 0.88 * window_lens * (1.0 - smoothstep(0.12, 1.0, depth))
-        : 0.0;
+    // A slab is a pane, not just a 36px decorative rim: keep the raw scene
+    // visible through its full area so the magnification bends recognizable
+    // detail instead of leaving a uniformly frosted center.
+    float clarity = edge_detail == 1 ? 0.88 * clamp(window_lens, 0.0, 1.0) : 0.0;
     vec4 color = pane_sample(uv, pad, texel, clarity);
     if (color.a <= 0.0) discard;
     color.rgb /= color.a;
