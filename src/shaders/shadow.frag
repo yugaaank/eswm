@@ -6,8 +6,7 @@
 // is a logistic (erf-like) falloff: 1.0 deep inside the window, 0.5 exactly at
 // the edge, and a long tail that reaches zero well before the element rect.
 //
-// The window itself is drawn later, on top, so everything inside the shape is
-// hidden anyway. Only the tail outside the window is visible.
+// A translucent terminal should not need sunglasses to see its wallpaper.
 //
 // Uniforms supplied by smithay: `size`, `alpha`, `v_coords`.
 // Additional uniforms: `color` (rgb), `radius` (tl, tr, br, bl),
@@ -25,6 +24,7 @@ varying vec2 v_coords;
 uniform vec3 color;
 uniform vec4 radius;
 uniform vec4 shape;
+uniform vec2 frame_origin;
 uniform float blur;
 
 // Signed distance from `p` to a rounded box centred at the origin. Negative
@@ -42,6 +42,9 @@ void main() {
     vec2 p = v_coords * size;
     vec2 centre = shape.xy + shape.zw * 0.5;
     vec2 half_size = max(shape.zw * 0.5, vec2(0.0));
+    if (frame_origin.x >= 0.0 &&
+        sd_rounded_box(p - frame_origin - half_size, half_size, radius) <= 0.0)
+        discard;
 
     float d = sd_rounded_box(p - centre, half_size, radius);
     float sigma = max(blur, 0.0001);

@@ -46,6 +46,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesPixelProgram> {
                 UniformName::new("color", UniformType::_3f),
                 UniformName::new("radius", UniformType::_4f),
                 UniformName::new("shape", UniformType::_4f),
+                UniformName::new("frame_origin", UniformType::_2f),
                 UniformName::new("blur", UniformType::_1f),
             ],
         )
@@ -64,6 +65,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesPixelProgram> {
 /// frame relative to the quad's top-left, offset by the configured drop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowGeometry {
+    frame_origin: [f32; 2],
     pub element: Rect,
     pub shape: [f32; 4],
     pub radius: [f32; 4],
@@ -98,6 +100,7 @@ pub fn shadow_geometry(
     let bottom = frame.y.max(shape_y).checked_add(h)?.checked_add(spread)?;
 
     Some(ShadowGeometry {
+        frame_origin: [(frame.x - left) as f32, (frame.y - top) as f32],
         element: Rect {
             x: left,
             y: top,
@@ -194,13 +197,17 @@ pub fn layer_shadow_geometry(
     {
         return None;
     }
-    shadow_geometry(frame, Corners::all(corner_radius), blur, offset)
+    let mut geometry = shadow_geometry(frame, Corners::all(corner_radius), blur, offset)?;
+    // A layer's bounding box need not follow its painted silhouette.
+    geometry.frame_origin = [-1.0; 2];
+    Some(geometry)
 }
 
 /// The shader inputs for one shadow. Pure, so it can be checked without a GL
 /// context.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowUniforms {
+    pub frame_origin: [f32; 2],
     pub color: [f32; 3],
     pub radius: [f32; 4],
     pub shape: [f32; 4],
@@ -209,6 +216,7 @@ pub struct ShadowUniforms {
 
 pub fn shadow_uniforms(geometry: &ShadowGeometry, color: [u8; 4]) -> ShadowUniforms {
     ShadowUniforms {
+        frame_origin: geometry.frame_origin,
         color: [
             color[0] as f32 / 255.0,
             color[1] as f32 / 255.0,
@@ -234,6 +242,7 @@ pub fn shadow_element<R: AsGlRenderer>(
         Uniform::new("color", u.color),
         Uniform::new("radius", u.radius),
         Uniform::new("shape", u.shape),
+        Uniform::new("frame_origin", u.frame_origin),
         Uniform::new("blur", u.blur),
     ];
     let element_alpha = color[3] as f32 / 255.0 * alpha.clamp(0.0, 1.0);
