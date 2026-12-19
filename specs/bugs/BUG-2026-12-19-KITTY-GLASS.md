@@ -13,3 +13,8 @@ over widgets on DRM with native opacity unchanged.
 Follow-up: seams at (960, 600) on a 1920 × 1200 output. Smithay defaults
 an omitted source to the destination size. Specify full input bounds
 independently of the output and test both directions and odd dimensions.
+
+Optical follow-up: preserve the bright hairline and extend the window
+bevel's directional reflection into the lens. Compare GLES renders with
+and without bevel on the same captured sky. Require measurable light at
+6 px and unchanged interior at 32 px. Leave layer masks and plain frost alone.

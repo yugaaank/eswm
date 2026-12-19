@@ -215,7 +215,10 @@ void main() {
 
     // Circular bezel and Snell refraction, shared by analytic and sampled
     // silhouettes. Outside the bezel this reduces to one backdrop lookup.
-    float bezel = 26.0 * shape_scale;
+    // The sampled layer distance field ends at 27 px. Only analytic
+    // window edges have room for a wider lens.
+    float window_lens = use_mask == 0 ? refraction_strength * refraction_spread : 0.0;
+    float bezel = mix(26.0, 36.0, window_lens) * shape_scale;
     float depth = clamp(lens_dist / bezel, 0.0, 1.0);
     float remaining = 1.0 - depth;
     float slope = min(4.0, remaining * sqrt(remaining / max(depth * (2.0 - depth), 0.0001)));
@@ -268,6 +271,12 @@ void main() {
         color.rgb *= 1.0 - 0.38 * shade * min(refraction_strength, 1.0);
         color.rgb += min(rim, 0.90) * (spill * (1.0 - 0.24 * color.rgb) - 0.40 * color.rgb);
         float bevel = bevel_strength * (1.0 - smoothstep(0.0, 3.0, edge_dist));
+        // Carry the reflection down the curved face without painting a
+        // second border. The hairline already owns the first pixel.
+        float shoulder = smoothstep(0.5, 3.0, edge_dist)
+                       * (1.0 - smoothstep(0.0, 0.55 * bezel, edge_dist));
+        bevel += bevel_strength * window_lens * 0.46 * shoulder
+               * (1.0 - smoothstep(0.55, 1.0, luma));
         color.rgb += vec3(bevel * (0.25 + 0.75 * max(dot(outward, bevel_dir), 0.0)));
     }
 
