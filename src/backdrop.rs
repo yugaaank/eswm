@@ -1001,6 +1001,19 @@ mod tests {
 
     // e22s02 — per-pass tap step on the downscaled snapshot texture.
     #[test]
+    fn kawase_maps_full_source_in_both_directions() {
+        for (input, output) in [
+            ((1920, 1200), (960, 600)),
+            ((960, 600), (1920, 1200)),
+            ((960, 540), (1919, 1079)),
+        ] {
+            let (src, dst) = filter_rects(input.into(), output.into());
+            assert_eq!(src, Rectangle::from_size(Size::from((input.0 as f64, input.1 as f64))));
+            assert_eq!(dst, Size::from(output));
+        }
+    }
+
+    #[test]
     fn window_kawase_tracks_radius_and_odd_sizes() {
         let size = Size::from((1919, 1079));
         assert_eq!(kawase_levels(size, 0.0), 0);
