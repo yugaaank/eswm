@@ -304,6 +304,7 @@ mod tests {
         assert_eq!(u.color, [0.0, 0.0, 0.0]);
         assert_eq!(u.radius, g.radius);
         assert_eq!(u.shape, g.shape);
+        assert_eq!(u.frame_origin, [g.shape[0] - 2.0, g.shape[1] - 3.0]);
         assert_eq!(u.blur, 16.0);
     }
 
