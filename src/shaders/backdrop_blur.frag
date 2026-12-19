@@ -41,6 +41,7 @@ uniform float fresnel_strength;
 uniform float specular_strength;
 uniform vec2 specular_dir;
 uniform vec3 pointer_light; // physical position and radius, zero radius disables
+uniform vec3 optics; // lens size, spectral spread, pixel density
 uniform float chromatic_aberration;
 uniform float refraction_strength;
 uniform float refraction_spread;
@@ -171,7 +172,8 @@ void main() {
     float edge_dist = reach;
     float lens_dist = reach;
     vec2 outward = vec2(0.0);
-    float shape_scale = clamp(min(geo_size.x, geo_size.y) / 180.0, 0.45, 1.0);
+    float px = optics.z;
+    float shape_scale = clamp(min(geo_size.x, geo_size.y) / (180.0 * px), 0.45, 1.0);
     // Follow the rounded outline through each corner. The local normal
     // keeps a long edge straight even far from the middle of a window.
     if (use_mask == 0 && (refraction_strength > 0.0 || bevel_strength > 0.0
@@ -216,33 +218,32 @@ void main() {
 
     // Circular bezel and Snell refraction, shared by analytic and sampled
     // silhouettes. Outside the bezel this reduces to one backdrop lookup.
-    // The sampled layer distance field ends at 27 px. Only analytic
-    // window edges have room for a wider lens.
+    // A sampled silhouette runs out of distance before a large lens does.
     float window_lens = use_mask == 0 ? refraction_strength * refraction_spread : 0.0;
-    float bezel = mix(26.0, 36.0, window_lens) * shape_scale;
+    float bezel = 36.0 * optics.x * shape_scale;
+    if (use_mask == 1) bezel = min(bezel, reach - 1.0);
     float depth = clamp(lens_dist / bezel, 0.0, 1.0);
     float remaining = 1.0 - depth;
-    // Keep the tangent flat at the center and the outer lip pinned.
-    remaining *= 1.0 + 0.85 * window_lens * depth;
     float slope = min(4.0, remaining * sqrt(remaining / max(depth * (2.0 - depth), 0.0001)));
     vec3 normal = normalize(vec3(outward * slope, 1.0));
     vec3 ray = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.52);
-    float thickness = 38.0 * 1.35 * shape_scale * refraction_strength * refraction_spread;
+    float thickness = 38.4 * 1.35 * optics.x * shape_scale * refraction_strength * refraction_spread;
     vec2 offset = ray.xy * (thickness / max(-ray.z, 0.30)) * mask_uv_scale / geo_size;
     vec2 pad = refraction_strength > 0.0 ? min(vec2(0.49), 1.5 * mask_uv_scale / geo_size) : vec2(0.0);
     vec2 uv = v_coords + offset;
     vec4 color = blur_sample(clamp(uv, pad, 1.0 - pad));
-    if (slope > 0.0 && chromatic_aberration > 0.0 && refraction_strength > 0.0) {
-        vec2 split = offset * min(chromatic_aberration, 0.5) * refraction_strength;
-        vec3 left = blur_sample(clamp(uv - split * 0.5, pad, 1.0 - pad)).rgb;
-        vec3 right = blur_sample(clamp(uv + split * 0.5, pad, 1.0 - pad)).rgb;
-        color.r = 0.5 * (left.r + blur_sample(clamp(uv - split, pad, 1.0 - pad)).r);
-        color.g = 0.5 * color.g + 0.25 * (left.g + right.g);
-        color.b = 0.5 * (right.b + blur_sample(clamp(uv + split, pad, 1.0 - pad)).b);
+    if (color.a <= 0.0) discard;
+    color.rgb /= color.a;
+    float dispersion = min(chromatic_aberration * optics.y, 0.5) * refraction_strength;
+    if (dispersion > 0.001 && length(ray.xy) * thickness >= 0.5 * max(-ray.z, 0.30)) {
+        vec2 split = offset * dispersion;
+        vec4 red = blur_sample(clamp(uv - split, pad, 1.0 - pad));
+        vec4 blue = blur_sample(clamp(uv + split, pad, 1.0 - pad));
+        color.r = red.r / max(red.a, 0.001);
+        color.b = blue.b / max(blue.a, 0.001);
     }
 
-    // Color grading (premultiplied space; backdrop alpha is ~1 in
-    // the regions that matter, so straight-space intuitions hold).
+    // Grade straight RGB. A transparent edge shouldn't pay the alpha tax twice.
     float luma = dot(color.rgb, LUMA);
     color.rgb = mix(vec3(luma), color.rgb, saturation);
     float vib = vibrancy * (1.0 - luma);
@@ -259,20 +260,27 @@ void main() {
         tint = min(1.0, tint + 0.06 * clamp(luma, 0.0, 1.0) * smoothstep(0.0, 0.05, tint));
     color.rgb = mix(vivid, tint_color.rgb, tint);
     if (edge_dist < bezel) {
-        // Hyprlerp dark material, splay 0.40. Preserve independent light
-        // controls for presets that use a polished edge without a lens.
-        float facing = dot(outward, specular_dir);
-        float light = pow(max(facing, 0.0), 3.04) + 0.642 * pow(max(-facing, 0.0), 3.52);
-        float line = smoothstep(0.0, 0.55, edge_dist) * (1.0 - smoothstep(0.85, 2.15, edge_dist));
-        float decay = mix(2.2, max(bezel * 0.42, 6.0), 0.4);
-        float glow = exp(-max(edge_dist - 0.5, 0.0) / decay) * pow(max(1.0 - normal.z, 0.0), 2.24);
-        float rim = fresnel_strength * (0.148 * line + 0.06 * glow)
-                  + specular_strength * light * (0.68 * line + 0.268 * glow);
-        if (window_lens > 0.0 && pointer_light.z > 0.0 && specular_strength > 0.0) {
+        vec2 illumination = specular_dir;
+        vec2 toward = pointer_light.xy - geo_origin - geo_size * 0.5;
+        float distance_to_center = length(toward);
+        if (pointer_light.z > 0.0 && distance_to_center > 0.001 && refraction_strength > 0.0) {
+            float extent = max(400.0 * px, 1.25 * max(geo_size.x, geo_size.y));
+            float weight = 0.22 * exp(-distance_to_center / extent);
+            illumination = normalize(mix(illumination, toward / distance_to_center, weight));
+        }
+        float facing = dot(outward, illumination);
+        float light = pow(max(facing, 0.0), 2.605) + 0.6765 * pow(max(-facing, 0.0), 3.04);
+        float line = smoothstep(0.0, max(0.45, 0.55 * px), edge_dist)
+                   * (1.0 - smoothstep(max(0.7, 0.85 * px), max(1.55, 2.15 * px), edge_dist));
+        float decay = mix(2.2 * px, max(bezel * 0.42, 6.0 * px), 0.55);
+        float glow = exp(-max(edge_dist - 0.5 * px, 0.0) / decay) * pow(max(1.0 - normal.z, 0.0), 2.105);
+        float rim = fresnel_strength * (0.166 * line + 0.06 * glow)
+                  + specular_strength * light * (0.68 * line + 0.3385 * glow);
+        if (refraction_strength > 0.0 && pointer_light.z > 0.0 && specular_strength > 0.0) {
             vec2 delta = (gl_FragCoord.xy - pointer_light.xy) / pointer_light.z;
             float proximity = exp(-dot(delta, delta));
             float reflection = 0.16 * line + 0.08 * glow + 0.09 * (1.0 - normal.z);
-            rim += window_lens * specular_strength * proximity * reflection;
+            rim += refraction_strength * specular_strength * proximity * reflection;
         }
         rim *= 1.0 - 0.35 * smoothstep(0.72, 0.98, luma);
         vec3 spill = mix(vec3(0.98, 0.99, 1.0), clamp(vivid * 1.45 + 0.22, 0.0, 1.0), 0.34);
@@ -293,12 +301,6 @@ void main() {
     float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
     color.rgb += (grain - 0.5) * noise_strength * 0.08;
 
-    if (use_mask != 1) {
-        color *= coverage;
-    }
-    if (color.a <= 0.0) {
-        discard;
-    }
-
-    gl_FragColor = color * alpha;
+    color.rgb = clamp(color.rgb, 0.0, 1.0) * color.a;
+    gl_FragColor = color * (alpha * coverage);
 }

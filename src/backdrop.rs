@@ -314,9 +314,22 @@ pub fn blur_pass_step(tex_w: u32, tex_h: u32, radius_downscaled_px: f32) -> [f32
     ]
 }
 
-fn glass_pointer(cursor: Point<f64, Logical>, scale: f64) -> [f32; 3] {
+pub fn glass_scales(mode: Option<Size<i32, Physical>>, scale: f64) -> [f32; 3] {
+    let Some(short) = mode.map(|s| s.w.min(s.h)).filter(|n| *n > 0) else {
+        return [1.0; 3];
+    };
+    let resolution = short as f32 / 2160.0;
+    let density = scale.max(0.5) as f32 / 1.5;
+    [
+        (resolution * density).sqrt().clamp(0.4, 1.5),
+        resolution.clamp(0.45, 1.35),
+        density.clamp(0.65, 2.0),
+    ]
+}
+
+fn glass_pointer(cursor: Point<f64, Logical>, scale: f64, pixel: f32) -> [f32; 3] {
     let pos = cursor.to_physical(scale);
-    [pos.x as f32, pos.y as f32, (120.0 * scale) as f32]
+    [pos.x as f32, pos.y as f32, 120.0 * pixel]
 }
 
 fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
@@ -337,6 +350,7 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("specular_strength", u.specular),
         Uniform::new("specular_dir", u.specular_dir),
         Uniform::new("pointer_light", [0.0_f32; 3]),
+        Uniform::new("optics", [1.0_f32; 3]),
         Uniform::new("chromatic_aberration", u.chromatic),
         Uniform::new("refraction_strength", u.refraction),
         Uniform::new("refraction_spread", u.refraction_spread),
@@ -531,6 +545,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("specular_strength", UniformType::_1f),
                 UniformName::new("specular_dir", UniformType::_2f),
                 UniformName::new("pointer_light", UniformType::_3f),
+                UniformName::new("optics", UniformType::_3f),
                 UniformName::new("chromatic_aberration", UniformType::_1f),
                 UniformName::new("refraction_strength", UniformType::_1f),
                 UniformName::new("refraction_spread", UniformType::_1f),
@@ -599,9 +614,13 @@ impl BlurElement {
         }
     }
 
-    pub fn with_pointer(mut self, cursor: Point<f64, Logical>, scale: f64) -> Self {
-        if let Some(light) = self.uniforms.iter_mut().find(|u| u.name == "pointer_light") {
-            light.value = glass_pointer(cursor, scale).into();
+    pub fn with_optics(mut self, cursor: Point<f64, Logical>, scale: f64, optics: [f32; 3]) -> Self {
+        for u in &mut self.uniforms {
+            if u.name == "pointer_light" {
+                u.value = glass_pointer(cursor, scale, optics[2]).into();
+            } else if u.name == "optics" {
+                u.value = optics.into();
+            }
         }
         self
     }
@@ -1001,7 +1020,7 @@ mod tests {
     #[test]
     fn glass_pointer_tracks_cursor_at_fractional_scale() {
         let cursor = Point::from((80.0, 36.0));
-        assert_eq!(glass_pointer(cursor, 1.25), [100.0, 45.0, 150.0]);
+        assert_eq!(glass_pointer(cursor, 1.25, 5.0 / 6.0), [100.0, 45.0, 100.0]);
     }
 
     #[test]

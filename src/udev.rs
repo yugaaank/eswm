@@ -6723,7 +6723,8 @@ impl State {
         let mut layer_glass_wanted = false;
         let mut liquid_wanted = false;
         let mut frost_wanted = false;
-        let liquid_radius = (6.0 * output.current_scale().fractional_scale() as f32).min(backdrop_blur);
+        let optics = crate::backdrop::glass_scales(mode_size, output.current_scale().fractional_scale());
+        let liquid_radius = (7.0 * optics[0]).min(backdrop_blur);
         let mut layer_glass_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_glass_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_shadow_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
@@ -7014,7 +7015,7 @@ impl State {
                             glass_radius,
                             layer_glass,
                         );
-                        elem = elem.with_source_scale([
+                        elem = elem.with_optics(pointer_location, out_scale, optics).with_source_scale([
                             src_rect.size.w as f32 / glass_snap_size.w.max(1) as f32,
                             src_rect.size.h as f32 / glass_snap_size.h.max(1) as f32,
                         ]);
@@ -8041,7 +8042,7 @@ impl State {
                             window_radius,
                             &glass_settings,
                         ).with_source_scale(snapshot_scale)
-                            .with_pointer(pointer_location, deco_scale);
+                            .with_optics(pointer_location, deco_scale, optics);
                         elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }
                 }
