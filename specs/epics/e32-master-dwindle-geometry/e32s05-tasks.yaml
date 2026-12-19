@@ -7,22 +7,22 @@ tasks:
   - id: e32s05t1
     description: 'RED: tree test — insert_with_axis overrides aspect; wm test — preselect horizontal stacks new window under wide leaf and is consumed once'
     verify: cargo test --bin eswm preselect
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, dwindle-preselect, tdd-red]
   - id: e32s05t2
     description: 'GREEN: Workspace.preselect_axis + DwindleTree::insert_with_axis + reconcile consumes it once; WM::set_focused_preselect'
     verify: 'cargo test --bin eswm preselect && cargo clippy --all-targets'
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, dwindle-preselect, tdd-green]
   - id: e32s05t3
     description: 'RED: udev dispatch — dwindle_preselect arg 0/1 maps axis, omitted arg defaults vertical'
     verify: cargo test --bin eswm preselect_dispatch
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, dwindle-preselect, dispatch, tdd-red]
   - id: e32s05t4
     description: 'GREEN: execute_action arm + README/config.example lines; preflight green'
     verify: 'cargo test --bin eswm preselect && cargo clippy --all-targets && cargo test && cargo build'
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, dwindle-preselect, tdd-green]
   - id: e32s05t5
     description: 'Operator live-DRM UAT (§18): postponed per operator 2026-12-19'

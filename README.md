@@ -177,7 +177,8 @@ Supported actions: `spawn_terminal`, `close_window`, `switch_workspace`,
 Layout actions (e32s04): `increase_master_ratio` / `decrease_master_ratio`
 (optional percent arg, default ±0.05), `cycle_master_orientation_next` /
 `_prev`, and for dwindle `dwindle_toggle_split`, `dwindle_swap_split`,
-`dwindle_split_increase` / `_decrease`,
+`dwindle_split_increase` / `_decrease`, `dwindle_preselect`
+(arg 0 = vertical, 1 = horizontal; forces the next split axis once),
 `quit`, `change_vt`.
 
 Modifiers: `logo` (Super), `ctrl`, `alt`, `shift`.

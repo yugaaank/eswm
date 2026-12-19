@@ -3572,6 +3572,15 @@ pub(crate) fn execute_action(
                 crate::apply_layout(state);
             }
         }
+        // e32s05: arg 0 = vertical split, 1 = horizontal; omitted = vertical.
+        "dwindle_preselect" => {
+            let axis = if arg == Some(1) {
+                wm::SplitAxis::Horizontal
+            } else {
+                wm::SplitAxis::Vertical
+            };
+            state.wm.set_focused_preselect(axis);
+        }
         "dwindle_split_increase" | "dwindle_split_decrease" => {
             let step = arg.filter(|a| *a != 0).map(|a| a as f64 / 100.0).unwrap_or(0.05);
             let delta = if action == "dwindle_split_decrease" { -step.abs() } else { step.abs() };

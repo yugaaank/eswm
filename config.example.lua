@@ -51,6 +51,8 @@ es.bind("Super+M", "toggle_minimize")
 -- es.bind("Super+Alt+S", "dwindle_swap_split")
 -- es.bind("Super+Alt+minus", "dwindle_split_decrease")
 -- es.bind("Super+Alt+equal", "dwindle_split_increase")
+-- es.bind("Super+Alt+V", "dwindle_preselect", 0)  -- next split vertical
+-- es.bind("Super+Alt+H", "dwindle_preselect", 1)  -- next split horizontal
 
 -- Quit eswm
 es.bind("Super+Alt+Backspace", "quit")

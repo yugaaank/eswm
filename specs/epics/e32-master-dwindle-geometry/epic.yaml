@@ -38,6 +38,11 @@ stories:
     bcps: 8
     delta: ADDED
     status: planned
+  - id: e32s05
+    title: Dwindle preselect (one-shot forced split axis)
+    bcps: 3
+    delta: ADDED
+    status: in_progress
   - id: e32s04
     title: Layout actions (mfact, orientation cycle, dwindle split ops)
     bcps: 5

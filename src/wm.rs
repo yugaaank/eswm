@@ -156,22 +156,30 @@ impl DwindleTree {
     /// half. Axis follows the target leaf's aspect in `rects`: wider than
     /// tall splits vertically, like Hyprland's default dwindle.
     pub fn insert(self, id: WindowId, focused: Option<WindowId>, share: f64, rects: &std::collections::BTreeMap<WindowId, Rect>) -> Self {
+        self.insert_with_axis(id, focused, share, rects, None)
+    }
+
+    /// e32s05: like `insert`, but `axis_override` (Hyprland `preselect`)
+    /// forces the split axis instead of the aspect rule.
+    pub fn insert_with_axis(self, id: WindowId, focused: Option<WindowId>, share: f64, rects: &std::collections::BTreeMap<WindowId, Rect>, axis_override: Option<SplitAxis>) -> Self {
         if self.contains(id) {
             return self;
         }
         let target = focused
             .filter(|candidate| self.contains(*candidate))
             .unwrap_or_else(|| self.last_leaf());
-        let axis = rects
-            .get(&target)
-            .filter(|rect| rect.width != 0 || rect.height != 0)
-            .map_or(SplitAxis::Vertical, |rect| {
-                if rect.width >= rect.height {
-                    SplitAxis::Vertical
-                } else {
-                    SplitAxis::Horizontal
-                }
-            });
+        let axis = axis_override.unwrap_or_else(|| {
+            rects
+                .get(&target)
+                .filter(|rect| rect.width != 0 || rect.height != 0)
+                .map_or(SplitAxis::Vertical, |rect| {
+                    if rect.width >= rect.height {
+                        SplitAxis::Vertical
+                    } else {
+                        SplitAxis::Horizontal
+                    }
+                })
+        });
         let share = if share.is_finite() {
             share.clamp(0.05, 0.95)
         } else {
@@ -616,6 +624,9 @@ pub struct Workspace {
     pub output: OutputId,
     pub windows: Vec<WindowId>,
     pub focused: Option<WindowId>,
+    /// e32s05: one-shot forced split axis for the next inserted dwindle
+    /// window (Hyprland `preselect`). Cleared on use.
+    pub preselect_axis: Option<SplitAxis>,
     /// Dwindle split tree over this workspace's tiled windows (e32s02).
     /// None until the Dwindle layout first arranges this workspace;
     /// reconciled against the tiled set on every dwindle arrange.
@@ -2227,6 +2238,7 @@ impl WindowManager {
                 output,
                 windows: Vec::new(),
                 focused: None,
+                preselect_axis: None,
                 dwindle_tree: None,
             },
         );
@@ -2335,6 +2347,20 @@ impl WindowManager {
         self.dirty = true;
         self.arrange_output(output);
         true
+    }
+
+    /// e32s05: arm the one-shot preselect on the focused window's
+    /// workspace (Hyprland `layoutmsg preselect`).
+    pub fn set_focused_preselect(&mut self, axis: SplitAxis) {
+        let Some(id) = self.focused_id() else {
+            return;
+        };
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if let Some(workspace) = self.workspaces.get_mut(&window.workspace) {
+            workspace.preselect_axis = Some(axis);
+        }
     }
 
     /// e32s04: Hyprland `togglesplit` on the focused window.
@@ -3915,6 +3941,12 @@ impl WindowManager {
                     .filter_map(|id| self.windows.get(id).map(|w| (*id, w.target_rect)))
                     .collect();
                 let share = self.dwindle_share();
+                // e32s05: preselect is read once here and cleared below —
+                // dibs expire after a single split, by design.
+                let mut preselect = self
+                    .workspaces
+                    .get(&workspace_id)
+                    .and_then(|workspace| workspace.preselect_axis);
                 let mut tree = self
                     .workspaces
                     .get_mut(&workspace_id)
@@ -3945,8 +3977,9 @@ impl WindowManager {
                         dwindle_walk(current, inner, 0, 0, &mut provisional);
                         rects.extend(provisional);
                     }
+                    let axis_override = preselect.take();
                     tree = Some(match tree {
-                        Some(existing) => existing.insert(*id, focused, share, &rects),
+                        Some(existing) => existing.insert_with_axis(*id, focused, share, &rects, axis_override),
                         None => DwindleTree::Leaf(*id),
                     });
                 }
@@ -3957,6 +3990,7 @@ impl WindowManager {
                 }
                 if let Some(workspace) = self.workspaces.get_mut(&workspace_id) {
                     workspace.dwindle_tree = tree;
+                    workspace.preselect_axis = preselect;
                 }
                 for (id, rect) in assigned {
                     self.set_target_rect(id, rect);
@@ -4138,6 +4172,7 @@ impl WindowManager {
                 output,
                 windows: Vec::new(),
                 focused: None,
+                preselect_axis: None,
                 dwindle_tree: None,
             },
         );
