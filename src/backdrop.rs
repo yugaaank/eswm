@@ -1008,6 +1008,18 @@ mod tests {
 
     // e22s01 — uniform derivation carries grading and edge terms.
     #[test]
+    fn slab_lens_centers_on_painted_bounds_and_caps_bezel() {
+        let bar = Rectangle::new((50, 4).into(), (300, 26).into());
+        let [center, bezel, scale, shift] = slab_lens(bar, 1.0, 1.0);
+        assert_eq!((center, scale), (17.0, 1.0));
+        assert!((bezel - 10.92).abs() < 0.001);
+        assert!(((1.0 - shift) * 1.08 - 1.0).abs() < 0.0001);
+        let window = Rectangle::from_size((1898, 1141).into());
+        assert_eq!(slab_lens(window, 1.5, 1.0)[1], 54.0);
+        assert_eq!(slab_lens(window, 1.0, 0.0), [0.0; 4]);
+    }
+
+    #[test]
     fn glass_scales_separate_lens_dispersion_and_hairlines() {
         assert_eq!(glass_scales(None, 1.0), [1.0; 3]);
         assert_eq!(glass_scales(Some((3840, 2160).into()), 1.5), [1.0; 3]);
