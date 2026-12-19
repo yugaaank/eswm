@@ -3741,7 +3741,7 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{maximized_decoration, MaximizeMode, Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
+    use super::{maximized_decoration, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
     use crate::control::EventKind;
     use serde_json::{json, Value};
     use std::time::Duration;
@@ -4655,6 +4655,74 @@ mod tests {
         assert_eq!(w3.y, expected_y3 as i32);
         assert_eq!(w3.width, 749);
         assert_eq!(w3.height, expected_h);
+    }
+
+    // e32s01t1: master orientation — the master area can hug any edge, not
+    // just the left one it has been glued to since the dawn of windows[0].
+    #[test]
+    fn master_orientation_right_mirrors_left() {
+        let (mut manager, output) = manager();
+        manager.set_outer(10);
+        manager.set_inner(10);
+        let master = manager.add_window(output, "kitty", "one").unwrap();
+        let stack = manager.add_window(output, "kitty", "two").unwrap();
+        manager.set_master_orientation_on(output, MasterOrientation::Right);
+
+        // inner: x=12 y=12 w=1896 h=1056; master share = floor(1896*0.6)=1137.
+        let m = manager.window(master).unwrap().target_rect;
+        assert_eq!(m.x, 771); // 12 + 1896 - 1137: hugging the right edge
+        assert_eq!(m.y, 12);
+        assert_eq!(m.width, 1137);
+        assert_eq!(m.height, 1056);
+        let s = manager.window(stack).unwrap().target_rect;
+        assert_eq!(s.x, 12);
+        assert_eq!(s.width, 749); // 1896 - 1137 - inner_gap
+        assert_eq!(s.height, 1056);
+    }
+
+    #[test]
+    fn master_orientation_top_and_bottom_lay_stack_horizontally() {
+        let (mut manager, output) = manager();
+        manager.set_outer(10);
+        manager.set_inner(10);
+        let master = manager.add_window(output, "kitty", "one").unwrap();
+        let s1 = manager.add_window(output, "kitty", "two").unwrap();
+        let s2 = manager.add_window(output, "kitty", "three").unwrap();
+
+        // master share along Y: floor(1056*0.6)=633; stack row gets 413.
+        manager.set_master_orientation_on(output, MasterOrientation::Top);
+        let m = manager.window(master).unwrap().target_rect;
+        assert_eq!((m.x, m.y, m.width, m.height), (12, 12, 1896, 633));
+        let a = manager.window(s1).unwrap().target_rect;
+        let b = manager.window(s2).unwrap().target_rect;
+        // Horizontal stack: cells share the width, inner_gap between them.
+        assert_eq!((a.x, a.y, a.width, a.height), (12, 655, 943, 413));
+        assert_eq!((b.x, b.y, b.width, b.height), (965, 655, 943, 413));
+
+        manager.set_master_orientation_on(output, MasterOrientation::Bottom);
+        let m = manager.window(master).unwrap().target_rect;
+        assert_eq!((m.x, m.y, m.width, m.height), (12, 435, 1896, 633));
+        let a = manager.window(s1).unwrap().target_rect;
+        assert_eq!((a.x, a.y, a.width, a.height), (12, 12, 943, 413));
+    }
+
+    #[test]
+    fn master_orientation_single_window_and_left_default_fill_inner() {
+        let (mut manager, output) = manager();
+        manager.set_outer(10);
+        manager.set_inner(10);
+        let only = manager.add_window(output, "kitty", "one").unwrap();
+        for orientation in [
+            MasterOrientation::Left,
+            MasterOrientation::Right,
+            MasterOrientation::Top,
+            MasterOrientation::Bottom,
+        ] {
+            manager.set_master_orientation_on(output, orientation);
+            let r = manager.window(only).unwrap().target_rect;
+            assert_eq!((r.x, r.y, r.width, r.height), (12, 12, 1896, 1056), "{orientation:?}");
+        }
+        // Left-default geometry is covered by lays_out_master_and_stack.
     }
 
     #[test]

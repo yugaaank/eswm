@@ -1,0 +1,36 @@
+spec: specs/epics/e32-master-dwindle-geometry/e32s02-dwindle-tree.md
+story_id: e32s02
+title: 'Dwindle binary tree — insert/remove/promote + arrange'
+bcps: 8
+status: planned
+tasks:
+  - id: e32s02t1
+    description: 'RED: tree unit tests — split focused leaf (aspect axis, second child), fallback last leaf, remove promotes sibling subtree, float-toggle remove + un-float reinsert, cross-workspace move re-homes leaf'
+    verify: cargo test --bin eswm dwindle_tree
+    status: failing
+    categories: [e32-master-dwindle-geometry, dwindle-tree, tdd-red]
+  - id: e32s02t2
+    description: 'GREEN: DwindleTree enum on Workspace (tiled-only), insert/remove/rebuild operations in wm.rs wired into add_window/remove/toggle/move paths'
+    verify: 'cargo test --bin eswm dwindle_tree && cargo clippy --all-targets'
+    status: failing
+    categories: [e32-master-dwindle-geometry, dwindle-tree, tdd-green]
+  - id: e32s02t3
+    description: 'RED: arrange tests — 1..5 windows tile the inner rect without overlap/gaps loss, stale tree rebuilds, layout switch discards + lazy rebuild'
+    verify: cargo test --bin eswm dwindle_arrange
+    status: failing
+    categories: [e32-master-dwindle-geometry, dwindle-arrange, tdd-red]
+  - id: e32s02t4
+    description: 'GREEN: arrange_output Dwindle branch walks tree with existing gap accounting (inner_gap per split, +titlebar_height on horizontal splits)'
+    verify: 'cargo test --bin eswm dwindle && cargo clippy --all-targets'
+    status: failing
+    categories: [e32-master-dwindle-geometry, dwindle-arrange, tdd-green]
+  - id: e32s02t5
+    description: 'Preflight: clippy (baseline only) + full suite + build green'
+    verify: 'cargo clippy --all-targets && cargo test && cargo build'
+    status: failing
+    categories: [e32-master-dwindle-geometry, preflight]
+  - id: e32s02t6
+    description: 'Operator live-DRM UAT: open 5 windows under dwindle, close middle one (sibling fills slot), float/un-float focused, move window across workspaces'
+    verify: 'verify-script: specs/epics/e32-master-dwindle-geometry/e32s02-dwindle-tree.md §18'
+    status: failing
+    categories: [e32-master-dwindle-geometry, uat]

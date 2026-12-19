@@ -1,0 +1,31 @@
+spec: specs/epics/e32-master-dwindle-geometry/e32s03-lua-surface.md
+story_id: e32s03
+title: 'Lua surface for master orientation + dwindle, docs'
+bcps: 5
+status: planned
+tasks:
+  - id: e32s03t1
+    description: 'RED: lua tests — tiling_layout=dwindle parses, master_orientation keys apply/reject by name, dwindle_split_ratio bounds, dsp setters set and reject'
+    verify: cargo test --bin eswm e32_lua
+    status: failing
+    categories: [e32-master-dwindle-geometry, lua-config, tdd-red]
+  - id: e32s03t2
+    description: 'GREEN: ConfigValues fields + CONFIG_KEYS + validate/apply lines, dsp setters (set_master_orientation, set_dwindle_split_ratio), tiling_layout enum gains dwindle'
+    verify: 'cargo test --bin eswm e32_lua && cargo clippy --all-targets'
+    status: failing
+    categories: [e32-master-dwindle-geometry, lua-config, tdd-green]
+  - id: e32s03t3
+    description: 'Docs: README + config.default.lua + config.example.lua master/dwindle lines; stale set_layout_mode sweep'
+    verify: grep -q set_master_orientation README.md config.default.lua config.example.lua
+    status: failing
+    categories: [e32-master-dwindle-geometry, docs]
+  - id: e32s03t4
+    description: 'Preflight: clippy (baseline only) + full suite + build green; ledgers (release-plan, execution-status, state) updated'
+    verify: 'cargo clippy --all-targets && cargo test && cargo build'
+    status: failing
+    categories: [e32-master-dwindle-geometry, preflight]
+  - id: e32s03t5
+    description: 'Operator live-DRM UAT (§18 rows 1-3): dwindle from config, live orientation reload, bad value keeps previous layout'
+    verify: 'verify-script: specs/epics/e32-master-dwindle-geometry/e32s03-lua-surface.md §18'
+    status: failing
+    categories: [e32-master-dwindle-geometry, uat]

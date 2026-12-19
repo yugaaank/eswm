@@ -1,0 +1,45 @@
+id: e32
+slug: master-dwindle-geometry
+title: "Master Orientation + Dwindle Layout (geometry core)"
+wsjf_rank: 30
+status: planned
+priority: 1
+core_value: |
+  Master gains Hyprland-style orientation (the master area can sit on any
+  edge, not only the left) and eswm gains a dwindle layout: a per-workspace
+  binary split tree where each new window splits the focused leaf and
+  closing a window promotes its sibling into the freed slot.
+description: |
+  Geometry-core slice only (grill-me 2026-12-19 decisions): (1) Master
+  orientation left/right/top/bottom per output via Lua, default left =
+  byte-identical current geometry; center orientation deferred. (2) Dwindle
+  as a per-workspace binary tree (Leaf | Split{axis, ratio, a, b}) with
+  aspect-based auto-split of the focused leaf, configurable split ratio,
+  sibling promotion on remove; tree is tiled-only (float toggle removes the
+  leaf, un-float/move-in re-inserts by splitting the focused/last leaf).
+  Layout choice stays per-output; existing gap/border/titlebar accounting
+  and split-drag machinery are reused unchanged. Deferred to follow-ups:
+  mfact/layoutmsg actions (addmaster, togglesplit, preselect, splitratio,
+  orientation cycle), new-window placement rules (new_status/new_on_top/
+  new_on_active), smart/force split, multiple masters, center-master,
+  per-workspace layout override.
+  References (read-only, no code copied): Hyprland local checkout
+  src/layout/algorithm/tiled/master/MasterAlgorithm.{hpp,cpp} and
+  src/layout/algorithm/tiled/dwindle/DwindleAlgorithm.{hpp,cpp}, config
+  keys in src/config/values/ConfigValues.cpp (master:* / dwindle:*).
+stories:
+  - id: e32s01
+    title: Master orientation (left/right/top/bottom) in arrange_output
+    bcps: 5
+    delta: MODIFIED
+    status: planned
+  - id: e32s02
+    title: Dwindle binary tree (insert focused-leaf split, remove/promote, arrange)
+    bcps: 8
+    delta: ADDED
+    status: planned
+  - id: e32s03
+    title: Lua surface (set_master_orientation, dwindle layout name, split ratio) + docs
+    bcps: 5
+    delta: ADDED
+    status: planned
