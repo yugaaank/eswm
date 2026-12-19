@@ -40,6 +40,7 @@ uniform float noise_strength;
 uniform float fresnel_strength;
 uniform float specular_strength;
 uniform vec2 specular_dir;
+uniform vec3 pointer_light; // physical position and radius, zero radius disables
 uniform float chromatic_aberration;
 uniform float refraction_strength;
 uniform float refraction_spread;
@@ -221,6 +222,8 @@ void main() {
     float bezel = mix(26.0, 36.0, window_lens) * shape_scale;
     float depth = clamp(lens_dist / bezel, 0.0, 1.0);
     float remaining = 1.0 - depth;
+    // Keep the tangent flat at the center and the outer lip pinned.
+    remaining *= 1.0 + 0.85 * window_lens * depth;
     float slope = min(4.0, remaining * sqrt(remaining / max(depth * (2.0 - depth), 0.0001)));
     vec3 normal = normalize(vec3(outward * slope, 1.0));
     vec3 ray = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.52);
@@ -265,6 +268,12 @@ void main() {
         float glow = exp(-max(edge_dist - 0.5, 0.0) / decay) * pow(max(1.0 - normal.z, 0.0), 2.24);
         float rim = fresnel_strength * (0.148 * line + 0.06 * glow)
                   + specular_strength * light * (0.68 * line + 0.268 * glow);
+        if (window_lens > 0.0 && pointer_light.z > 0.0 && specular_strength > 0.0) {
+            vec2 delta = (gl_FragCoord.xy - pointer_light.xy) / pointer_light.z;
+            float proximity = exp(-dot(delta, delta));
+            float reflection = 0.16 * line + 0.08 * glow + 0.09 * (1.0 - normal.z);
+            rim += window_lens * specular_strength * proximity * reflection;
+        }
         rim *= 1.0 - 0.35 * smoothstep(0.72, 0.98, luma);
         vec3 spill = mix(vec3(0.98, 0.99, 1.0), clamp(vivid * 1.45 + 0.22, 0.0, 1.0), 0.34);
         float shade = (1.0 - smoothstep(0.0, 1.1, edge_dist)) * (1.0 - light * 0.75);

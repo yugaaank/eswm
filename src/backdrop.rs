@@ -314,6 +314,11 @@ pub fn blur_pass_step(tex_w: u32, tex_h: u32, radius_downscaled_px: f32) -> [f32
     ]
 }
 
+fn glass_pointer(cursor: Point<f64, Logical>, scale: f64) -> [f32; 3] {
+    let pos = cursor.to_physical(scale);
+    [pos.x as f32, pos.y as f32, (120.0 * scale) as f32]
+}
+
 fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
     vec![
         Uniform::new("geo_origin", u.geo_origin),
@@ -331,6 +336,7 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("fresnel_strength", u.fresnel),
         Uniform::new("specular_strength", u.specular),
         Uniform::new("specular_dir", u.specular_dir),
+        Uniform::new("pointer_light", [0.0_f32; 3]),
         Uniform::new("chromatic_aberration", u.chromatic),
         Uniform::new("refraction_strength", u.refraction),
         Uniform::new("refraction_spread", u.refraction_spread),
@@ -524,6 +530,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("fresnel_strength", UniformType::_1f),
                 UniformName::new("specular_strength", UniformType::_1f),
                 UniformName::new("specular_dir", UniformType::_2f),
+                UniformName::new("pointer_light", UniformType::_3f),
                 UniformName::new("chromatic_aberration", UniformType::_1f),
                 UniformName::new("refraction_strength", UniformType::_1f),
                 UniformName::new("refraction_spread", UniformType::_1f),
@@ -590,6 +597,13 @@ impl BlurElement {
             mask: None,
             mask_blur: None,
         }
+    }
+
+    pub fn with_pointer(mut self, cursor: Point<f64, Logical>, scale: f64) -> Self {
+        if let Some(light) = self.uniforms.iter_mut().find(|u| u.name == "pointer_light") {
+            light.value = glass_pointer(cursor, scale).into();
+        }
+        self
     }
 
     /// Subrectangles sample an output-sized texture, not a window-sized one.

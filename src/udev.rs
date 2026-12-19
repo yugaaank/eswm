@@ -8040,7 +8040,8 @@ impl State {
                             corners,
                             window_radius,
                             &glass_settings,
-                        ).with_source_scale(snapshot_scale);
+                        ).with_source_scale(snapshot_scale)
+                            .with_pointer(pointer_location, deco_scale);
                         elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }
                 }
