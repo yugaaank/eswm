@@ -1,0 +1,13 @@
+# Slab glass
+
+Reference: thelerp/mac 4688db5, surface/Glass.qml and liquidglass.frag.
+Implement an independent opt-in slab preset. Magnify only the background
+vertically about the pane center, up to 1.08x. Bound the lens to 42% of
+the short side and 36 logical px. Use the painted layer bounds, with
+mask coverage retained. Use the sharp five-sample spectral filter on
+preblurred windows and a 16-tap disk on small frosted panels. Preserve
+premultiplied alpha. Apply preset corners consistently to window clipping,
+border, shadow and glass. Keep plain frost and client pixels unchanged.
+
+Verify Lua inheritance and validation, pane geometry and offscreen GLES
+with a pixel ramp, followed by preflight and a release build.

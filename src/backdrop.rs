@@ -332,6 +332,16 @@ fn glass_pointer(cursor: Point<f64, Logical>, scale: f64, pixel: f32) -> [f32; 3
     [pos.x as f32, pos.y as f32, 120.0 * pixel]
 }
 
+fn slab_lens(bounds: Rectangle<i32, Physical>, scale: f32, strength: f32) -> [f32; 4] {
+    let short = bounds.size.w.min(bounds.size.h);
+    if short <= 0 || strength <= 0.0 {
+        return [0.0; 4];
+    }
+    let center = bounds.loc.y as f32 + bounds.size.h as f32 * 0.5;
+    let bezel = (short as f32 * 0.42).min(36.0 * scale);
+    [center, bezel, scale, 1.0 - (1.0 + 0.08 * strength).recip()]
+}
+
 fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
     vec![
         Uniform::new("geo_origin", u.geo_origin),
@@ -351,6 +361,7 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("specular_dir", u.specular_dir),
         Uniform::new("pointer_light", [0.0_f32; 3]),
         Uniform::new("optics", [1.0_f32; 3]),
+        Uniform::new("slab", [0.0_f32; 4]),
         Uniform::new("chromatic_aberration", u.chromatic),
         Uniform::new("refraction_strength", u.refraction),
         Uniform::new("refraction_spread", u.refraction_spread),
@@ -546,6 +557,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("specular_dir", UniformType::_2f),
                 UniformName::new("pointer_light", UniformType::_3f),
                 UniformName::new("optics", UniformType::_3f),
+                UniformName::new("slab", UniformType::_4f),
                 UniformName::new("chromatic_aberration", UniformType::_1f),
                 UniformName::new("refraction_strength", UniformType::_1f),
                 UniformName::new("refraction_spread", UniformType::_1f),
@@ -621,6 +633,20 @@ impl BlurElement {
             } else if u.name == "optics" {
                 u.value = optics.into();
             }
+        }
+        self
+    }
+
+    pub fn with_slab(
+        mut self,
+        settings: &GlassSettings,
+        scale: f64,
+        painted: Option<Rectangle<i32, Physical>>,
+    ) -> Self {
+        if settings.slab && let Some(u) = self.uniforms.iter_mut().find(|u| u.name == "slab") {
+            // A floating pill should not magnify around the middle of the ocean.
+            let bounds = painted.unwrap_or_else(|| Rectangle::from_size(self.geometry.size));
+            u.value = slab_lens(bounds, scale as f32, settings.refraction as f32).into();
         }
         self
     }

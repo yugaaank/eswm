@@ -7019,6 +7019,10 @@ impl State {
                             src_rect.size.w as f32 / glass_snap_size.w.max(1) as f32,
                             src_rect.size.h as f32 / glass_snap_size.h.max(1) as f32,
                         ]);
+                        let painted = mask_pair.as_ref().and_then(|_| {
+                            udev.layer_glass_masks.get(&layer.wl_surface().id()).map(|m| m.bounds)
+                        });
+                        elem = elem.with_slab(layer_glass, out_scale, painted);
                         if let Some((mask, mask_blur)) = mask_pair {
                             // smithay v_coords fraction for this fragment:
                             // src_rect is already in downscaled snapshot
@@ -7435,6 +7439,15 @@ impl State {
                 // corners. Both are per window; global config is untouched.
                 let now = Instant::now();
                 let maximized = mode.presentation == wm::Presentation::Maximized;
+                let glass_settings = (decorations_on && blur_eligible.contains(id)
+                    && decorated && mode.presentation != wm::Presentation::Fullscreen)
+                    .then(|| {
+                        let app = self.wm.window(*id).map(|w| w.app_id.as_str());
+                        crate::lua_state::resolve_glass(&self.decoration.borrow(), app)
+                    });
+                let corner_radius = glass_settings.as_ref()
+                    .filter(|g| g.slab && g.corner_radius > 0.0)
+                    .map_or(corner_radius, |g| g.corner_radius.round() as u32);
                 let (win_border, bottom_radius) = wm::maximized_decoration(
                     self.wm.maximize_mode(),
                     maximized,
@@ -7880,11 +7893,7 @@ impl State {
                 // e18s02: frosted backdrop under eligible windows,
                 // sampled from the shared snapshot (spike verdict in
                 // specs/archive/spikes/SPIKE-backdrop-blur.md).
-                if blur_eligible.contains(id)
-                    && has_window
-                    && !is_popup
-                    && mode.presentation != wm::Presentation::Fullscreen
-                {
+                if let Some(glass_settings) = glass_settings {
                     let win_loc = Point::<i32, Physical>::from((
                         (rect.x as f64 * deco_scale).round() as i32,
                         (rect.y as f64 * deco_scale).round() as i32,
@@ -7894,16 +7903,6 @@ impl State {
                         ((rect.height as f64 * deco_scale).round() as i32).max(1),
                     ));
                     let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
-                    // e22s03: per-app preset selection.
-                    let app_id = self
-                        .wm
-                        .window(*id)
-                        .map(|w| w.app_id.clone())
-                        .unwrap_or_default();
-                    let glass_settings = {
-                        let dec = self.decoration.borrow();
-                        crate::lua_state::resolve_glass(&dec, Some(&app_id))
-                    };
                     let corners = crate::rounding::ring_plan_with_bottom(
                         corner_radius,
                         bottom_radius,
@@ -8042,7 +8041,8 @@ impl State {
                             window_radius,
                             &glass_settings,
                         ).with_source_scale(snapshot_scale)
-                            .with_optics(pointer_location, deco_scale, optics);
+                            .with_optics(pointer_location, deco_scale, optics)
+                            .with_slab(&glass_settings, deco_scale, None);
                         elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }
                 }

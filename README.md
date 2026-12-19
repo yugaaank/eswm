@@ -410,9 +410,10 @@ es.config {
   },
   glass_presets = {
     clear = { refraction = 0.6, chromatic = 0.5 },
-    contrasted = { inherits = "clear", contrast = 0.9 },
+    lens = { inherits = "clear", slab = true, corner_radius = 22,
+             refraction = 1, chromatic = 0.09, saturation = 1.25 },
   },
-  glass_apps = { ["kitty"] = "contrasted" },
+  glass_apps = { ["kitty"] = "lens" },
   glass_layers = { ["waybar"] = "clear", ["debug-panel"] = false },
 }
 ```
@@ -420,6 +421,11 @@ es.config {
 Resolution order: defaults → globals → preset chain → theme variant →
 preset theme variant. Unknown presets and inheritance cycles fail the
 reload by name.
+
+With blur enabled, `slab = true` magnifies the backdrop vertically by
+up to 8% at full refraction. Client text stays at its original size.
+A positive preset `corner_radius` also rounds the selected window frame.
+Masked shell panels use their painted bounds for the lens.
 
 ### Run arbitrary commands on keypress
 

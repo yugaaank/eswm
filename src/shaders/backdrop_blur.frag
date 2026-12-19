@@ -42,6 +42,7 @@ uniform float specular_strength;
 uniform vec2 specular_dir;
 uniform vec3 pointer_light; // physical position and radius, zero radius disables
 uniform vec3 optics; // lens size, spectral spread, pixel density
+uniform vec4 slab; // center y, bezel, physical scale, vertical sampling contraction
 uniform float chromatic_aberration;
 uniform float refraction_strength;
 uniform float refraction_spread;
@@ -132,6 +133,26 @@ vec4 blur_sample(vec2 uv) {
     return c / 16.0;
 }
 
+// A small disk over the cached backdrop softens masked controls. Rotate
+// successive sample vectors to avoid a regular grid on thin wallpaper lines.
+vec4 pane_sample(vec2 uv, vec2 pad, vec2 texel) {
+    if (slab.z == 0.0 || use_mask != 1 || blur_step.x > 0.0)
+        return blur_sample(clamp(uv, pad, 1.0 - pad));
+    vec4 sum = vec4(0.0);
+    vec2 axis = vec2(1.0, 0.0);
+    const mat2 turn = mat2(-0.737369, 0.675490, -0.675490, -0.737369);
+    for (int i = 0; i < 16; ++i) {
+        vec2 delta = axis * sqrt((float(i) + 0.5) / 16.0) * (1.5 * slab.z) * texel;
+        sum += texture2D(tex, clamp(uv + delta, pad, 1.0 - pad));
+        axis = turn * axis;
+    }
+    return sum / 16.0;
+}
+
+vec3 straight_rgb(vec4 sample_color) {
+    return sample_color.rgb / max(sample_color.a, 0.001);
+}
+
 void main() {
     // Liquid pyramid. A bar is a crop, not a very short monitor.
     if (use_mask == 5 || use_mask == 6) {
@@ -172,7 +193,8 @@ void main() {
     float edge_dist = reach;
     float lens_dist = reach;
     vec2 outward = vec2(0.0);
-    float px = optics.z;
+    bool slab_active = slab.z > 0.0;
+    float px = slab_active ? slab.z : optics.z;
     float shape_scale = clamp(min(geo_size.x, geo_size.y) / (180.0 * px), 0.45, 1.0);
     // Follow the rounded outline through each corner. The local normal
     // keeps a long edge straight even far from the middle of a window.
@@ -220,27 +242,36 @@ void main() {
     // silhouettes. Outside the bezel this reduces to one backdrop lookup.
     // A sampled silhouette runs out of distance before a large lens does.
     float window_lens = use_mask == 0 ? refraction_strength * refraction_spread : 0.0;
-    float bezel = 36.0 * optics.x * shape_scale;
+    float bezel = slab_active ? slab.y : 36.0 * optics.x * shape_scale;
     if (use_mask == 1) bezel = min(bezel, reach - 1.0);
     float depth = clamp(lens_dist / bezel, 0.0, 1.0);
     float remaining = 1.0 - depth;
     float slope = min(4.0, remaining * sqrt(remaining / max(depth * (2.0 - depth), 0.0001)));
     vec3 normal = normalize(vec3(outward * slope, 1.0));
     vec3 ray = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.52);
-    float thickness = 38.4 * 1.35 * optics.x * shape_scale * refraction_strength * refraction_spread;
-    vec2 offset = ray.xy * (thickness / max(-ray.z, 0.30)) * mask_uv_scale / geo_size;
-    vec2 pad = refraction_strength > 0.0 ? min(vec2(0.49), 1.5 * mask_uv_scale / geo_size) : vec2(0.0);
+    float lens_scale = slab_active ? slab.z : optics.x * shape_scale;
+    float thickness = 38.4 * 1.35 * lens_scale * refraction_strength * refraction_spread;
+    vec2 texel = mask_uv_scale / geo_size;
+    vec2 offset = ray.xy * (thickness / max(-ray.z, 0.30)) * texel;
+    vec2 pad = refraction_strength > 0.0 ? min(vec2(0.49), 1.5 * texel) : vec2(0.0);
+    // Magnify the background about the pane center. Keep the text, mask
+    // and spectral separation independent of this interior displacement.
     vec2 uv = v_coords + offset;
-    vec4 color = blur_sample(clamp(uv, pad, 1.0 - pad));
+    uv.y += (slab.x - coords.y) * slab.w * texel.y;
+    vec4 color = pane_sample(uv, pad, texel);
     if (color.a <= 0.0) discard;
     color.rgb /= color.a;
-    float dispersion = min(chromatic_aberration * optics.y, 0.5) * refraction_strength;
+    float dispersion = min(chromatic_aberration * (slab_active ? 1.0 : optics.y), 0.5) * refraction_strength;
     if (dispersion > 0.001 && length(ray.xy) * thickness >= 0.5 * max(-ray.z, 0.30)) {
         vec2 split = offset * dispersion;
-        vec4 red = blur_sample(clamp(uv - split, pad, 1.0 - pad));
-        vec4 blue = blur_sample(clamp(uv + split, pad, 1.0 - pad));
-        color.r = red.r / max(red.a, 0.001);
-        color.b = blue.b / max(blue.a, 0.001);
+        vec3 red = straight_rgb(pane_sample(uv - split, pad, texel));
+        vec3 blue = straight_rgb(pane_sample(uv + split, pad, texel));
+        color.rb = vec2(red.r, blue.b);
+        if (slab_active && use_mask == 0) {
+            vec3 a = straight_rgb(pane_sample(uv - split * 0.5, pad, texel));
+            vec3 b = straight_rgb(pane_sample(uv + split * 0.5, pad, texel));
+            color.rgb = 0.5 * (color.rgb + vec3(a.r, (a.g + b.g) * 0.5, b.b));
+        }
     }
 
     // Grade straight RGB. A transparent edge shouldn't pay the alpha tax twice.
