@@ -7,27 +7,27 @@ tasks:
   - id: e32s01t1
     description: 'RED: wm tests — right orientation mirrors left (master on right share), top/bottom put master row on that edge with horizontal stack, single window fills inner in all orientations, left default unchanged'
     verify: cargo test --bin eswm master_orientation
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, master-orientation, tdd-red]
   - id: e32s01t2
     description: 'GREEN: MasterOrientation enum + Output field (default Left) + set_master_orientation_on/set_master_orientation; arrange_output Master branch transposed per orientation reusing master_ratio/stack_weights'
     verify: 'cargo test --bin eswm master_orientation && cargo clippy --all-targets'
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, master-orientation, tdd-green]
   - id: e32s01t3
     description: 'RED: adjust_split tests — master boundary drag adjusts master_ratio under top orientation; stack neighbour drag still shifts stack_weights'
     verify: cargo test --bin eswm master_orientation_adjust_split
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, master-orientation, split-drag, tdd-red]
   - id: e32s01t4
     description: 'GREEN: adjust_split orientation-aware arms (master boundary axis follows orientation)'
     verify: 'cargo test --bin eswm master_orientation && cargo clippy --all-targets'
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, master-orientation, split-drag, tdd-green]
   - id: e32s01t5
     description: 'Preflight: clippy (baseline only) + full suite + build green; ledger flips in GREEN commits'
     verify: 'cargo clippy --all-targets && cargo test && cargo build'
-    status: failing
+    status: passing
     categories: [e32-master-dwindle-geometry, preflight]
   - id: e32s01t6
     description: 'Operator live-DRM UAT (§18 rows 1-5): orientations re-arrange live, left reproduces old geometry'

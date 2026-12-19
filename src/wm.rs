@@ -107,6 +107,19 @@ pub enum TilingLayout {
     Equal,
 }
 
+/// Which edge of the output the Master area hugs (e32s01). `Left` is the
+/// historic geometry and the default; the others are the same master/stack
+/// partition transposed or mirrored — one layout, four postcards.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(dead_code)] // variants constructed by Lua surface (e32s03) + tests for now
+pub enum MasterOrientation {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 /// How a maximized window meets the screen edge.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MaximizeMode {
@@ -660,6 +673,9 @@ pub struct Output {
     pub dock_height: u32,
     pub active_workspace: WorkspaceId,
     pub tiling_layout: TilingLayout,
+    /// Which edge the Master area hugs (e32s01). Only read by the Master
+    /// layout; Equal/Dwindle ignore it like they ignore the master ratio.
+    pub master_orientation: MasterOrientation,
     /// Per-output split ratios (e10s02). Survives re-arrangement, workspace
     /// switches and output resizes for the lifetime of the session.
     pub splits: TilingSplits,
@@ -1505,6 +1521,7 @@ impl WindowManager {
                 dock_height: 0,
                 active_workspace: workspace,
                 tiling_layout: TilingLayout::default(),
+                master_orientation: MasterOrientation::default(),
                 splits: TilingSplits::standard(),
                 workspace_motion: None,
             },
@@ -2069,6 +2086,25 @@ impl WindowManager {
         if let Some(output) = self.outputs.get_mut(&output_id) {
             output.tiling_layout = layout;
             self.dirty = true;
+        }
+    }
+
+    /// e32s01: point the Master area at another edge. Applies immediately
+    /// (arrange pass) on that output only; other outputs keep their edge.
+    pub fn set_master_orientation_on(&mut self, output: OutputId, orientation: MasterOrientation) {
+        let Some(state) = self.outputs.get_mut(&output) else {
+            return;
+        };
+        state.master_orientation = orientation;
+        self.dirty = true;
+        self.arrange_output(output);
+    }
+
+    /// Focused-output form, mirroring `set_tiling_layout`.
+    #[allow(dead_code)] // public WM API; the Lua setter (e32s03) is its caller-to-be
+    pub fn set_master_orientation(&mut self, orientation: MasterOrientation) {
+        if let Some(output_id) = self.focused_output_id() {
+            self.set_master_orientation_on(output_id, orientation);
         }
     }
 
@@ -3229,12 +3265,21 @@ impl WindowManager {
         }
         let share = delta_px / total_px;
 
+        // e32s01t4: the master/stack boundary is ids {0, 1} in every
+        // orientation; which geographic side the master sits on decides
+        // the sign (dragging right grows a left master, shrinks a right one).
+        let master_boundary = (first == 0 && second == 1) || (first == 1 && second == 0);
         let update = |splits: &mut TilingSplits| match (state.tiling_layout, edge.axis) {
-            (TilingLayout::Master, SplitAxis::Vertical) if first == 0 && second == 1 => {
-                splits.master_ratio = clamp_master_ratio(splits.master_ratio + share);
+            (TilingLayout::Master, _) if master_boundary => {
+                let master_first = matches!(
+                    state.master_orientation,
+                    MasterOrientation::Left | MasterOrientation::Top
+                );
+                let signed = if master_first { share } else { -share };
+                splits.master_ratio = clamp_master_ratio(splits.master_ratio + signed);
                 true
             }
-            (TilingLayout::Master, SplitAxis::Horizontal) if first >= 1 && second >= 1 => {
+            (TilingLayout::Master, _) if first >= 1 && second >= 1 => {
                 let n = ids.len().saturating_sub(1);
                 let mut weights = if splits.stack_weights.len() >= n {
                     splits.stack_weights.clone()
@@ -3393,61 +3438,141 @@ impl WindowManager {
         };
         match output_state.tiling_layout {
             TilingLayout::Master => {
-                let master_width = if tiled.len() == 1 {
-                    inner.width
-                } else {
-                    let ratio = output_state.splits.master_ratio;
-                    ((inner.width as f64 * ratio).floor() as u64) as u32
-                };
-                self.set_target_rect(
-                    tiled[0],
-                    Rect {
-                        x: inner.x,
-                        y: inner.y,
-                        width: master_width,
-                        height: inner.height,
-                    },
-                );
-                // floating windows keep their own geometry; the tiler ignores them
-                // Inner gap only between master column and stack column.
-                // Stack windows fill the remaining height without gaps between them.
+                // e32s01: the same partition in four orientations. Left is
+                // the historic byte-for-byte path; the other three are its
+                // transpose/mirror, because a master in the middle of
+                // nowhere helps nobody (center is a follow-up).
+                let ratio = output_state.splits.master_ratio;
                 let stack = &tiled[1..];
-                if !stack.is_empty() {
-                    let stack_x = inner.x + master_width as i32 + inner_gap as i32;
-                    let stack_w = inner
-                        .width
-                        .saturating_sub(master_width)
-                        .saturating_sub(inner_gap);
-                    // Inner gap between each stack window (vertical), including
-                    // titlebar height so a lower window's titlebar doesn't
-                    // overlap the window above it.
-                    let gap_v = inner_gap as i32 + tb_h;
-                    let heights = if output_state.splits.stack_weights.is_empty() {
-                        // Keep the pre-e10 integer-division layout byte-for-byte:
-                        // it drops the remainder instead of handing it out.
-                        let cell_h = (inner.height as i32 - gap_v * (stack.len() - 1) as i32)
-                            / stack.len() as i32;
-                        vec![cell_h as u32; stack.len()]
-                    } else {
-                        weighted_split(
-                            inner.height,
-                            gap_v.max(0) as u32,
-                            &output_state.splits.stack_weights,
-                            MIN_SPLIT_SHARE,
-                        )
-                    };
-                    let mut top = inner.y;
-                    for (id, height) in stack.iter().zip(heights) {
+                match output_state.master_orientation {
+                    MasterOrientation::Left | MasterOrientation::Right => {
+                        let master_width = if tiled.len() == 1 {
+                            inner.width
+                        } else {
+                            ((inner.width as f64 * ratio).floor() as u64) as u32
+                        };
+                        let master_x = match output_state.master_orientation {
+                            MasterOrientation::Right if tiled.len() > 1 => {
+                                inner.x + inner.width as i32 - master_width as i32
+                            }
+                            _ => inner.x,
+                        };
                         self.set_target_rect(
-                            *id,
+                            tiled[0],
                             Rect {
-                                x: stack_x,
-                                y: top,
-                                width: stack_w,
-                                height,
+                                x: master_x,
+                                y: inner.y,
+                                width: master_width,
+                                height: inner.height,
                             },
                         );
-                        top += height as i32 + gap_v;
+                        // floating windows keep their own geometry; the tiler ignores them
+                        // Inner gap only between master column and stack column.
+                        // Stack windows fill the remaining height without gaps between them.
+                        if !stack.is_empty() {
+                            let stack_x = if master_x == inner.x {
+                                inner.x + master_width as i32 + inner_gap as i32
+                            } else {
+                                inner.x
+                            };
+                            let stack_w = inner
+                                .width
+                                .saturating_sub(master_width)
+                                .saturating_sub(inner_gap);
+                            // Inner gap between each stack window (vertical), including
+                            // titlebar height so a lower window's titlebar doesn't
+                            // overlap the window above it.
+                            let gap_v = inner_gap as i32 + tb_h;
+                            let heights = if output_state.splits.stack_weights.is_empty() {
+                                // Keep the pre-e10 integer-division layout byte-for-byte:
+                                // it drops the remainder instead of handing it out.
+                                let cell_h = (inner.height as i32 - gap_v * (stack.len() - 1) as i32)
+                                    / stack.len() as i32;
+                                vec![cell_h as u32; stack.len()]
+                            } else {
+                                weighted_split(
+                                    inner.height,
+                                    gap_v.max(0) as u32,
+                                    &output_state.splits.stack_weights,
+                                    MIN_SPLIT_SHARE,
+                                )
+                            };
+                            let mut top = inner.y;
+                            for (id, height) in stack.iter().zip(heights) {
+                                self.set_target_rect(
+                                    *id,
+                                    Rect {
+                                        x: stack_x,
+                                        y: top,
+                                        width: stack_w,
+                                        height,
+                                    },
+                                );
+                                top += height as i32 + gap_v;
+                            }
+                        }
+                    }
+                    MasterOrientation::Top | MasterOrientation::Bottom => {
+                        let master_height = if tiled.len() == 1 {
+                            inner.height
+                        } else {
+                            ((inner.height as f64 * ratio).floor() as u64) as u32
+                        };
+                        let master_y = match output_state.master_orientation {
+                            MasterOrientation::Bottom if tiled.len() > 1 => {
+                                inner.y + inner.height as i32 - master_height as i32
+                            }
+                            _ => inner.y,
+                        };
+                        self.set_target_rect(
+                            tiled[0],
+                            Rect {
+                                x: inner.x,
+                                y: master_y,
+                                width: inner.width,
+                                height: master_height,
+                            },
+                        );
+                        if !stack.is_empty() {
+                            let stack_y = if master_y == inner.y {
+                                inner.y + master_height as i32 + inner_gap as i32
+                            } else {
+                                inner.y
+                            };
+                            let stack_h = inner
+                                .height
+                                .saturating_sub(master_height)
+                                .saturating_sub(inner_gap);
+                            // Horizontal stack: neighbours share the row, so
+                            // the between-stack gap is plain inner_gap (the
+                            // titlebar inset already lives inside inner.y).
+                            let gap_h = inner_gap as i32;
+                            let widths = if output_state.splits.stack_weights.is_empty() {
+                                let cell_w = (inner.width as i32 - gap_h * (stack.len() - 1) as i32)
+                                    / stack.len() as i32;
+                                vec![cell_w as u32; stack.len()]
+                            } else {
+                                weighted_split(
+                                    inner.width,
+                                    gap_h.max(0) as u32,
+                                    &output_state.splits.stack_weights,
+                                    MIN_SPLIT_SHARE,
+                                )
+                            };
+                            let mut left = inner.x;
+                            for (id, width) in stack.iter().zip(widths) {
+                                self.set_target_rect(
+                                    *id,
+                                    Rect {
+                                        x: left,
+                                        y: stack_y,
+                                        width,
+                                        height: stack_h,
+                                    },
+                                );
+                                left += width as i32 + gap_h;
+                            }
+                        }
                     }
                 }
             }
@@ -4329,6 +4454,28 @@ mod tests {
         let grid = TilingSplitEdge { axis: SplitAxis::Vertical, first: left, second: right };
         manager.adjust_split(output, grid, 100.0);
         assert!(manager.window(left).unwrap().target_rect.width > manager.window(right).unwrap().target_rect.width);
+    }
+
+    // e32s01t3: split drags follow the orientation — the master boundary is
+    // the horizontal edge under Top, and dragging it down grows the master.
+    #[test]
+    fn master_orientation_adjust_split_top_boundary_and_stack() {
+        let (mut manager, output) = manager();
+        let master = manager.add_window(output, "kitty", "master").unwrap();
+        let s1 = manager.add_window(output, "kitty", "one").unwrap();
+        let s2 = manager.add_window(output, "kitty", "two").unwrap();
+        manager.set_master_orientation_on(output, MasterOrientation::Top);
+        let before = manager.window(master).unwrap().target_rect.height;
+
+        let boundary = TilingSplitEdge { axis: SplitAxis::Horizontal, first: master, second: s1 };
+        assert!(manager.adjust_split(output, boundary, 100.0));
+        assert!(manager.window(master).unwrap().target_rect.height > before);
+
+        // Stack neighbours sit side by side now: drag shifts their widths.
+        let w1 = manager.window(s1).unwrap().target_rect.width;
+        let stack_edge = TilingSplitEdge { axis: SplitAxis::Vertical, first: s1, second: s2 };
+        assert!(manager.adjust_split(output, stack_edge, 100.0));
+        assert!(manager.window(s1).unwrap().target_rect.width > w1);
     }
 
     // e10s02t8: reset restores every split input on the output in one pass.
