@@ -1034,6 +1034,19 @@ mod tests {
 
     // e22s01 — uniform derivation carries grading and edge terms.
     #[test]
+    fn slab_edge_requires_a_matching_raw_snapshot() {
+        let size = (1920, 1200);
+        let mut glass = GlassSettings { slab: true, refraction: 1.0, ..Default::default() };
+        assert!(edge_detail(&glass, size, size));
+        assert!(!edge_detail(&glass, size, (960, 600)));
+        glass.refraction = 0.0;
+        assert!(!edge_detail(&glass, size, size));
+        glass.refraction = 1.0;
+        glass.slab = false;
+        assert!(!edge_detail(&glass, size, size));
+    }
+
+    #[test]
     fn slab_lens_centers_on_painted_bounds_and_caps_bezel() {
         let bar = Rectangle::new((50, 4).into(), (300, 26).into());
         let [center, bezel, scale, shift] = slab_lens(bar, 1.0, 1.0);
