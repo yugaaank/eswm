@@ -19,3 +19,10 @@ as the frost. Lightly filter it at refracted coordinates and blend into
 the frost through the bezel. Keep all interior, layer, and non-slab paths
 unchanged. Do not add a capture or a full-output pass. Check a striped
 source against flat frost in offscreen GLES, including alpha and fallback.
+
+## Refract, then blur
+
+The slab disk is centred on the refracted coordinate over the raw scene
+(Mac order), not on an already-frosted texture. Falls back to the shared
+frost when no raw scene is bound. Verified offscreen in GLES: the ramp
+pulls toward the pane centre and the fallback stays flat.

@@ -138,19 +138,23 @@ vec4 blur_sample(vec2 uv) {
 // A small disk over the cached backdrop softens masked controls. Rotate
 // successive sample vectors to avoid a regular grid on thin wallpaper lines.
 vec4 pane_sample(vec2 uv, vec2 pad, vec2 texel, float clarity) {
-    if (clarity > 0.0) {
-        // Frost makes a fine interior but a terrible magnifying glass.
-        // Lightly filter the original scene at the bent ray, not at the
-        // unshifted window pixel. Keep the blend premultiplied.
-        vec2 p = clamp(uv, pad, 1.0 - pad);
-        vec2 d = texel * min(slab.z, 1.5);
-        vec2 cross_d = vec2(d.x, -d.y);
-        vec4 detail = texture2D(edge_tex, p + d) + texture2D(edge_tex, p - d)
-                    + texture2D(edge_tex, p + cross_d) + texture2D(edge_tex, p - cross_d);
-        return mix(texture2D(tex, p), detail * 0.25, clarity);
+    vec2 p = clamp(uv, pad, 1.0 - pad);
+    if (clarity > 0.0 && edge_detail == 1) {
+        // Refract first, blur second (Mac's order): the disk is centred on
+        // the bent coordinate over the sharp scene, so the lens actually
+        // displaces detail instead of bending an already-flat frost.
+        vec4 sum = vec4(0.0);
+        vec2 axis = vec2(1.0, 0.0);
+        const mat2 turn = mat2(-0.737369, 0.675490, -0.675490, -0.737369);
+        for (int i = 0; i < 16; ++i) {
+            vec2 delta = axis * sqrt((float(i) + 0.5) / 16.0) * (1.5 * slab.z) * texel;
+            sum += texture2D(edge_tex, clamp(p + delta, pad, 1.0 - pad));
+            axis = turn * axis;
+        }
+        return sum / 16.0;
     }
     if (slab.z == 0.0 || use_mask != 1 || blur_step.x > 0.0)
-        return blur_sample(clamp(uv, pad, 1.0 - pad));
+        return blur_sample(p);
     vec4 sum = vec4(0.0);
     vec2 axis = vec2(1.0, 0.0);
     const mat2 turn = mat2(-0.737369, 0.675490, -0.675490, -0.737369);
