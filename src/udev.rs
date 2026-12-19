@@ -1282,7 +1282,7 @@ let tick_due = TICK_LOG_AT.with(|c| {
     due
 });
 if tick_due {
-    info!("tick flush_events done");
+    debug!("tick flush_events done");
 }
 
         // A hitch with fast frames means the loop sat on a pending redraw. Time
@@ -1300,7 +1300,7 @@ if tick_due {
                 // flush our outgoing events here.
                 display_handle.flush_clients()?;
                 if tick_due {
-                    info!("tick dispatch+flush done");
+                    debug!("tick dispatch+flush done");
                 }
                 // e05s04t1: skip idle page-flips — only render when something
                 // changed since the last frame (commit, cursor motion, layout).
@@ -4505,7 +4505,7 @@ impl State {
                             } else {
                                 "intercept"
                             };
-                            tracing::info!(
+                            tracing::debug!(
                                 "kbd press keycode={key_code_u32} keysym={raw_sym:#06x} {outcome} logo={} ctrl={} alt={} shift={} focus={focus_id:?} wm_focused={:?}",
                                 mods.logo,
                                 mods.ctrl,
@@ -6378,10 +6378,9 @@ impl State {
         // later workspace switch (each switch took double the previous time).
         // e05s04t3: collect surfaces that will be drawn this frame, so frame
         // callbacks go only to drawn surfaces (not hidden workspaces).
-        let drawn_surfaces: Vec<&WlSurface> = placed.iter().map(|(s, _, _, _, _, _, _, _)| s).collect();
         // BUG-2026-12-08: forget import failures for gone surfaces.
         if let Some(udev) = self.udev.as_mut() {
-            let live: Vec<ObjectId> = drawn_surfaces.iter().map(|s| s.id()).collect();
+            let live: Vec<ObjectId> = placed.iter().map(|t| t.0.id()).collect();
             udev.dmabuf_probe.retain_live(&live);
         }
         tracing::debug!("render frame: {} window(s) placed", placed.len());
@@ -7425,7 +7424,11 @@ impl State {
         // drawn even when the border is disabled (border_size == 0). The titlebar
         // strip overlaps the top of the client surface by design (the client
         // fills target_rect; its top zone is hidden behind the titlebar).
-        if border_size > 0 || titlebar_height > 0 {
+        // Built once per frame (not per glass window): the below-stack for
+        // overlapping-window backdrop lookups.
+        let window_stack: Vec<(wm::WindowId, wm::Rect)> =
+            placed.iter().map(|t| (t.3, t.7.visual_rect)).collect();
+        let decorations_on = border_size > 0 || titlebar_height > 0;
             for (ws, x, y, id, focused, _rect, fill_scale, transform) in &placed {
                 // Popups are not wm windows: no server-side border or titlebar.
                 // They render as a plain surface tree at the positioner-resolved
@@ -7467,6 +7470,7 @@ impl State {
                     window_opacity_inactive,
                     alpha_modifier,
                 );
+                if decorations_on {
                 // Smithay draws input[0] last (on top), so the focused window
                 // (first in `placed`) paints on top overall. Within each window
                 // the order is [borders, titlebar, surface]: borders pushed
@@ -7642,6 +7646,7 @@ impl State {
                     ) {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }
+                }
                 }
                 // Always render the window surface tree. e08s02t4: a fullscreen
                 // window's tree goes to its own band so it can paint above all
@@ -7881,6 +7886,7 @@ impl State {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }
                 }
+                if decorations_on {
                 // e18s02: frosted backdrop under eligible windows,
                 // sampled from the shared snapshot (spike verdict in
                 // specs/archive/spikes/SPIKE-backdrop-blur.md).
@@ -7936,10 +7942,8 @@ impl State {
                     // shared snapshot, whose source exclusion would
                     // otherwise make it look xray (wallpaper-only).
                     if !glass_settings.xray {
-                        let stack: Vec<(wm::WindowId, wm::Rect)> =
-                            placed.iter().map(|t| (t.3, t.7.visual_rect)).collect();
                         let below_ids =
-                            overlapping_below_windows(&stack, *id, titlebar_height);
+                            overlapping_below_windows(&window_stack, *id, titlebar_height);
                         if !below_ids.is_empty()
                             && let Some(out_size) = mode_size
                             && let Some((tex, radius)) = Self::refresh_per_window_backdrop(
@@ -8050,223 +8054,7 @@ impl State {
                     }
                 }
             }
-        } else {
-            for (ws, x, y, id, focused, _, fill_scale, transform) in &placed {
-                let is_popup = *id == crate::POPUP_FAKE_ID;
-                let has_window = self.wm.window(*id).is_some();
-                let alpha_modifier = self
-                    .toplevels
-                    .get(id)
-                    .map_or(1.0, |tl| surface_alpha_modifier(tl.wl_surface()));
-                let surface_alpha = window_surface_alpha(
-                    transform.alpha,
-                    *focused,
-                    window_opacity_active,
-                    window_opacity_inactive,
-                    alpha_modifier,
-                );
-                // Stretch a mismatched client buffer to the frame. Subsurface
-                // offsets use the same scale so child surfaces stay aligned.
-                let stretch = Scale { x: fill_scale.0 * transform.scale as f64 * deco_scale, y: fill_scale.1 * transform.scale as f64 * deco_scale };
-                let rect = transform.visual_rect;
-                let commit_seq = self.wm.window(*id).map(|w| w.surface_commit_seq).unwrap_or(0);
-                let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
-                let xdg_offset = self.wm.window(*id).map(|w| w.xdg_offset).unwrap_or((0, 0));
-                let now = Instant::now();
-                let maximized = self
-                    .wm
-                    .window(*id)
-                    .is_some_and(|w| w.mode.presentation == wm::Presentation::Maximized);
-                let (win_border, bottom_radius) = wm::maximized_decoration(
-                    self.wm.maximize_mode(),
-                    maximized,
-                    border_size,
-                    corner_radius,
-                    self.wm
-                        .window(*id)
-                        .map(|w| w.bottom_corner_scale_at(now))
-                        .unwrap_or(1.0),
-                );
-                if !has_window
-                    && !is_popup
-                    && let Some(cached) = udev.cached_window_textures.borrow().get(id)
-                {
-                    let dst: Rectangle<i32, Logical> = Rectangle::new(
-                        Point::from((rect.x, rect.y)),
-                        Size::from((rect.width.max(1) as i32, rect.height.max(1) as i32)),
-                    );
-                    let elem = snapshot_render_element(
-                        &mut renderer,
-                        &cached.texture,
-                        dst,
-                        deco_scale,
-                        surface_alpha,
-                    );
-                    elements.push(EswmRenderElements::Snapshot(elem));
-                    continue;
                 }
-                // BUG-2026-12-08: skip surfaces whose current dmabuf
-                // buffer already failed import once (no per-frame
-                // retry storm / log spam).
-                let prep_started = Instant::now();
-                let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
-                    if surface_buffer_import_bad(
-                        &mut renderer,
-                        &mut udev.dmabuf_probe,
-                        ws,
-                    ) {
-                        Vec::new()
-                    } else {
-                        render_elements_from_surface_tree(
-                            &mut renderer,
-                            ws,
-                            (
-                                (*x as f64 * deco_scale).round() as i32,
-                                (*y as f64 * deco_scale).round() as i32,
-                            ),
-                            stretch,
-                            surface_alpha,
-                            Kind::Unspecified,
-                        )
-                    };
-                let prep_ms = prep_started.elapsed().as_millis();
-                if prep_ms > 100 {
-                    warn!(surface = ?ws.id(), ms = prep_ms, "slow surface prep");
-                }
-                if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
-                    let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
-                    let (last_capture, commit_changed, size_changed) = {
-                        let cache = udev.cached_window_textures.borrow();
-                        match cache.get(id) {
-                            None => (None, true, true),
-                            Some(c) => (
-                                Some(c.captured_at),
-                                c.commit_seq != commit_seq,
-                                c.size != target_size,
-                            ),
-                        }
-                    };
-                    let fullscreen = matches!(
-                        self.wm.window(*id).map(|w| w.mode.presentation),
-                        Some(wm::Presentation::Fullscreen)
-                    );
-                    let needs_capture = close_capture_wanted(
-                        fullscreen,
-                        window_capture_due(
-                            last_capture,
-                            Instant::now(),
-                            size_changed,
-                            commit_changed,
-                        ),
-                    );
-                    if needs_capture
-                        && let Some(tex) = capture_window_texture(
-                            &mut renderer,
-                            ws,
-                            target_rect,
-                            xdg_offset,
-                            self.wm.window(*id).map(|w| w.fill_scale).unwrap_or((1.0, 1.0)),
-                        )
-                    {
-                        udev.cached_window_textures.borrow_mut().insert(
-                            *id,
-                            CachedWindowTexture {
-                                texture: tex,
-                                commit_seq,
-                                size: target_size,
-                                captured_at: Instant::now(),
-                            },
-                        );
-                    }
-                }
-                let tree_target = if matches!(
-                    self.wm.window(*id).map(|w| w.mode.presentation),
-                    Some(wm::Presentation::Fullscreen)
-                ) {
-                    &mut fullscreen_elements
-                } else {
-                    &mut elements
-                };
-                if *id == crate::POPUP_FAKE_ID {
-                    tree_target.extend(
-                        tree_elements.into_iter().map(EswmRenderElements::Surface),
-                    );
-                } else {
-                    let clip = Rectangle::new(
-                        Point::from((rect.x, rect.y)),
-                        Size::from((rect.width as i32, rect.height as i32)),
-                    );
-                    let scale = Scale::from(output.current_scale().fractional_scale());
-                    let fullscreen = matches!(
-                        self.wm.window(*id).map(|w| w.mode.presentation),
-                        Some(wm::Presentation::Fullscreen)
-                    );
-                    let radii = crate::rounding::client_corners_with_bottom(
-                        corner_radius,
-                        bottom_radius,
-                        win_border,
-                        titlebar_height,
-                        fullscreen,
-                        false,
-                    );
-                    for elem in tree_elements {
-                        let clipped =
-                            ClippedSurfaceElement::with_stretch(elem, clip, scale, stretch);
-                        if radii == crate::rounding::Corners::default() {
-                            tree_target.push(EswmRenderElements::ClippedSurface(clipped));
-                        } else {
-                            // Clip the real surface pixels, cosmic-style, so no
-                            // square client corner survives under the ring.
-                            tree_target.push(EswmRenderElements::RoundedSurface(
-                                RoundedElement::new(&mut renderer, clipped, clip, radii),
-                            ));
-                        }
-                    }
-                }
-                // Same soft drop shadow as the decorated branch. This branch
-                // runs when border and titlebar are both off, but a shadow is
-                // decoration in its own right. Edge-maximized windows skip it
-                // (see the decorated branch for why).
-                let fullscreen = self
-                    .wm
-                    .window(*id)
-                    .is_some_and(|w| w.mode.presentation == wm::Presentation::Fullscreen);
-                let edge_maximized =
-                    maximized && self.wm.maximize_mode() == wm::MaximizeMode::Edge;
-                if shadow_enabled && has_window && !is_popup && !fullscreen && !edge_maximized {
-                    let frame = border_frame(rect, win_border, titlebar_height);
-                    let frame_height =
-                        (frame.bottom.y + win_border as i32 - frame.top.y).max(0) as u32;
-                    let frame_rect = wm::Rect {
-                        x: frame.top.x,
-                        y: frame.top.y,
-                        width: frame.top.width,
-                        height: frame_height,
-                    };
-                    let plan = crate::rounding::ring_plan_with_bottom(
-                        corner_radius,
-                        bottom_radius,
-                        win_border,
-                        titlebar_height,
-                        false,
-                        false,
-                    );
-                    if let Some(geom) = crate::shadow::shadow_geometry(
-                        frame_rect,
-                        plan.outer,
-                        shadow_blur,
-                        shadow_offset,
-                    ) && let Some(elem) = crate::shadow::shadow_element(
-                        &mut renderer,
-                        &geom,
-                        shadow_color,
-                        surface_alpha,
-                    ) {
-                        elements.push(EswmRenderElements::Pixel(elem));
-                    }
-                }
-            }
-        }
 
         // Dock bar at bottom of output (DRM primary path). Click-to-focus /
         // toggle-minimize handled in udev input handler.
@@ -8739,7 +8527,7 @@ impl State {
                 .current_mode()
                 .map(|m| callback_min_gap_ms(m.refresh as u32))
                 .unwrap_or(16);
-            self.frame_callbacks(gap, drawn_surfaces.iter().copied());
+            self.frame_callbacks(gap, placed.iter().map(|t| &t.0));
         }
 
         if reschedule {

@@ -734,6 +734,10 @@ pub struct WindowManager {
     maximize_mode: MaximizeMode,
     /// Most-recently-used focus order; front = most recent.
     focus_history: Vec<WindowId>,
+    /// Rank mirror of `focus_history` (front = 0), rebuilt on every focus
+    /// change so render/hit-test sorting is O(1) per lookup instead of a
+    /// linear history scan per comparison.
+    focus_ranks: HashMap<WindowId, usize>,
     alt_order: Vec<WindowId>,
     /// Set when any state changes; arrange_output lays out only when dirty.
     dirty: bool,
@@ -1800,6 +1804,16 @@ impl WindowManager {
         self.windows.keys().copied().collect()
     }
 
+    pub fn window_count(&self) -> usize {
+        self.windows.len()
+    }
+
+    /// MRU rank of a window (0 = most recently focused); `usize::MAX` when
+    /// it never entered focus history.
+    pub fn focus_rank(&self, id: WindowId) -> usize {
+        self.focus_ranks.get(&id).copied().unwrap_or(usize::MAX)
+    }
+
     pub fn focused_id(&self) -> Option<WindowId> {
         self.focused
     }
@@ -2162,6 +2176,38 @@ impl WindowManager {
             .unwrap_or_default()
     }
 
+    /// Cheap fingerprint of `dock_entries()` without cloning its strings:
+    /// layout compares this before paying for a rebuild + cache lock.
+    pub fn dock_entries_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let Some(output) = self.focused_output_id() else {
+            0u8.hash(&mut hasher);
+            return hasher.finish();
+        };
+        let Some(workspace) = self
+            .outputs
+            .get(&output)
+            .and_then(|o| self.workspaces.get(&o.active_workspace))
+        else {
+            output.hash(&mut hasher);
+            return hasher.finish();
+        };
+        output.hash(&mut hasher);
+        workspace.id.hash(&mut hasher);
+        workspace.focused.hash(&mut hasher);
+        for id in &workspace.windows {
+            if let Some(w) = self.windows.get(id)
+                && w.output == output {
+                    id.hash(&mut hasher);
+                    w.app_id.hash(&mut hasher);
+                    w.title.hash(&mut hasher);
+                    w.minimized.hash(&mut hasher);
+                }
+        }
+        hasher.finish()
+    }
+
     pub fn dock_entries_for(&self, id: OutputId) -> Vec<DockEntry> {
         let primary = id;
         let Some(output_state) = self.outputs.get(&primary) else {
@@ -2316,7 +2362,7 @@ impl WindowManager {
                 ordered.push(*id);
             }
         }
-        ordered.sort_by_key(|id| self.focus_history.iter().position(|v|v==id).unwrap_or(usize::MAX));
+        ordered.sort_by_key(|id| self.focus_rank(*id));
         for id in ordered {
             let Some(window) = self.windows.get(&id) else { continue };
             if !window.mapped || window.minimized || window.target_rect.width == 0 || window.target_rect.height == 0 {
@@ -2363,7 +2409,7 @@ impl WindowManager {
                 ordered.push(*id);
             }
         }
-        ordered.sort_by_key(|id| self.focus_history.iter().position(|v|v==id).unwrap_or(usize::MAX));
+        ordered.sort_by_key(|id| self.focus_rank(*id));
         for id in ordered {
             let Some(window) = self.windows.get(&id) else { continue };
             if !window.mapped || window.minimized {
@@ -2494,14 +2540,16 @@ impl WindowManager {
         }
     }
 
-    pub fn set_window_rect(&mut self, id: WindowId, rect: Rect) -> bool {
+    fn set_window_rect_impl(&mut self, id: WindowId, rect: Rect, clear_animation: bool) -> bool {
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
         // Interactive floating moves/resizes are continuous gestures, not
         // one-shot transitions; drop any prior geometry animation so it cannot
         // pull the frame behind the pointer.
-        window.geometry_motion = None;
+        if clear_animation {
+            window.geometry_motion = None;
+        }
         window.target_rect = rect;
         if window.mode == ClientMode::tiled() {
             // tiled geometry is owned by the arrangement; ignore direct moves
@@ -2514,6 +2562,30 @@ impl WindowManager {
             window.rect = rect;
         }
         true
+    }
+
+    pub fn set_window_rect(&mut self, id: WindowId, rect: Rect) -> bool {
+        self.set_window_rect_impl(id, rect, true)
+    }
+
+    /// Record a floating geometry acknowledged by the client without
+    /// cancelling a render-only maximize/restore transition. The client must
+    /// commit the final configured size during that transition, but the frame
+    /// still needs to animate until the compositor's motion expires.
+    pub fn set_client_rect(&mut self, id: WindowId, rect: Rect) -> bool {
+        let now = Instant::now();
+        let keep_animation = self
+            .windows
+            .get(&id)
+            .and_then(|window| window.geometry_motion)
+            .is_some_and(|motion| !motion.is_done(now));
+        let changed = self.set_window_rect_impl(id, rect, !keep_animation);
+        if !keep_animation {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.geometry_motion = None;
+            }
+        }
+        changed
     }
 
     pub fn add_window(
@@ -2675,6 +2747,12 @@ impl WindowManager {
         self.focused = Some(id);
         self.focus_history.retain(|w| *w != id);
         self.focus_history.insert(0, id);
+        self.focus_ranks = self
+            .focus_history
+            .iter()
+            .enumerate()
+            .map(|(rank, w)| (*w, rank))
+            .collect();
         self.events.queue(
             EventKind::WindowActive,
             self.window_state_data(id, json!({"id": id})),
@@ -4397,6 +4475,21 @@ mod tests {
     }
 
     #[test]
+    fn focus_rank_tracks_mru_order() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        let third = manager.add_window(output, "kitty", "three").unwrap();
+        assert_eq!(manager.focus_rank(third), 0);
+        assert_eq!(manager.focus_rank(second), 1);
+        assert_eq!(manager.focus_rank(first), 2);
+        assert_eq!(manager.focus_rank(999), usize::MAX);
+        assert!(manager.focus_window(first));
+        assert_eq!(manager.focus_rank(first), 0);
+        assert_eq!(manager.focus_rank(third), 1);
+    }
+
+    #[test]
     fn minimize_focused_window_moves_focus_to_previous_mru() {
         let (mut manager, output) = manager();
         let first = manager.add_window(output, "kitty", "one").unwrap();
@@ -5954,6 +6047,33 @@ mod tests {
         let (start, full) = (motion.start, Duration::from_millis(motion.duration_ms));
         assert_eq!(w.bottom_corner_scale_at(start), 0.0);
         assert_eq!(w.bottom_corner_scale_at(start + full), 1.0, "restore rounds them again");
+    }
+
+    #[test]
+    fn client_restore_commit_does_not_cancel_geometry_animation() {
+        let (mut manager, output) = manager();
+        let window = manager.add_window(output, "kitty", "one").unwrap();
+        manager.set_mode(window, ClientMode::floating());
+        let saved = Rect { x: 120, y: 80, width: 640, height: 480 };
+        manager.set_window_rect(window, saved);
+
+        assert!(manager.toggle_maximized(window));
+        assert!(manager.toggle_maximized(window));
+        let motion = manager
+            .geometry_motion(window)
+            .expect("restore must start a geometry animation");
+
+        // The client acknowledges the restored configure immediately. That
+        // acknowledgement must not make the compositor snap the frame to the
+        // final floating rect before the render-only transition is complete.
+        assert!(manager.set_client_rect(window, saved));
+        let after = manager
+            .geometry_motion(window)
+            .expect("client acknowledgement must preserve restore motion");
+        assert_eq!(after.start, motion.start);
+        assert_eq!(after.from, motion.from);
+        assert_eq!(after.to, motion.to);
+        assert_eq!(after.duration_ms, motion.duration_ms);
     }
 
     #[test]

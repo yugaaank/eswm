@@ -667,7 +667,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
             let focused_win = placed.remove(pos);
             placed.insert(0, focused_win);
         }
-    placed.sort_by_key(|entry| state.wm.focus_history().iter().position(|id|*id==entry.3).unwrap_or(usize::MAX));
+    placed.sort_by_key(|entry| state.wm.focus_rank(entry.3));
     // e15s02: a closing window's last surface stays render-only for its fade.
     // Insert above live windows (index 0) and before popups (which insert at 0
     // after this), so a closing window fades visibly above remaining/expanding
@@ -1329,6 +1329,13 @@ pub(crate) fn flush_events(state: &mut State) {
     // must run even on ticks with no IPC events to broadcast.
     // BUG-2026-12-11: "run" only when the signature actually changed;
     // an unchanged snapshot syncs to a no-op, so skip the rebuild too.
+    // Every mutation of a snapshot row (open/close/title/class/mode/
+    // minimize/focus) queues a WM event, so an empty flush means the
+    // snapshot cannot have changed — skip the row rebuild/compare entirely.
+    // The first tick still syncs unconditionally (foreign_synced).
+    let events = state.wm.events.flush();
+    if !events.is_empty() || !state.foreign_synced {
+    state.foreign_synced = true;
     let live_ids = state.wm.window_ids();
     let live_rows = live_ids
         .iter()
@@ -1354,7 +1361,7 @@ pub(crate) fn flush_events(state: &mut State) {
             .ext_toplevel_sync
             .sync::<State>(&mut state.ext_foreign_toplevel_list_state, &snapshot);
     }
-    let events = state.wm.events.flush();
+    }
     if events.is_empty() {
         return;
     }
@@ -2523,7 +2530,7 @@ impl State {
             due
         });
         if commit_due {
-            tracing::info!(surface = ?surface.id(), "surface commit");
+            tracing::debug!(surface = ?surface.id(), "surface commit");
         }
         let commit_started = Instant::now();
         // BUG-2026-12-08-GAME-FREEZE: explicit-sync blocker first, so a
@@ -2631,7 +2638,7 @@ impl State {
                             );
                         }
                     }
-                    self.wm.set_window_rect(id, rect);
+                    self.wm.set_client_rect(id, rect);
                     self.wm.set_rect(id, rect);
                     self.wm.set_fill_scale(id, (1., 1.));
                 } else {
@@ -2752,7 +2759,7 @@ impl State {
             due
         });
         if exit_due {
-            tracing::info!(surface = ?surface.id(), "surface commit done");
+            tracing::debug!(surface = ?surface.id(), "surface commit done");
         }
     }
 }
@@ -2857,6 +2864,9 @@ pub(crate) struct State {
     /// BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: last synced foreign snapshot;
     /// flush_events skips rebuild+sync while the live signature matches.
     last_foreign_snapshot: Vec<foreign_toplevel::ForeignSnapshot>,
+    /// Foreign-toplevel snapshot synced at least once; afterwards the sync
+    /// only re-runs when the tick actually flushed events (see flush_events).
+    foreign_synced: bool,
     /// BUG-2026-12-12-GAME-LAUNCH-HANG: size-resend branches in
     /// commit_inner set this instead of running apply_layout inside the
     /// commit handler (Hyprland defers configure to idle; cosmic never
@@ -2997,6 +3007,9 @@ pub(crate) struct State {
     // Dock entries (active + minimized windows on the active workspace), rebuilt
     // each frame by apply_layout and exposed to frontends via es.dock.entries().
     pub dock_entries: Arc<std::sync::Mutex<Vec<wm::DockEntry>>>,
+    /// Signature of the last dock-entries rebuild; unchanged layouts skip
+    /// the rebuild (string clones) and the cache lock entirely.
+    dock_entries_sig: u64,
     // Input/display settings mutated by Lua es.dsp.set_* and read by output
     // setup, the libinput callback and keyboard init (e08s03).
     pub input_config: Arc<std::sync::Mutex<lua_state::InputConfig>>,
@@ -3222,6 +3235,7 @@ fn new_state(
         ext_foreign_toplevel_list_state,
         ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync::default(),
         last_foreign_snapshot: Vec::new(),
+        foreign_synced: false,
         layout_due: false,
         screencopy_state,
         image_capture_state,
@@ -3288,6 +3302,7 @@ fn new_state(
         titlebar_palette_warned: None,
         decoration: Rc::new(RefCell::new(wm::DecorationConfig::standard())),
         dock_entries: Arc::new(std::sync::Mutex::new(Vec::new())),
+        dock_entries_sig: 0,
         input_config: Arc::new(std::sync::Mutex::new(lua_state::InputConfig::default())),
         dock_buffers: std::sync::Mutex::new(None),
         animations: Vec::new(),
@@ -3330,6 +3345,18 @@ pub(crate) fn close_window_with_close_snapshot(
 }
 
 pub(crate) fn prune_dead_windows(state: &mut State) -> usize {
+    // Fast path (the overwhelmingly common case — every key/button): the
+    // index mirrors the WM exactly and every surface is alive. Registration
+    // and every removal path keep the two sets paired, so equal counts +
+    // subset + alive is exact, not a heuristic.
+    if state.toplevels.len() == state.wm.window_count()
+        && state
+            .toplevels
+            .iter()
+            .all(|(id, t)| t.alive() && state.wm.window(*id).is_some())
+    {
+        return 0;
+    }
     // e09s05t2: an index entry whose window vanished must not outlive it like a
     // ghost tenant still listed on the lease.
     let live_windows = state.wm.window_ids();
@@ -3345,13 +3372,12 @@ pub(crate) fn prune_dead_windows(state: &mut State) -> usize {
     if count > 0 {
         state.redraw_needed = true;
     }
-    let live_after = state.wm.window_ids();
     let stale_index: Vec<wm::WindowId> = state
         .toplevels
         .keys()
         .copied()
         .filter(|id| {
-            !live_after.contains(id)
+            state.wm.window(*id).is_none()
                 || state
                     .toplevels
                     .get(id)
@@ -3437,49 +3463,67 @@ pub(crate) fn apply_layout(state: &mut State) {
     // Game-hang RCA run 7 (TEMP, remove after pinpoint): segment markers,
     // unthrottled for one diagnostic run — the blocking segment is the
     // last marker printed.
-    tracing::info!("apply_layout enter");
+    tracing::debug!("apply_layout enter");
     apply_decoration_to_wm(state);
-    tracing::info!("apply_layout decoration done");
+    tracing::debug!("apply_layout decoration done");
     // Refresh the dock entries cache (active + minimized windows on the active
     // workspace) so frontends can read it via es.dock.entries().
-    let entries = state.wm.dock_entries();
-    // Run-4 hang died on the second oversized commit, whose next step is
-    // this layout pass: time the shared lock specifically — a futex wait
-    // here sleeps silently (no fan, no kernel trace), exactly the symptom.
-    let lock_started = Instant::now();
-    *state.dock_entries.lock().unwrap() = entries;
-    let lock_ms = lock_started.elapsed().as_millis();
-    if lock_ms > 100 {
-        tracing::warn!(ms = lock_ms, "slow dock_entries lock in apply_layout");
+    let sig = state.wm.dock_entries_signature();
+    if sig != state.dock_entries_sig {
+        state.dock_entries_sig = sig;
+        let entries = state.wm.dock_entries();
+        // Run-4 hang died on the second oversized commit, whose next step is
+        // this layout pass: time the shared lock specifically — a futex wait
+        // here sleeps silently (no fan, no kernel trace), exactly the symptom.
+        let lock_started = Instant::now();
+        *state.dock_entries.lock().unwrap() = entries;
+        let lock_ms = lock_started.elapsed().as_millis();
+        if lock_ms > 100 {
+            tracing::warn!(ms = lock_ms, "slow dock_entries lock in apply_layout");
+        }
     }
-    tracing::info!("apply_layout dock lock done");
-    let windows = state
+    tracing::debug!("apply_layout dock lock done");
+    // Snapshot only the Copy fields the loop reads: cloning whole windows
+    // (app_id/title strings, input region) on every layout was pure waste.
+    let windows: Vec<_> = state
         .wm
         .window_ids()
         .into_iter()
-        .filter_map(|id| state.wm.window(id).cloned().map(|w| (id, w)))
-        .collect::<Vec<_>>();
+        .filter_map(|id| {
+            state.wm.window(id).map(|w| {
+                (
+                    id,
+                    w.target_rect,
+                    w.rect,
+                    w.focused,
+                    w.mode,
+                    w.activated_sent,
+                    w.mode_sent,
+                    w.surface_commit_seq,
+                )
+            })
+        })
+        .collect();
     tracing::debug!("apply_layout: {} window(s)", windows.len());
-    for (id, window) in windows {
-        let target = window.target_rect;
-        let needs_activation = window.activated_sent != Some(window.focused);
+    for (id, target, rect, focused, mode, activated_sent, mode_sent, commit_seq) in windows {
+        let needs_activation = activated_sent != Some(focused);
         let target_valid = target.width > 0 && target.height > 0;
         // Only send configure when geometry or activation actually changed.
         // Sending configure every frame makes clients re-commit buffers every
         // frame, which triggers damage tracking and constant re-rendering —
         // the primary cause of rendering lag when windows are open.
-        let rect_changed = target_valid && window.rect != target;
+        let rect_changed = target_valid && rect != target;
         // e08s04t3: a mode change must reach the client even when the rect is
         // unchanged (e.g. maximize into an already-full-sized window).
-        let mode_changed = window.mode_sent != Some(window.mode);
+        let mode_changed = mode_sent != Some(mode);
         if !rect_changed && !needs_activation && !mode_changed {
             continue;
         }
         if let Some(toplevel) = toplevel_for_window(state, id) {
             tracing::debug!("configuring window id={id:?} -> {}x{} at {},{}", target.width, target.height, target.x, target.y);
-            let flags = toplevel_configure_state(window.mode, window.focused);
+            let flags = toplevel_configure_state(mode, focused);
             toplevel.with_pending_state(|st| {
-                if window.mode == wm::ClientMode::floating() && window.surface_commit_seq <= 1 {
+                if mode == wm::ClientMode::floating() && commit_seq <= 1 {
                     st.size = None;
                 } else if target_valid {
                     st.size = Some((target.width.max(1) as i32, target.height.max(1) as i32).into());
@@ -3520,16 +3564,16 @@ pub(crate) fn apply_layout(state: &mut State) {
             // acknowledged (by committing a matching buffer). Setting it
             // optimistically causes subsequent apply_layout calls to skip
             // re-sending configure, leaving the client waiting forever.
-            state.wm.set_activated_sent(id, window.focused);
-            state.wm.set_mode_sent(id, window.mode);
+            state.wm.set_activated_sent(id, focused);
+            state.wm.set_mode_sent(id, mode);
         }
     }
-    tracing::info!("apply_layout configures done");
+    tracing::debug!("apply_layout configures done");
     // e06s03: keep wl_keyboard focus in sync with state changes via policy,
     // not on every commit. update_keyboard_focus prefers interactive layers
     // and otherwise follows focused toplevel.
     state.update_keyboard_focus();
-    tracing::info!("apply_layout focus done");
+    tracing::debug!("apply_layout focus done");
     // e05s04t1: apply_layout ran because something changed; mark for redraw.
     state.redraw_needed = true;
     let layout_ms = layout_started.elapsed().as_millis();
@@ -3711,12 +3755,24 @@ fn shell_command_argv(cmd: &str) -> (String, Vec<String>) {
     ("sh".to_string(), vec!["-c".to_string(), cmd.to_string()])
 }
 
+/// Size cap for the append-only spawn log; past it the current file rotates
+/// to `spawn.log.old` (replacing the previous) instead of growing forever.
+const SPAWN_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
 /// Open the shared spawn log for appending, creating parent dirs and enforcing 0600.
 fn open_spawn_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    open_spawn_log_file_limited(path, SPAWN_LOG_MAX_BYTES)
+}
+
+fn open_spawn_log_file_limited(path: &std::path::Path, max_bytes: u64) -> std::io::Result<std::fs::File> {
     use std::fs::OpenOptions;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > max_bytes {
+        let old_path = path.with_extension("log.old");
+        let _ = std::fs::rename(path, &old_path);
     }
     OpenOptions::new()
         .create(true)
@@ -7875,6 +7931,23 @@ mod tests {
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         let contents = std::fs::read_to_string(&log_path).unwrap();
         assert_eq!(contents, "first\nsecond\n");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn spawn_log_rotates_past_the_limit() {
+        use std::io::Write;
+        let tmp_dir = std::env::temp_dir().join(format!("eswm-spawn-log-rotate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let log_path = spawn_log_path_in(&tmp_dir);
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        std::fs::write(&log_path, "0123456789").unwrap();
+        let mut f = open_spawn_log_file_limited(&log_path, 4).expect("open rotated spawn log");
+        writeln!(f, "fresh").unwrap();
+        drop(f);
+        let old_path = log_path.with_extension("log.old");
+        assert_eq!(std::fs::read_to_string(&old_path).unwrap(), "0123456789");
+        assert_eq!(std::fs::read_to_string(&log_path).unwrap(), "fresh\n");
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
