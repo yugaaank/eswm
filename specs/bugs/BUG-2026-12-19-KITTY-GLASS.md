@@ -9,3 +9,7 @@ passes and invalidate on radius or output changes. Keep client text sharp.
 Test offset geometry, focus-independent sourcing and pyramid sizes.
 Run preflight and GLSL validation. Compare focused and inactive Kitty
 over widgets on DRM with native opacity unchanged.
+
+Follow-up: seams at (960, 600) on a 1920 × 1200 output. Smithay defaults
+an omitted source to the destination size. Specify full input bounds
+independently of the output and test both directions and odd dimensions.

@@ -415,6 +415,16 @@ pub fn window_blur<R: AsGlRenderer>(
     Some(src)
 }
 
+// Scale 1, normal transform. Smithay defaults a missing crop to the destination
+// size, turning the last row and column into accidental stretch wallpaper.
+fn filter_rects(
+    input: Size<i32, BufferCoords>,
+    output: Size<i32, Physical>,
+) -> (Rectangle<f64, Logical>, Size<i32, Logical>) {
+    let src = input.to_logical(1, Transform::Normal).to_f64();
+    (Rectangle::from_size(src), Size::from((output.w, output.h)))
+}
+
 /// One filter pass over a whole texture: draws `src`
 /// through the backdrop program (identity grading, square corners)
 /// into the cached `dst` texture. Runs once per snapshot refresh —
@@ -455,13 +465,14 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
         FilterPass::DistanceX => 3,
         FilterPass::DistanceY => 4,
     };
+    let (source_rect, destination) = filter_rects(src.size(), tex_size);
     let buffer = TextureBuffer::from_texture(gl, src, 1, Transform::Normal, None);
     let elem = TextureRenderElement::from_texture_buffer(
         (0.0, 0.0),
         &buffer,
         Some(1.0),
-        None,
-        Some(Size::<i32, Logical>::from((tex_size.w, tex_size.h))),
+        Some(source_rect),
+        Some(destination),
         Kind::Unspecified,
     );
     let damage = [Rectangle::from_size(tex_size)];
