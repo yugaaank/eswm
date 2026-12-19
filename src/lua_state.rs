@@ -4138,7 +4138,7 @@ mod tests {
                     light = { brightness = 1.12 },
                 },
                 glass_presets = {
-                    clear = { refraction = 0.6, chromatic = 0.5 },
+                    clear = { refraction = 0.6, chromatic = 0.5, slab = true, corner_radius = 22 },
                     contrasted = { inherits = "clear", contrast = 0.9 },
                 },
                 glass_apps = { ["kitty"] = "contrasted" },
@@ -4154,6 +4154,10 @@ mod tests {
             assert_eq!(d.glass_dark.brightness, Some(0.82));
             assert_eq!(d.glass_light.brightness, Some(1.12));
             assert_eq!(d.glass_presets["clear"].shared.refraction, Some(0.6));
+            let pane = resolve_glass(&d, Some("kitty"));
+            assert!(pane.slab);
+            assert_eq!(pane.corner_radius, 22.0);
+            assert!(!GlassSettings::default().slab);
             assert_eq!(
                 d.glass_presets["contrasted"].inherits.as_deref(),
                 Some("clear")
