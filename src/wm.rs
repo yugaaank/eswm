@@ -5492,30 +5492,37 @@ mod tests {
         let _ = w3;
     }
 
-    // e32s07t1: directional focus walks the arranged geometry — master to
-    // stack to stack-bottom, dead ends stay put (Hyprland movefocus-style).
+    // e32s07t1 (rev 2, Hyprland algorithm + wrap): the winner is the largest
+    // orthogonal intersection, and at an edge the arrow wraps to the far side
+    // instead of dead-ending (operator decision 2026-12-19).
     #[test]
-    fn directional_focus_walks_master_geometry() {
+    fn directional_focus_walks_master_geometry_with_wrap() {
         let (mut manager, output) = manager();
         let master = manager.add_window(output, "kitty", "master").unwrap();
         let top = manager.add_window(output, "kitty", "top").unwrap();
         let bottom = manager.add_window(output, "kitty", "bottom").unwrap();
         assert_eq!(manager.focused_id(), Some(bottom));
 
+        // Real neighbours first.
         assert!(manager.focus_direction(Direction::Left));
         assert_eq!(manager.focused_id(), Some(master));
-        // Nothing above/below the full-height master.
-        assert!(!manager.focus_direction(Direction::Up));
-        assert!(!manager.focus_direction(Direction::Down));
-        assert_eq!(manager.focused_id(), Some(master));
-
         assert!(manager.focus_direction(Direction::Right));
-        assert_eq!(manager.focused_id(), Some(top), "nearest overlapping stack window");
+        assert_eq!(manager.focused_id(), Some(top), "equal intersection tie -> first in order");
         assert!(manager.focus_direction(Direction::Down));
         assert_eq!(manager.focused_id(), Some(bottom));
         assert!(manager.focus_direction(Direction::Up));
         assert_eq!(manager.focused_id(), Some(top));
-        assert!(!manager.focus_direction(Direction::Right), "no wrap at the edge");
+
+        // Wrap: topmost + Up -> bottom-most; bottom + Down -> topmost.
+        assert!(manager.focus_direction(Direction::Up));
+        assert_eq!(manager.focused_id(), Some(bottom));
+        assert!(manager.focus_direction(Direction::Down));
+        assert_eq!(manager.focused_id(), Some(top));
+
+        // Master spans full height: Left wraps into the stack column.
+        assert!(manager.focus_window(master));
+        assert!(manager.focus_direction(Direction::Left));
+        assert_ne!(manager.focused_id(), Some(master), "left wraps to the far side");
     }
 
     #[test]
