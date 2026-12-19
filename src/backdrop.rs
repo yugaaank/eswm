@@ -975,6 +975,12 @@ mod tests {
 
     // e22s01 — uniform derivation carries grading and edge terms.
     #[test]
+    fn glass_pointer_tracks_cursor_at_fractional_scale() {
+        let cursor = Point::from((80.0, 36.0));
+        assert_eq!(glass_pointer(cursor, 1.25), [100.0, 45.0, 150.0]);
+    }
+
+    #[test]
     fn glass_uniforms_carry_grading_and_tint() {
         let mut settings = crate::lua_state::resolve_glass(&crate::wm::DecorationConfig::default(), None);
         settings.tint = [200, 80, 80, 120];
