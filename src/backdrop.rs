@@ -1077,11 +1077,12 @@ mod tests {
 
     // e22s01 — uniform derivation carries grading and edge terms.
     #[test]
-    fn slab_edge_requires_a_matching_raw_snapshot() {
+    fn slab_edge_accepts_a_scaled_raw_snapshot() {
         let size = (1920, 1200);
         let mut glass = GlassSettings { slab: true, refraction: 1.0, ..Default::default() };
         assert!(edge_detail(&glass, size, size));
-        assert!(!edge_detail(&glass, size, (960, 600)));
+        assert!(edge_detail(&glass, size, (480, 300)));
+        assert!(!edge_detail(&glass, size, (0, 300)));
         glass.refraction = 0.0;
         assert!(!edge_detail(&glass, size, size));
         glass.refraction = 1.0;
