@@ -217,16 +217,15 @@ pub fn resolve_glass_preset(config: &DecorationConfig, preset_name: Option<&str>
         corner_radius: 0.0,
     };
     let theme = config.glass_theme;
-    for preset in glass_preset_chain(config, preset_name) {
+    let chain = glass_preset_chain(config, preset_name);
+    for preset in &chain {
         apply_glass_values(&mut out, &preset.shared);
     }
     apply_glass_values(
         &mut out,
         glass_theme_values(theme, &config.glass_dark, &config.glass_light),
     );
-    if let Some(name) = preset_name
-        && let Some(preset) = config.glass_presets.get(name)
-    {
+    if let Some(preset) = chain.last() {
         apply_glass_values(
             &mut out,
             glass_theme_values(theme, &preset.dark, &preset.light),
@@ -253,20 +252,14 @@ fn glass_preset_chain<'a>(
     config: &'a DecorationConfig,
     mut name: Option<&'a str>,
 ) -> Vec<&'a crate::wm::GlassPreset> {
-    let mut chain = Vec::new();
-    let mut seen: Vec<&str> = Vec::new();
-    while let Some(current) = name {
-        if seen.contains(&current) {
+    let mut chain: Vec<&crate::wm::GlassPreset> = Vec::new();
+    while let Some(preset) = name.and_then(|key| config.glass_presets.get(key)) {
+        // Same map entry means a cycle. Identical twins still get separate seats.
+        if chain.iter().any(|&seen| std::ptr::eq(seen, preset)) {
             break;
         }
-        seen.push(current);
-        match config.glass_presets.get(current) {
-            Some(preset) => {
-                chain.push(preset);
-                name = preset.inherits.as_deref();
-            }
-            None => break,
-        }
+        chain.push(preset);
+        name = preset.inherits.as_deref();
     }
     chain.reverse();
     chain
@@ -4786,6 +4779,20 @@ mod tests {
 
     // e22s03 — resolution order: defaults < preset chain (shared) <
     // global theme variant < preset theme variant, over the globals.
+    #[test]
+    fn glass_preset_cycle_visits_each_entry_once() {
+        let mut dec = DecorationConfig::standard();
+        for (name, parent) in [("a", "b"), ("b", "a")] {
+            dec.glass_presets.insert(name.into(), GlassPreset {
+                inherits: Some(parent.into()),
+                ..Default::default()
+            });
+        }
+        let chain = glass_preset_chain(&dec, Some("a"));
+        assert_eq!(chain.len(), 2);
+        assert!(std::ptr::eq(chain[1], &dec.glass_presets["a"]));
+    }
+
     #[test]
     fn glass_preset_resolution_chain() {
         let mut dec = DecorationConfig::standard();

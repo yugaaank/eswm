@@ -1933,6 +1933,9 @@ impl WlrLayerShellHandler for State {
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
         guard_teardown("layer_destroyed", || {
+            if let Some(udev) = self.udev.as_mut() {
+                udev.forget_layer_glass(surface.wl_surface().id());
+            }
             let wrapper = self.layer_wrappers.iter().find(|l| l.layer_surface() == &surface).cloned();
             self.layer_wrappers.retain(|l| l.layer_surface() != &surface);
             if let Some(wrapper) = wrapper {

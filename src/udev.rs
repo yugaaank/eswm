@@ -221,10 +221,12 @@ pub struct UdevData {
     pub session: LibSeatSession,
     pub primary_gpu: DrmNode,
     pub dmabuf_primary_gpu: DrmNode, // first GPU with hw accel; clients allocate here
+    hybrid_gpu: bool,
+    primary_device_id: Option<u64>,
     pub gpus: GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>,
     pub backends: HashMap<DrmNode, BackendData>,
     pub dmabuf_state: Option<(DmabufState, DmabufGlobal)>,
-    cursor_images: HashMap<&'static str, Vec<xcursor::parser::Image>>,
+    cursor_images: HashMap<&'static str, xcursor::parser::Image>,
     /// Cached named cursor. The name is part of the key so switching from an
     /// arrow to a resize icon actually repaints instead of reusing the arrow.
     cursor_buffer: Option<(&'static str, MemoryRenderBuffer, (f64, f64))>,
@@ -370,6 +372,25 @@ struct CachedWindowTexture {
     commit_seq: u64,
     size: Size<i32, smithay::utils::Buffer>,
     captured_at: Instant,
+}
+
+// ABGR8888 payload only. Closing windows still pay rent until the fade ends.
+const SNAPSHOT_BUDGET: u64 = 128 * 1024 * 1024;
+
+fn snapshot_bytes(size: Size<i32, smithay::utils::Buffer>) -> u64 {
+    size.w as u64 * size.h as u64 * 4
+}
+
+fn snapshot_total(
+    used: u64,
+    replaced: u64,
+    size: Size<i32, smithay::utils::Buffer>,
+) -> Option<u64> {
+    if size.w <= 0 || size.h <= 0 {
+        return None;
+    }
+    let total = used.checked_sub(replaced)?.checked_add(snapshot_bytes(size))?;
+    (total <= SNAPSHOT_BUDGET).then_some(total)
 }
 
 pub struct SnapshotElement {
@@ -662,7 +683,7 @@ const ALL_CURSOR_ICONS: &[smithay::input::pointer::CursorIcon] = &[
     smithay::input::pointer::CursorIcon::AllResize,
 ];
 
-fn load_cursor_images() -> HashMap<&'static str, Vec<xcursor::parser::Image>> {
+fn load_cursor_images() -> HashMap<&'static str, xcursor::parser::Image> {
     let theme_name = std::env::var("XCURSOR_THEME")
         .ok()
         .unwrap_or_else(|| "default".into());
@@ -678,9 +699,10 @@ fn load_cursor_images() -> HashMap<&'static str, Vec<xcursor::parser::Image>> {
             .load_icon(name)
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|data| xcursor::parser::parse_xcursor(&data))
-            .unwrap_or_default();
-        if !loaded.is_empty() {
-            images.insert(name, loaded);
+            // Only frame zero gets screen time. Send the extras home.
+            .and_then(|frames| frames.into_iter().next());
+        if let Some(image) = loaded {
+            images.insert(name, image);
         }
     }
     if !images.contains_key("default") {
@@ -732,33 +754,36 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
                     .expect("no usable GPU found")
             })
     };
-    // Collect all GPU nodes for fallback hardware acceleration
-    let gpu_nodes = if let Ok(_var) = std::env::var("TACIT_DRM_DEVICE") {
-        vec![primary_gpu]
-    } else {
-        let mut nodes = all_gpus(&seat_name)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|x| DrmNode::from_path(&x).ok())
-            .collect::<Vec<_>>();
-        // Also add the render node of the primary GPU if different
-        if let Some(render) = primary_gpu.node_with_type(NodeType::Render)
-            && let Ok(r) = render
-            && !nodes
-                .iter()
-                .any(|n| n.dev_id() == r.dev_id() && n.ty() == r.ty())
-        {
-            nodes.push(r);
+    // Desktop mode keeps secondary GPU drivers asleep until explicitly enabled.
+    let hybrid_gpu = std::env::var("ESWM_ENABLE_HYBRID_GPU").is_ok_and(|value| value == "1");
+    info!("Using {primary_gpu} as primary gpu; hybrid={hybrid_gpu}");
+    let force_mesa_egl = !hybrid_gpu
+        && std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none()
+        && primary_gpu
+            .dev_path()
+            .and_then(|path| path.file_name().map(|name| name.to_owned()))
+            .and_then(|name| {
+                std::fs::read_to_string(Path::new("/sys/class/drm").join(name).join("device/vendor"))
+                    .ok()
+            })
+            .is_some_and(|vendor| vendor.trim() == "0x8086");
+    if force_mesa_egl {
+        // GLVND otherwise maps every installed vendor while probing EGL.
+        unsafe {
+            std::env::set_var(
+                "__EGL_VENDOR_LIBRARY_FILENAMES",
+                "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+            );
         }
-        nodes
-    };
-    info!("Using {primary_gpu} as primary gpu; all GPUs: {gpu_nodes:?}");
+    }
 
     let cursor_images = load_cursor_images();
     let state_u = UdevData {
         session,
         primary_gpu,
         dmabuf_primary_gpu: primary_gpu, // will be updated after hw accel detection
+        hybrid_gpu,
+        primary_device_id: None,
 
         gpus: GpuManager::new(GbmGlesBackend::with_context_priority(ContextPriority::High))?,
         backends: HashMap::new(),
@@ -978,8 +1003,13 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let primary_device_id = primary_device.map(|(device_id, _)| device_id);
+    state.udev.as_mut().unwrap().primary_device_id = primary_device_id;
     for (device_id, path) in udev_backend.device_list() {
         if Some(device_id) == primary_device_id {
+            continue;
+        }
+        if !hybrid_gpu {
+            info!("deferring secondary GPU device {device_id}");
             continue;
         }
         let node = match DrmNode::from_dev_id(device_id) {
@@ -1100,6 +1130,11 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     let global = dmabuf_state
         .create_global_with_default_feedback::<State>(&display_handle, &default_feedback);
     state.udev.as_mut().unwrap().dmabuf_state = Some((dmabuf_state, global));
+    if force_mesa_egl {
+        unsafe {
+            std::env::remove_var("__EGL_VENDOR_LIBRARY_FILENAMES");
+        }
+    }
 
     event_loop
         .handle()
@@ -1107,6 +1142,14 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
             udev_backend,
             move |event, _, data: &mut State| match event {
                 UdevEvent::Added { device_id, path } => {
+                    if data
+                        .udev
+                        .as_ref()
+                        .is_some_and(|u| !u.hybrid_gpu && u.primary_device_id != Some(device_id))
+                    {
+                        info!("deferring secondary GPU device {device_id}");
+                        return;
+                    }
                     let node = match DrmNode::from_dev_id(device_id) {
                         Ok(node) => node,
                         Err(err) => {
@@ -6652,9 +6695,15 @@ impl State {
         // e15s02: a close snapshot is visual debt; pay it off at its deadline
         // before the frame is assembled so it cannot outlive the animation.
         self.prune_close_snapshots(Instant::now());
+        let mut snapshot_usage = 0;
         if let Some(udev) = self.udev.as_ref() {
-            udev.cached_window_textures.borrow_mut().retain(|id, _| {
-                self.wm.window(*id).is_some() || self.close_snapshots.iter().any(|s| s.id == *id)
+            udev.cached_window_textures.borrow_mut().retain(|id, cached| {
+                let keep = self.wm.window(*id).is_some()
+                    || self.close_snapshots.iter().any(|s| s.id == *id);
+                if keep {
+                    snapshot_usage += snapshot_bytes(cached.size);
+                }
+                keep
             });
         }
         // The snake cannot eat its own tail: one flip in flight per crtc.
@@ -6774,6 +6823,9 @@ impl State {
 
         let _time_ms = now(self); // must precede the mutable udev borrow below
         let udev = self.udev.as_mut().unwrap();
+        if self.decoration.borrow().backdrop_blur <= 0.0 {
+            udev.release_backdrops();
+        }
         // Round 10: a foreign device's texture cleanup only runs when
         // asked — the render device cleans up on unbind every frame,
         // the others never do, so every dmabuf ever imported on them
@@ -6917,15 +6969,10 @@ impl State {
                 CursorImageStatus::Named(icon) => cursor_theme_name(*icon),
                 _ => "default",
             };
-            let name = [requested, "default"]
-                .into_iter()
-                .find(|n| udev.cursor_images.get(*n).is_some_and(|v| !v.is_empty()))
-                .unwrap_or("default");
-            if let Some(img) = udev
+            if let Some((&name, img)) = udev
                 .cursor_images
-                .get(name)
-                .and_then(|v| v.first())
-                .cloned()
+                .get_key_value(requested)
+                .or_else(|| udev.cursor_images.get_key_value("default"))
             {
                 let hotspot = (img.xhot as f64, img.yhot as f64);
                 if udev
@@ -6943,15 +6990,15 @@ impl State {
                     );
                     udev.cursor_buffer = Some((name, buf, hotspot));
                 }
-                let (_, buffer, hotspot) = udev.cursor_buffer.clone().unwrap();
-                let pos = (pointer_location - Point::from(hotspot))
+                let (_, buffer, hotspot) = udev.cursor_buffer.as_ref().unwrap();
+                let pos = (pointer_location - Point::from(*hotspot))
                     .to_physical(Scale::from(output.current_scale().fractional_scale()))
                     .to_i32_round();
                 // shortcut: cursor buffer import failure just drops the cursor for a frame
                 if let Ok(cursor) = MemoryRenderBufferRenderElement::from_buffer(
                     &mut renderer,
                     pos,
-                    &buffer,
+                    buffer,
                     None,
                     None,
                     None,
@@ -7544,6 +7591,7 @@ impl State {
             // Only window-only captures need to exclude the lens owner.
             let mut snapshot_excluded: std::collections::HashSet<wm::WindowId> =
                 std::collections::HashSet::new();
+            blur_eligible.reserve(placed.len());
             for t in &placed {
                 blur_eligible.insert(t.3);
                 let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
@@ -7569,6 +7617,7 @@ impl State {
             ) && let Some(out_size) = mode_size
             {
                 let mut key = crate::backdrop::BackdropKey::default();
+                key.layers.reserve_exact(below_layer_surfaces.len());
                 for t in &placed {
                     if !crate::backdrop::snapshot_includes_window(
                         glass_above_windows,
@@ -7617,7 +7666,7 @@ impl State {
                                 animations_live,
                             )));
                 if needs {
-                    let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> = Vec::new();
+                    let mut below = Vec::with_capacity(key.windows.len() + key.layers.len());
                     for t in &placed {
                         if !crate::backdrop::snapshot_includes_window(
                             glass_above_windows,
@@ -7742,7 +7791,8 @@ impl State {
                 // wallpaper/layers through it.
                 frame_xray_key = crate::backdrop::BackdropKey {
                     windows: Vec::new(),
-                    layers: key.layers.clone(),
+                    // The shared cache has its copy. Xray can skip the photocopier.
+                    layers: key.layers,
                 };
                 if (glass_below_windows
                     || (!blur_eligible.is_empty()
@@ -7759,8 +7809,7 @@ impl State {
                                 animations_live,
                             )))
                 {
-                    let mut below_xray: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
-                        Vec::new();
+                    let mut below_xray = Vec::with_capacity(below_layer_surfaces.len());
                     for (surf, loc, _size, _commit) in &below_layer_surfaces {
                         below_xray.push((
                             surf.clone(),
@@ -8139,15 +8188,20 @@ impl State {
                 warn!(surface = ?ws.id(), ms = prep_ms, "slow surface prep");
             }
             if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
-                let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
-                let (last_capture, commit_changed, size_changed) = {
+                // Saturate before constructing Size. Oversized targets fail the byte budget.
+                let target_size = Size::from((
+                    i32::try_from(target_rect.width).unwrap_or(i32::MAX),
+                    i32::try_from(target_rect.height).unwrap_or(i32::MAX),
+                ));
+                let (last_capture, commit_changed, size_changed, old_bytes) = {
                     let cache = udev.cached_window_textures.borrow();
                     match cache.get(id) {
-                        None => (None, true, true),
+                        None => (None, true, true, 0),
                         Some(c) => (
                             Some(c.captured_at),
                             c.commit_seq != commit_seq,
                             c.size != target_size,
+                            snapshot_bytes(c.size),
                         ),
                     }
                 };
@@ -8159,7 +8213,12 @@ impl State {
                     fullscreen,
                     window_capture_due(last_capture, Instant::now(), size_changed, commit_changed),
                 );
-                if needs_capture
+                let total = snapshot_total(snapshot_usage, old_bytes, target_size);
+                if needs_capture && total.is_none() && old_bytes > 0 {
+                    udev.cached_window_textures.borrow_mut().remove(id);
+                    snapshot_usage -= old_bytes;
+                } else if needs_capture
+                    && let Some(total) = total
                     && let Some(tex) = capture_window_texture(
                         &mut renderer,
                         ws,
@@ -8171,6 +8230,7 @@ impl State {
                             .unwrap_or((1.0, 1.0)),
                     )
                 {
+                    snapshot_usage = total;
                     udev.cached_window_textures.borrow_mut().insert(
                         *id,
                         CachedWindowTexture {
@@ -9452,6 +9512,25 @@ where
 }
 
 impl UdevData {
+    pub(crate) fn forget_layer_glass(&mut self, id: ObjectId) {
+        // A departed panel doesn't need a lifetime supply of masks.
+        self.layer_glass_masks.remove(&id);
+        self.glass_gate_seen.remove(&id);
+    }
+
+    fn release_backdrops(&mut self) {
+        // Live layer masks still supply shadow bounds with blur disabled.
+        self.backdrop_texture = None;
+        self.backdrop_blur_texture = None;
+        self.backdrop_levels.clear();
+        self.liquid_full = None;
+        self.liquid_levels.clear();
+        self.backdrop_xray_texture = None;
+        self.backdrop_xray_blur_texture = None;
+        self.backdrop_xray_levels.clear();
+        self.per_window_backdrops.clear();
+    }
+
     /// Drop every in-flight pointer gesture (e13s01). Locking the session
     /// mid-drag must park the window where it is — no drag ghosts allowed.
     pub fn clear_pointer_gestures(&mut self) {
@@ -10230,6 +10309,16 @@ mod tests {
         );
         assert!(!close_capture_wanted(false, false));
         assert!(!close_capture_wanted(true, false));
+    }
+
+    #[test]
+    fn snapshot_budget_counts_replacements_and_rejects_oversize() {
+        let full = 128 * 1024 * 1024;
+        assert_eq!(snapshot_total(full - 4, 0, (1, 1).into()), Some(full));
+        assert_eq!(snapshot_total(full, 0, (1, 1).into()), None);
+        assert_eq!(snapshot_total(full, 8, (1, 1).into()), Some(full - 4));
+        assert_eq!(snapshot_total(0, 0, (i32::MAX, i32::MAX).into()), None);
+        assert_eq!(snapshot_total(0, 0, (0, 1).into()), None);
     }
 
     #[test]
