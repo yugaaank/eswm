@@ -7544,11 +7544,6 @@ impl State {
             // Only window-only captures need to exclude the lens owner.
             let mut snapshot_excluded: std::collections::HashSet<wm::WindowId> =
                 std::collections::HashSet::new();
-            // BUG-2026-12-07: drop private backdrops of closed windows.
-            let placed_ids: std::collections::HashSet<wm::WindowId> =
-                placed.iter().map(|t| t.3).collect();
-            udev.per_window_backdrops
-                .retain(|wid, _| placed_ids.contains(wid));
             for t in &placed {
                 blur_eligible.insert(t.3);
                 let app_id = self.wm.window(t.3).map(|w| w.app_id.as_str()).unwrap_or("");
@@ -7563,6 +7558,11 @@ impl State {
                     snapshot_excluded.insert(t.3);
                 }
             }
+            // BUG-2026-12-07: drop private backdrops of closed windows.
+            // Reuse the eligibility set; the window list has already paid for
+            // this membership work, so the second HashSet can stay unemployed.
+            udev.per_window_backdrops
+                .retain(|wid, _| blur_eligible.contains(wid));
             if crate::backdrop::backdrop_capture_wanted(
                 !blur_eligible.is_empty(),
                 layer_glass_wanted,
