@@ -86,6 +86,9 @@ use smithay::{
 };
 use tracing::{debug, error, info, trace, warn};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
+
+/// Texture-cache reclamation is maintenance, not a per-vblank requirement.
+const GPU_TEXTURE_CLEANUP_INTERVAL: Duration = Duration::from_millis(100);
 // e29s01: libinput gesture events expose fingers/delta/scale/cancelled
 // through these backend traits; the concrete smithay input structs
 // (same names, different module) are what PointerHandle takes.
@@ -265,6 +268,9 @@ pub struct UdevData {
     pub last_input_at: Option<Instant>,
     /// Key codes whose press was intercepted by a shortcut; matching releases are intercepted too.
     intercepted_keys: HashSet<u32>,
+    /// Shared cleanup cadence for all outputs; the texture janitor gets coffee
+    /// breaks instead of showing up on every single vblank.
+    last_texture_cleanup: Option<Instant>,
     /// Compositor-owned offscreen textures of live windows so close-snapshot
     /// fade-outs still paint after the client destroys its wl_surface/buffer.
     cached_window_textures: std::cell::RefCell<HashMap<wm::WindowId, CachedWindowTexture>>,
@@ -776,6 +782,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         last_commit_at: None,
         last_input_at: None,
         intercepted_keys: HashSet::new(),
+        last_texture_cleanup: None,
         cached_window_textures: std::cell::RefCell::new(HashMap::new()),
         backdrop_texture: None,
         backdrop_key: crate::backdrop::BackdropKey::default(),
@@ -3153,6 +3160,10 @@ fn render_timer_delay(redraw_needed: bool, _frame_duration: Duration) -> Option<
     // head start assumes a repaint under ~2ms; ours is ~15ms, so waiting meant
     // missing every second vblank and visibly skipping frames.
     redraw_needed.then_some(Duration::ZERO)
+}
+
+fn texture_cleanup_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| now.duration_since(last) >= GPU_TEXTURE_CLEANUP_INTERVAL)
 }
 
 // One frame in flight per output. Rendering while a flip is pending just
@@ -6769,8 +6780,12 @@ impl State {
         // (plus each shadow-copy attempt) stayed cached forever: one
         // ~9 MB driver mapping per buffer, growing without bound in
         // /dev/nvidiactl RSS (measured 6.8 GB in ~780 mappings).
-        // Ask every device to collect, every frame.
-        {
+        // Ask every device to collect at a bounded cadence. Reclamation is
+        // important, but it does not need to spend CPU on every vblank.
+        let cleanup_now = Instant::now();
+        let cleanup_due = texture_cleanup_due(udev.last_texture_cleanup, cleanup_now);
+        if cleanup_due {
+            udev.last_texture_cleanup = Some(cleanup_now);
             use smithay::backend::renderer::Renderer as _;
             use smithay::backend::renderer::multigpu::ApiDevice as _;
             thread_local! {
@@ -9923,6 +9938,20 @@ mod tests {
         // every other frame was dropped (measured 26fps on a 60Hz panel).
         let delay = render_timer_delay(true, Duration::from_millis(16));
         assert_eq!(delay, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn texture_cleanup_runs_immediately_then_at_interval() {
+        let now = Instant::now();
+        assert!(texture_cleanup_due(None, now), "startup cleanup must not wait");
+        assert!(texture_cleanup_due(
+            Some(now - GPU_TEXTURE_CLEANUP_INTERVAL),
+            now
+        ));
+        assert!(!texture_cleanup_due(
+            Some(now - GPU_TEXTURE_CLEANUP_INTERVAL + Duration::from_millis(1)),
+            now
+        ));
     }
 
     // BUG-2026-11-17T00:30:00 — at most one frame in flight per output.

@@ -1,0 +1,10 @@
+id: e33
+slug: performance
+title: CPU and RAM efficiency
+wsjf_rank: 31
+status: in_progress
+stories:
+  - id: e33s01
+    title: Rate-limit GPU texture-cache cleanup
+    status: in_progress
+    spec: e33s01-gpu-cache-cleanup.md

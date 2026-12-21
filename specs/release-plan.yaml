@@ -383,3 +383,15 @@ epics:
       Geometry core only — mfact/layoutmsg actions, new-window placement
       rules, smart/force split and multiple masters are follow-ups.
       Spec: specs/epics/e32-master-dwindle-geometry/epic.yaml.
+  - id: e33
+    slug: performance
+    title: "CPU and RAM Efficiency"
+    wsjf_rank: 31
+    status: in_progress
+    stories: [e33s01]
+    description: |
+      Measure and reduce avoidable compositor CPU and memory pressure while
+      preserving event-driven idle behavior, frame pacing, and bounded GPU
+      texture reclamation. First slice rate-limits driver cache cleanup;
+      follow-up slices are selected from local-TTY CPU/RAM profiles.
+      Spec: specs/epics/e33-performance/epic.yaml.
