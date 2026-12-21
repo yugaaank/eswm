@@ -42,6 +42,7 @@ uniform float specular_strength;
 uniform vec2 specular_dir;
 uniform vec3 pointer_light; // physical position and radius, zero radius disables
 uniform vec3 optics; // lens size, spectral spread, pixel density
+uniform vec2 slab_axis; // painted centre x and half width
 uniform vec4 slab; // center y, bezel, physical scale, vertical sampling contraction
 uniform float chromatic_aberration;
 uniform float refraction_strength;
@@ -155,15 +156,11 @@ vec4 pane_sample(vec2 uv, vec2 pad, vec2 texel, float clarity) {
     }
     if (slab.z == 0.0 || use_mask != 1 || blur_step.x > 0.0)
         return blur_sample(p);
-    vec4 sum = vec4(0.0);
-    vec2 axis = vec2(1.0, 0.0);
-    const mat2 turn = mat2(-0.737369, 0.675490, -0.675490, -0.737369);
-    for (int i = 0; i < 16; ++i) {
-        vec2 delta = axis * sqrt((float(i) + 0.5) / 16.0) * (1.5 * slab.z) * texel;
-        sum += texture2D(tex, clamp(uv + delta, pad, 1.0 - pad));
-        axis = turn * axis;
-    }
-    return sum / 16.0;
+    // Four bilinear lookups cover a 3 by 3 footprint at normal scale.
+    vec2 d = 0.75 * slab.z * texel;
+    vec2 other = vec2(d.x, -d.y);
+    return 0.25 * (filter_tap(p + d) + filter_tap(p - d)
+                 + filter_tap(p + other) + filter_tap(p - other));
 }
 
 vec3 straight_rgb(vec4 sample_color) {
@@ -189,8 +186,23 @@ void main() {
         }
         return;
     }
+    // Lerp's separable lens profile. Keep the crisp distance in green
+    // for the hairline while the normal follows the softened red channel.
+    if (use_mask == 7) {
+        vec2 d = blur_step;
+        vec2 center = filter_tap(v_coords).rg;
+        float lens = center.r * 0.2270270;
+        // Linear filtering combines taps 1+2 and 3+4 with the same weights.
+        vec2 nearTap = d * 1.3846154;
+        vec2 farTap = d * 3.2307692;
+        lens += (filter_tap(v_coords + nearTap).r + filter_tap(v_coords - nearTap).r) * 0.3162162;
+        lens += (filter_tap(v_coords + farTap).r + filter_tap(v_coords - farTap).r) * 0.0702702;
+        gl_FragColor = vec4(lens, center.g, 0.0, 1.0);
+        return;
+    }
     if (use_mask >= 3) {
-        gl_FragColor = vec4(silhouetteDistance(v_coords) / reach, 0.0, 0.0, 1.0);
+        float dist = silhouetteDistance(v_coords) / reach;
+        gl_FragColor = vec4(dist, dist, 0.0, 1.0);
         return;
     }
     if (alpha <= 0.0) {
@@ -243,8 +255,9 @@ void main() {
         vec2 local = clamp((v_coords - mask_uv_origin) / mask_uv_scale, 0.0, 1.0);
         coverage = smoothstep(0.01, 0.25, texture2D(mask_tex, local).a);
         if (coverage <= 0.0) discard;
-        edge_dist = texture2D(mask_blur_tex, local).r * reach;
-        lens_dist = edge_dist;
+        vec2 field = texture2D(mask_blur_tex, local).rg * reach;
+        edge_dist = field.g;
+        lens_dist = field.r;
         if (edge_dist < 26.0) {
             vec2 dx = vec2(1.0 / mask_size.x, 0.0);
             vec2 dy = vec2(0.0, 1.0 / mask_size.y);
@@ -275,6 +288,14 @@ void main() {
     // and spectral separation independent of this interior displacement.
     vec2 uv = v_coords + offset;
     uv.y += (slab.x - coords.y) * slab.w * texel.y;
+    // A vertical stripe is immune to vertical magnification. Curve the
+    // horizontal sampling across the rim, fading to unity in the centre.
+    if (use_mask == 1 && slab_active && slab_axis.y > 0.0) {
+        float across = clamp((slab_axis.x - coords.x) / slab_axis.y, -1.0, 1.0);
+        float edge = 1.0 - smoothstep(0.0, 1.0, depth);
+        float shift = min(slab_axis.y * slab.w, bezel * 0.55);
+        uv.x += across * shift * edge * refraction_spread * texel.x;
+    }
     // A slab is a pane, not just a 36px decorative rim: keep the raw scene
     // visible through its full area so the magnification bends recognizable
     // detail instead of leaving a uniformly frosted center.

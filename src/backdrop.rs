@@ -15,7 +15,9 @@ use smithay::backend::renderer::element::{
 use smithay::backend::renderer::gles::{
     GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType,
 };
-use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions, draw_render_elements};
+use smithay::backend::renderer::utils::{
+    CommitCounter, DamageSet, OpaqueRegions, draw_render_elements,
+};
 use smithay::backend::renderer::{Bind, Color32F, Frame as _, Offscreen, Renderer, Texture};
 use smithay::utils::{
     Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform,
@@ -99,7 +101,10 @@ pub fn backdrop_capture_wanted(window_eligible: bool, layer_glass_wanted: bool) 
 /// holes and all — the glass quad it clips to may frost a hole's
 /// worth of nothing, but never a drawn pixel's worth of less.
 pub fn input_region_bounds(
-    rects: &[(smithay::wayland::compositor::RectangleKind, Rectangle<i32, Logical>)],
+    rects: &[(
+        smithay::wayland::compositor::RectangleKind,
+        Rectangle<i32, Logical>,
+    )],
 ) -> Option<Rectangle<i32, Logical>> {
     use smithay::wayland::compositor::RectangleKind;
     let mut hull: Option<Rectangle<i32, Logical>> = None;
@@ -155,10 +160,7 @@ pub fn clipped_layer_glass_rect(
 /// `downscale`: ceil-divided, never zero, downscale < 1 means 1.
 pub fn backdrop_texture_size(width: u32, height: u32, downscale: i32) -> (u32, u32) {
     let ds = downscale.max(1) as u32;
-    (
-        width.div_ceil(ds).max(1),
-        height.div_ceil(ds).max(1),
-    )
+    (width.div_ceil(ds).max(1), height.div_ceil(ds).max(1))
 }
 
 /// Cache key for the shared snapshot: every below-stack surface that
@@ -186,8 +188,13 @@ impl BackdropKey {
     }
 }
 
-/// Whether a placed window contributes its surface to the shared
-/// backdrop snapshot. The focused window stacks above every inactive
+/// A top layer sits above the entire stack. Window glass switches to the
+/// layers-only base whenever this key contains clients (no hall of mirrors).
+pub fn snapshot_includes_window(above_windows: bool, focused: bool, eligible: bool) -> bool {
+    above_windows || backdrop_source_window(focused, eligible)
+}
+
+/// Window-only capture. The focused window stacks above every inactive
 /// frosted window, so including it would smear its edges through
 /// their frost as a grown ghost shadow (BUG-2026-12-06-FROST-FOCUSED-GHOST);
 /// eligible windows are excluded because they sample the snapshot
@@ -295,10 +302,7 @@ pub fn glass_uniforms(
             [a.sin(), -a.cos()]
         },
         use_mask: 0,
-        mask_size: [
-            geometry.size.w.max(0) as f32,
-            geometry.size.h.max(0) as f32,
-        ],
+        mask_size: [geometry.size.w.max(0) as f32, geometry.size.h.max(0) as f32],
         mask_uv_origin: [0.0, 0.0],
         mask_uv_scale: [1.0, 1.0],
     }
@@ -309,8 +313,16 @@ pub fn glass_uniforms(
 /// a soft gaussian far better than one wide kernel.
 pub fn blur_pass_step(tex_w: u32, tex_h: u32, radius_downscaled_px: f32) -> [f32; 2] {
     [
-        if tex_w > 0 { radius_downscaled_px * 0.5 / tex_w as f32 } else { 0.0 },
-        if tex_h > 0 { radius_downscaled_px * 0.5 / tex_h as f32 } else { 0.0 },
+        if tex_w > 0 {
+            radius_downscaled_px * 0.5 / tex_w as f32
+        } else {
+            0.0
+        },
+        if tex_h > 0 {
+            radius_downscaled_px * 0.5 / tex_h as f32
+        } else {
+            0.0
+        },
     ]
 }
 
@@ -330,6 +342,11 @@ pub fn glass_scales(mode: Option<Size<i32, Physical>>, scale: f64) -> [f32; 3] {
 fn glass_pointer(cursor: Point<f64, Logical>, scale: f64, pixel: f32) -> [f32; 3] {
     let pos = cursor.to_physical(scale);
     [pos.x as f32, pos.y as f32, 120.0 * pixel]
+}
+
+fn slab_horizontal_axis(bounds: Rectangle<i32, Physical>) -> [f32; 2] {
+    let half_width = bounds.size.w as f32 * 0.5;
+    [bounds.loc.x as f32 + half_width, half_width]
 }
 
 fn slab_lens(bounds: Rectangle<i32, Physical>, scale: f32, strength: f32) -> [f32; 4] {
@@ -372,6 +389,7 @@ fn glass_uniform_list(u: &GlassUniforms) -> Vec<Uniform<'static>> {
         Uniform::new("pointer_light", [0.0_f32; 3]),
         Uniform::new("optics", [1.0_f32; 3]),
         Uniform::new("slab", [0.0_f32; 4]),
+        Uniform::new("slab_axis", [0.0_f32; 2]),
         Uniform::new("chromatic_aberration", u.chromatic),
         Uniform::new("refraction_strength", u.refraction),
         Uniform::new("refraction_spread", u.refraction_spread),
@@ -394,6 +412,8 @@ pub enum FilterPass {
     LiquidUp,
     DistanceX,
     DistanceY,
+    SmoothX,
+    SmoothY,
 }
 
 impl FilterPass {
@@ -401,9 +421,15 @@ impl FilterPass {
         let spacing = radius.max(0.0) / 4.0;
         match self {
             Self::LiquidDown | Self::LiquidUp => {
-                let tap = if matches!(self, Self::LiquidDown) { spacing * 2.0 } else { spacing * 0.5 };
+                let tap = if matches!(self, Self::LiquidDown) {
+                    spacing * 2.0
+                } else {
+                    spacing * 0.5
+                };
                 size.map(|n| tap / n.max(1.0))
             }
+            Self::SmoothX => [1.0 / size[0].max(1.0), 0.0],
+            Self::SmoothY => [0.0, 1.0 / size[1].max(1.0)],
             Self::DistanceY => [0.0, spacing / size[1].max(1.0)],
             Self::DistanceX => [spacing / size[0].max(1.0), 0.0],
         }
@@ -444,15 +470,27 @@ pub fn window_blur<R: AsGlRenderer>(
     let step = radius / (1 << (count - 1)) as f32;
     for (i, dst) in levels.iter_mut().enumerate() {
         src = blur_texture_pass(
-            renderer, src, dst, kawase_size(size, i + 1),
-            step, FilterPass::LiquidDown,
+            renderer,
+            src,
+            dst,
+            kawase_size(size, i + 1),
+            step,
+            FilterPass::LiquidDown,
         )?;
     }
     for i in (0..count).rev() {
-        let dst = if i == 0 { &mut *output } else { &mut levels[i - 1] };
+        let dst = if i == 0 {
+            &mut *output
+        } else {
+            &mut levels[i - 1]
+        };
         src = blur_texture_pass(
-            renderer, src, dst, kawase_size(size, i),
-            step, FilterPass::LiquidUp,
+            renderer,
+            src,
+            dst,
+            kawase_size(size, i),
+            step,
+            FilterPass::LiquidUp,
         )?;
     }
     Some(src)
@@ -483,9 +521,10 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
 ) -> Option<GlesTexture> {
     let program = program(renderer)?;
     let gl = renderer.gl_renderer();
-    if dst.as_ref().is_none_or(|tex| {
-        tex.width() != tex_size.w as u32 || tex.height() != tex_size.h as u32
-    }) {
+    if dst
+        .as_ref()
+        .is_none_or(|tex| tex.width() != tex_size.w as u32 || tex.height() != tex_size.h as u32)
+    {
         *dst = Offscreen::<GlesTexture>::create_buffer(
             gl,
             Fourcc::Abgr8888,
@@ -501,12 +540,16 @@ pub fn blur_texture_pass<R: AsGlRenderer>(
         Corners::default(),
         radius_downscaled_px,
     );
-    u.blur_step = pass.step([src.width() as f32, src.height() as f32], radius_downscaled_px);
+    u.blur_step = pass.step(
+        [src.width() as f32, src.height() as f32],
+        radius_downscaled_px,
+    );
     u.use_mask = match pass {
         FilterPass::LiquidDown => 5,
         FilterPass::LiquidUp => 6,
         FilterPass::DistanceX => 3,
         FilterPass::DistanceY => 4,
+        FilterPass::SmoothX | FilterPass::SmoothY => 7,
     };
     let (source_rect, destination) = filter_rects(src.size(), tex_size);
     let buffer = TextureBuffer::from_texture(gl, src, 1, Transform::Normal, None);
@@ -570,6 +613,7 @@ fn program<R: AsGlRenderer>(renderer: &mut R) -> Option<GlesTexProgram> {
                 UniformName::new("pointer_light", UniformType::_3f),
                 UniformName::new("optics", UniformType::_3f),
                 UniformName::new("slab", UniformType::_4f),
+                UniformName::new("slab_axis", UniformType::_2f),
                 UniformName::new("chromatic_aberration", UniformType::_1f),
                 UniformName::new("refraction_strength", UniformType::_1f),
                 UniformName::new("refraction_spread", UniformType::_1f),
@@ -658,7 +702,12 @@ impl BlurElement {
         self
     }
 
-    pub fn with_optics(mut self, cursor: Point<f64, Logical>, scale: f64, optics: [f32; 3]) -> Self {
+    pub fn with_optics(
+        mut self,
+        cursor: Point<f64, Logical>,
+        scale: f64,
+        optics: [f32; 3],
+    ) -> Self {
         for u in &mut self.uniforms {
             if u.name == "pointer_light" {
                 u.value = glass_pointer(cursor, scale, optics[2]).into();
@@ -675,10 +724,16 @@ impl BlurElement {
         scale: f64,
         painted: Option<Rectangle<i32, Physical>>,
     ) -> Self {
-        if settings.slab && let Some(u) = self.uniforms.iter_mut().find(|u| u.name == "slab") {
-            // A floating pill should not magnify around the middle of the ocean.
+        if settings.slab {
+            // The painted panel can occupy only one side of a layer window.
             let bounds = painted.unwrap_or_else(|| Rectangle::from_size(self.geometry.size));
-            u.value = slab_lens(bounds, scale as f32, settings.refraction as f32).into();
+            for u in &mut self.uniforms {
+                if u.name == "slab" {
+                    u.value = slab_lens(bounds, scale as f32, settings.refraction as f32).into();
+                } else if u.name == "slab_axis" {
+                    u.value = slab_horizontal_axis(bounds).into();
+                }
+            }
         }
         self
     }
@@ -839,6 +894,12 @@ impl<R: Renderer + AsGlRenderer> RenderElement<R> for BlurElement {
                 if blurred != 0 {
                     gl.ActiveTexture(ffi::TEXTURE2);
                     gl.BindTexture(ffi::TEXTURE_2D, blurred);
+                    // Smithay sets filters only on unit zero. This distance field has
+                    // no mipmaps, so the GL default turns every hill into a pancake.
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                    for axis in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
+                        gl.TexParameteri(ffi::TEXTURE_2D, axis, ffi::CLAMP_TO_EDGE as i32);
+                    }
                 }
                 gl.ActiveTexture(ffi::TEXTURE0);
             });
@@ -883,20 +944,51 @@ mod tests {
         // (focused, active_opacity, inactive_opacity, radius, app_id, list)
         let listed = vec!["Alacritty".to_string()];
         // Radius off: never blur, whatever else is configured.
-        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 0.85, 0.0, "term", &listed));
-        assert!(!window_backdrop_blur_gates_on_config(true, 0.85, 0.7, 0.0, "Alacritty", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(
+            false, 1.0, 0.85, 0.0, "term", &listed
+        ));
+        assert!(!window_backdrop_blur_gates_on_config(
+            true,
+            0.85,
+            0.7,
+            0.0,
+            "Alacritty",
+            &listed
+        ));
         // Inactive + dimmed (inactive opacity < 1): frosted glass.
-        assert!(window_backdrop_blur_gates_on_config(false, 1.0, 0.7, 24.0, "term", &listed));
+        assert!(window_backdrop_blur_gates_on_config(
+            false, 1.0, 0.7, 24.0, "term", &listed
+        ));
         // Inactive but opaque: nothing to frost behind.
-        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 1.0, 24.0, "term", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(
+            false, 1.0, 1.0, 24.0, "term", &listed
+        ));
         // Focused + translucent (active opacity < 1): frosted too.
-        assert!(window_backdrop_blur_gates_on_config(true, 0.85, 0.7, 24.0, "term", &listed));
+        assert!(window_backdrop_blur_gates_on_config(
+            true, 0.85, 0.7, 24.0, "term", &listed
+        ));
         // Focused + opaque + listed app: blurs via the list.
-        assert!(window_backdrop_blur_gates_on_config(true, 1.0, 0.7, 24.0, "Alacritty", &listed));
+        assert!(window_backdrop_blur_gates_on_config(
+            true,
+            1.0,
+            0.7,
+            24.0,
+            "Alacritty",
+            &listed
+        ));
         // Focused + opaque + unlisted: sharp.
-        assert!(!window_backdrop_blur_gates_on_config(true, 1.0, 0.7, 24.0, "term", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(
+            true, 1.0, 0.7, 24.0, "term", &listed
+        ));
         // List matching is exact.
-        assert!(!window_backdrop_blur_gates_on_config(false, 1.0, 1.0, 24.0, "Alacritty2", &listed));
+        assert!(!window_backdrop_blur_gates_on_config(
+            false,
+            1.0,
+            1.0,
+            24.0,
+            "Alacritty2",
+            &listed
+        ));
     }
 
     #[test]
@@ -1009,10 +1101,16 @@ mod tests {
             })
         );
         // No mask set: the whole surface is sensitive, frost as today.
-        assert_eq!(clipped_layer_glass_rect(host, (530, 0).into(), None), Some(host));
+        assert_eq!(
+            clipped_layer_glass_rect(host, (530, 0).into(), None),
+            Some(host)
+        );
         // Mask outside the band rect: nothing drawn, nothing frosted.
         let away = Rectangle::new((0, 600).into(), (100, 100).into());
-        assert_eq!(clipped_layer_glass_rect(host, (530, 0).into(), Some(away)), None);
+        assert_eq!(
+            clipped_layer_glass_rect(host, (530, 0).into(), Some(away)),
+            None
+        );
     }
 
     #[test]
@@ -1028,9 +1126,17 @@ mod tests {
     #[test]
     fn backdrop_texture_size_downscales_with_floor() {
         assert_eq!(backdrop_texture_size(1920, 1080, 4), (480, 270));
-        assert_eq!(backdrop_texture_size(101, 53, 4), (26, 14), "rounds up, never zero");
+        assert_eq!(
+            backdrop_texture_size(101, 53, 4),
+            (26, 14),
+            "rounds up, never zero"
+        );
         assert_eq!(backdrop_texture_size(2, 2, 4), (1, 1));
-        assert_eq!(backdrop_texture_size(800, 600, 0), (800, 600), "downscale < 1 means 1");
+        assert_eq!(
+            backdrop_texture_size(800, 600, 0),
+            (800, 600),
+            "downscale < 1 means 1"
+        );
     }
 
     #[test]
@@ -1085,7 +1191,11 @@ mod tests {
     #[test]
     fn slab_edge_accepts_a_scaled_raw_snapshot() {
         let size = (1920, 1200);
-        let mut glass = GlassSettings { slab: true, refraction: 1.0, ..Default::default() };
+        let mut glass = GlassSettings {
+            slab: true,
+            refraction: 1.0,
+            ..Default::default()
+        };
         assert!(edge_detail(&glass, size, size));
         assert!(edge_detail(&glass, size, (480, 300)));
         assert!(!edge_detail(&glass, size, (0, 300)));
@@ -1094,6 +1204,14 @@ mod tests {
         glass.refraction = 1.0;
         glass.slab = false;
         assert!(!edge_detail(&glass, size, size));
+    }
+
+    #[test]
+    fn slab_horizontal_axis_tracks_the_painted_panel() {
+        let panel = Rectangle::new((80, 42).into(), (360, 352).into());
+        assert_eq!(slab_horizontal_axis(panel), [260.0, 180.0]);
+        let narrow = Rectangle::new((50, 4).into(), (1, 26).into());
+        assert_eq!(slab_horizontal_axis(narrow), [50.5, 0.5]);
     }
 
     #[test]
@@ -1126,7 +1244,8 @@ mod tests {
 
     #[test]
     fn glass_uniforms_carry_grading_and_tint() {
-        let mut settings = crate::lua_state::resolve_glass(&crate::wm::DecorationConfig::default(), None);
+        let mut settings =
+            crate::lua_state::resolve_glass(&crate::wm::DecorationConfig::default(), None);
         settings.tint = [200, 80, 80, 120];
         settings.brightness = 0.8;
         settings.specular = 0.9;
@@ -1136,7 +1255,12 @@ mod tests {
         settings.chromatic = 0.5;
         settings.refraction = 0.6;
         let geometry = Rectangle::new(Point::from((10, 20)), Size::from((100, 30)));
-        let corners = Corners { tl: 4, tr: 4, br: 0, bl: 0 };
+        let corners = Corners {
+            tl: 4,
+            tr: 4,
+            br: 0,
+            bl: 0,
+        };
         let u = glass_uniforms(&settings, geometry, corners, 24.0);
         assert_eq!(u.geo_origin, [10.0, 20.0]);
         assert_eq!(u.geo_size, [100.0, 30.0]);
@@ -1169,7 +1293,10 @@ mod tests {
             ((960, 540), (1919, 1079)),
         ] {
             let (src, dst) = filter_rects(input.into(), output.into());
-            assert_eq!(src, Rectangle::from_size(Size::from((input.0 as f64, input.1 as f64))));
+            assert_eq!(
+                src,
+                Rectangle::from_size(Size::from((input.0 as f64, input.1 as f64)))
+            );
             assert_eq!(dst, Size::from(output));
         }
     }
@@ -1188,8 +1315,14 @@ mod tests {
 
     #[test]
     fn liquid_taps_follow_source_resolution() {
-        assert_eq!(FilterPass::LiquidDown.step([1920., 1080.], 6.), [3./1920., 3./1080.]);
-        assert_eq!(FilterPass::LiquidUp.step([960., 540.], 6.), [0.75/960., 0.75/540.]);
+        assert_eq!(
+            FilterPass::LiquidDown.step([1920., 1080.], 6.),
+            [3. / 1920., 3. / 1080.]
+        );
+        assert_eq!(
+            FilterPass::LiquidUp.step([960., 540.], 6.),
+            [0.75 / 960., 0.75 / 540.]
+        );
     }
 
     #[test]
@@ -1205,10 +1338,36 @@ mod tests {
         // Half the downscaled radius per axis, in UV units.
         assert_eq!(blur_pass_step(480, 270, 6.0), [3.0 / 480.0, 3.0 / 270.0]);
         assert_eq!(blur_pass_step(480, 270, 0.0), [0.0, 0.0]);
-        assert_eq!(blur_pass_step(0, 0, 6.0), [0.0, 0.0], "no divide-by-zero NaNs");
+        assert_eq!(
+            blur_pass_step(0, 0, 6.0),
+            [0.0, 0.0],
+            "no divide-by-zero NaNs"
+        );
         let bigger = blur_pass_step(960, 540, 6.0);
         let step = blur_pass_step(480, 270, 6.0);
         assert!(bigger[0] < step[0] && bigger[1] < step[1]);
+    }
+
+    #[test]
+    fn shell_lens_keeps_focused_clients_out_of_window_frost() {
+        for eligible in [true, false] {
+            assert!(snapshot_includes_window(true, true, eligible));
+            assert!(!snapshot_includes_window(false, true, eligible));
+        }
+        assert!(snapshot_includes_window(true, false, true));
+        let mut key = BackdropKey::default();
+        key.windows.push((1, 1, 0, 0, 800, 600));
+        assert!(key.requires_layers_only(false));
+        let mut next = key.clone();
+        next.windows[0].1 += 1;
+        assert!(backdrop_needs_refresh(&key, &next));
+    }
+
+    #[test]
+    fn shell_lens_smooths_one_texel_per_axis() {
+        let size = [320.0, 80.0];
+        assert_eq!(FilterPass::SmoothX.step(size, 0.0), [1.0 / 320.0, 0.0]);
+        assert_eq!(FilterPass::SmoothY.step(size, 0.0), [0.0, 1.0 / 80.0]);
     }
 
     #[test]

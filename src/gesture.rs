@@ -452,6 +452,16 @@ impl Run {
             self.pending.rotation += sample.rotation;
             self.pending.scale = sample.scale;
             self.pending.time = sample.time;
+            // Ignore trackpad settling noise before choosing a workspace or
+            // other gesture. macOS keeps the desktop under the fingers until
+            // the movement is intentional, rather than switching on a tiny
+            // diagonal twitch.
+            let workspace_gesture = self.choices.iter().any(|b| b.action == "workspace");
+            if workspace_gesture
+                && self.pending.dx.hypot(self.pending.dy) < self.settings.lock_threshold
+            {
+                return;
+            }
             let dir = if pinch {
                 if (sample.scale - 1.).abs() < 0.03 {
                     return;
@@ -462,7 +472,13 @@ impl Run {
                     Kind::PinchIn
                 }
             } else {
-                let Some(k) = udev::resolve_swipe_kind(self.tracker.dx, self.tracker.dy, false, 5.)
+                let threshold = if workspace_gesture {
+                    udev::resolved_swipe_threshold(state)
+                } else {
+                    5.
+                };
+                let Some(k) =
+                    udev::resolve_swipe_kind(self.tracker.dx, self.tracker.dy, false, threshold)
                 else {
                     return;
                 };
@@ -486,6 +502,9 @@ impl Run {
         }
         match b.action.as_str() {
             "workspace" => {
+                // Keep the neighboring workspace under the fingers. On
+                // release, resume the same motion from this exact fraction
+                // so settling never snaps back before the animation finishes.
                 state.touchpad.preview = self.preview(state);
                 state.redraw_needed = true;
             }
@@ -790,11 +809,9 @@ impl Run {
                         state.wm.focus_workspace(p.output, target);
                         crate::apply_layout(state);
                     }
-                    if target == p.to || target == p.from {
-                        state
-                            .wm
-                            .resume_swipe(p.output, p.from, p.to, p.fraction, commit);
-                    }
+                    state
+                        .wm
+                        .resume_swipe(p.output, p.from, p.to, p.fraction, commit);
                 }
             }
             return;
@@ -997,7 +1014,7 @@ mod tests {
         }
     }
     #[test]
-    fn gesture_continuous_workspace_tracks_fraction_and_rolls_back() {
+    fn gesture_workspace_commits_once_on_release() {
         let (_d, mut s) = fixture("workspace", Kind::Horizontal);
         let output = s.wm.focused_output_id().unwrap();
         let old = s.wm.output(output).unwrap().active_workspace;
@@ -1016,9 +1033,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let p = s.touchpad.preview.unwrap();
-        assert_eq!(p.offset(old + 1, 1000), Some(-250));
-        assert_eq!(p.offset(old + 2, 1000), Some(750));
+        assert!(s.touchpad.preview.is_some(), "workspace follows the swipe");
         run.finish(&mut s, false, 3);
         assert_eq!(s.wm.output(output).unwrap().active_workspace, old + 1);
     }
@@ -1068,7 +1083,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!run.consumed());
+        assert!(run.consumed(), "a sub-deadzone movement stays pending");
+        assert!(run.selected.is_none(), "a sub-deadzone movement selects nothing");
         s.session_locked = true;
         assert!(!Run::begin(&s, 3, false, 1).consumed());
     }

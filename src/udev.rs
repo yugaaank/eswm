@@ -6,54 +6,54 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use smithay::desktop::{WindowSurfaceType, layer_map_for_output, utils::under_from_surface_tree};
 pub use smithay::utils::SERIAL_COUNTER as SCOUNTER;
-use smithay::desktop::{layer_map_for_output, utils::under_from_surface_tree, WindowSurfaceType};
-use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use smithay::wayland::shell::wlr_layer::Layer as WlrLayer;
 use smithay::{
     backend::{
+        SwapBuffersError,
         allocator::{
+            Fourcc, Modifier,
             dmabuf::Dmabuf,
             format::FormatSet,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
-            Fourcc, Modifier,
         },
         drm::{
+            CreateDrmNodeError, DrmAccessError, DrmDevice, DrmDeviceFd, DrmError, DrmEvent,
+            DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
             compositor::{FrameError, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            CreateDrmNodeError, DrmAccessError, DrmDevice, DrmDeviceFd, DrmError, DrmEvent,
-            DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
         },
-        egl::{self, context::ContextPriority, EGLDevice, EGLDisplay},
+        egl::{self, EGLDevice, EGLDisplay, context::ContextPriority},
         input::{
-            self, AbsolutePositionEvent as _, Event as _, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
-            PointerButtonEvent, PointerMotionEvent,
+            self, AbsolutePositionEvent as _, Event as _, InputBackend, InputEvent,
+            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
-            damage::Error as OutputDamageTrackerError,
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-                texture::{TextureBuffer, TextureRenderElement},
-                Element, Id, Kind, RenderElement, UnderlyingStorage, render_elements,
-            },
-            gles::{GlesFrame, GlesRenderer, GlesTexture},
-            multigpu::{gbm::GbmGlesBackend, GpuManager, MultiRenderer},
-            utils::{draw_render_elements, CommitCounter, DamageSet, OpaqueRegions},
             Bind, Color32F, ExportMem, Frame as _, ImportAll, ImportDma, ImportEgl, ImportMem,
             Offscreen, Renderer,
+            damage::Error as OutputDamageTrackerError,
+            element::{
+                Element, Id, Kind, RenderElement, UnderlyingStorage,
+                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                render_elements,
+                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                texture::{TextureBuffer, TextureRenderElement},
+            },
+            gles::{GlesFrame, GlesRenderer, GlesTexture},
+            multigpu::{GpuManager, MultiRenderer, gbm::GbmGlesBackend},
+            utils::{CommitCounter, DamageSet, OpaqueRegions, draw_render_elements},
         },
-        session::{libseat::LibSeatSession, Event as SessionEvent, Session},
-        udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
-        SwapBuffersError,
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     delegate_dmabuf,
     input::{
@@ -63,25 +63,29 @@ use smithay::{
     output::{Mode as WlMode, Output, PhysicalProperties},
     reexports::{
         calloop::{
-            timer::{TimeoutAction, Timer},
             EventLoop, Interest, Mode, PostAction, RegistrationToken,
             generic::Generic,
+            timer::{TimeoutAction, Timer},
         },
-        drm::control::{connector, crtc, Device, ModeTypeFlags},
+        drm::control::{Device, ModeTypeFlags, connector, crtc},
         input::{Device as LibinputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
-        wayland_server::{backend::{GlobalId, ObjectId}, protocol::wl_surface::{self, WlSurface}, Display, DisplayHandle, Resource},
+        wayland_server::{
+            Display, DisplayHandle, Resource,
+            backend::{GlobalId, ObjectId},
+            protocol::wl_surface::{self, WlSurface},
+        },
     },
-    utils::{
-        DeviceFd, Logical, Physical, Point, Rectangle, Scale, Size, Time, Transform,
-    },    wayland::{
+    utils::{DeviceFd, Logical, Physical, Point, Rectangle, Scale, Size, Time, Transform},
+    wayland::{
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         presentation::Refresh,
         socket::ListeningSocketSource,
     },
 };
 use tracing::{debug, error, info, trace, warn};
+use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 // e29s01: libinput gesture events expose fingers/delta/scale/cancelled
 // through these backend traits; the concrete smithay input structs
 // (same names, different module) are what PointerHandle takes.
@@ -97,11 +101,16 @@ use smithay::input::pointer::{
 // (the libinput backend's inherent name() wins where both apply).
 use smithay::backend::input::Device as _;
 
-
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use crate::{send_frames_surface_tree, State, clip::ClippedSurfaceElement, rounded_surface::{AsGlRenderer, RoundedElement}, wm, lua_state};
 use crate::wm::border_frame;
+use crate::{
+    State,
+    clip::ClippedSurfaceElement,
+    lua_state,
+    rounded_surface::{AsGlRenderer, RoundedElement},
+    send_frames_surface_tree, wm,
+};
 
 type UdevRenderer<'a> = MultiRenderer<
     'a,
@@ -112,8 +121,12 @@ type UdevRenderer<'a> = MultiRenderer<
 
 /// A below-band layer surface kept for backdrop snapshots (e18s02):
 /// its wl_surface, output location and size in logical px.
-type BelowLayerSurface =
-    (WlSurface, Point<i32, Logical>, Size<i32, Logical>, CommitCounter);
+type BelowLayerSurface = (
+    WlSurface,
+    Point<i32, Logical>,
+    Size<i32, Logical>,
+    CommitCounter,
+);
 
 render_elements! {
     pub EswmRenderElements<R> where
@@ -133,9 +146,7 @@ impl<'a> AsGlRenderer for UdevRenderer<'a> {
         <Self as AsMut<GlesRenderer>>::as_mut(self)
     }
 
-    fn gl_frame<'fr, 'f, 'b>(
-        frame: &'fr mut Self::Frame<'f, 'b>,
-    ) -> &'fr mut GlesFrame<'f, 'b>
+    fn gl_frame<'fr, 'f, 'b>(frame: &'fr mut Self::Frame<'f, 'b>) -> &'fr mut GlesFrame<'f, 'b>
     where
         'f: 'fr,
         'b: 'fr,
@@ -290,7 +301,7 @@ pub struct UdevData {
     per_window_backdrops: HashMap<wm::WindowId, PerWindowBackdrop>,
     /// Alpha masks for layer glass, keyed by surface object id: the
     /// surface's own rendered alpha (+ distance field), regenerated on
-    /// commit (throttled; see layer_glass_mask_texture).
+    /// commit (see layer_glass_mask_texture).
     layer_glass_masks: HashMap<ObjectId, LayerGlassMask>,
     /// UAT diagnostic: surfaces whose glass gate was already logged.
     glass_gate_seen: HashSet<ObjectId>,
@@ -316,23 +327,27 @@ struct PerWindowBackdrop {
     last_refresh: Option<Instant>,
 }
 
-/// One layer surface's alpha-mask cache entry: the surface rendered
-/// alone (hard alpha) plus a two-pass distance field for glass rim
-/// falloff, keyed by commit so steady surfaces pay nothing.
-struct LayerGlassMask {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayerMaskKey {
     commit: CommitCounter,
     size: Size<i32, Physical>,
-    /// Tight alpha bounds inside the mask (physical px, y down) —
-    /// layer shadows frame this, not the transparent host rect.
+}
+
+struct LayerGlassMask {
+    key: LayerMaskKey,
     bounds: Rectangle<i32, Physical>,
     mask: GlesTexture,
-    blur: Option<GlesTexture>,
-    blur_mid: Option<GlesTexture>,
-    generated_at: Instant,
-    /// Fraction of texels with alpha > 10 at generation time. Empty
-    /// (closed popover) masks must not throttle the next regeneration
-    /// nor frame a shadow — both read as flicker on panel open.
-    coverage: f32,
+    blur: GlesTexture,
+    blur_mid: GlesTexture,
+}
+
+fn mask_input_bounds(
+    input: Option<Rectangle<i32, Logical>>,
+    size: Size<i32, Physical>,
+    scale: f64,
+) -> Option<Rectangle<i32, Physical>> {
+    let bounds = input?.to_physical_precise_up(scale);
+    Rectangle::from_size(size).intersection(bounds)
 }
 
 /// A connected libinput device plus the facts the generic event path
@@ -367,7 +382,9 @@ impl Element for SnapshotElement {
         self.inner.src()
     }
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.physical_size.map(Rectangle::from_size).unwrap_or_else(|| self.inner.geometry(scale))
+        self.physical_size
+            .map(Rectangle::from_size)
+            .unwrap_or_else(|| self.inner.geometry(scale))
     }
     fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
         self.inner.location(scale)
@@ -375,7 +392,11 @@ impl Element for SnapshotElement {
     fn transform(&self) -> Transform {
         self.inner.transform()
     }
-    fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
         if let Some(size) = self.physical_size {
             return DamageSet::from_slice(&[Rectangle::from_size(size)]);
         }
@@ -498,7 +519,12 @@ impl DmabufHandler for State {
         &mut self.udev.as_mut().unwrap().dmabuf_state.as_mut().unwrap().0
     }
 
-    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
         use smithay::backend::allocator::Buffer as _;
         let format = dmabuf.format();
         let size = dmabuf.size();
@@ -586,11 +612,7 @@ delegate_dmabuf!(State);
 /// to the default arrow for unknown/empty names.
 fn cursor_theme_name(icon: smithay::input::pointer::CursorIcon) -> &'static str {
     let name = icon.name();
-    if name.is_empty() {
-        "default"
-    } else {
-        name
-    }
+    if name.is_empty() { "default" } else { name }
 }
 
 /// Every shape a client can request via cursor-shape (e19s01), for
@@ -635,7 +657,9 @@ const ALL_CURSOR_ICONS: &[smithay::input::pointer::CursorIcon] = &[
 ];
 
 fn load_cursor_images() -> HashMap<&'static str, Vec<xcursor::parser::Image>> {
-    let theme_name = std::env::var("XCURSOR_THEME").ok().unwrap_or_else(|| "default".into());
+    let theme_name = std::env::var("XCURSOR_THEME")
+        .ok()
+        .unwrap_or_else(|| "default".into());
     let theme = xcursor::CursorTheme::load(&theme_name);
     let mut images = HashMap::new();
     // "default" is the fallback for client-requested icons we do not load.
@@ -680,14 +704,20 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     let (session, notifier) = match LibSeatSession::new() {
         Ok(ret) => ret,
         Err(err) => return Err(format!("could not initialize a session: {err}").into()),
-    };    let seat_name = session.seat();
+    };
+    let seat_name = session.seat();
 
     let primary_gpu = if let Ok(var) = std::env::var("TACIT_DRM_DEVICE") {
         DrmNode::from_path(&var).map_err(|e| format!("invalid drm device path {var}: {e:?}"))?
     } else {
         primary_gpu(&seat_name)
             .unwrap()
-            .and_then(|x| DrmNode::from_path(&x).ok()?.node_with_type(NodeType::Render)?.ok())
+            .and_then(|x| {
+                DrmNode::from_path(&x)
+                    .ok()?
+                    .node_with_type(NodeType::Render)?
+                    .ok()
+            })
             .unwrap_or_else(|| {
                 all_gpus(&seat_name)
                     .unwrap()
@@ -708,9 +738,12 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         // Also add the render node of the primary GPU if different
         if let Some(render) = primary_gpu.node_with_type(NodeType::Render)
             && let Ok(r) = render
-                && !nodes.iter().any(|n| n.dev_id() == r.dev_id() && n.ty() == r.ty()) {
-                    nodes.push(r);
-                }
+            && !nodes
+                .iter()
+                .any(|n| n.dev_id() == r.dev_id() && n.ty() == r.ty())
+        {
+            nodes.push(r);
+        }
         nodes
     };
     info!("Using {primary_gpu} as primary gpu; all GPUs: {gpu_nodes:?}");
@@ -819,7 +852,11 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     let kb_defaults = crate::lua_state::resolve_keyboard(&state.input_config.lock().unwrap());
     state
         .seat
-        .add_keyboard(Default::default(), kb_defaults.repeat_delay, kb_defaults.repeat_rate)
+        .add_keyboard(
+            Default::default(),
+            kb_defaults.repeat_delay,
+            kb_defaults.repeat_rate,
+        )
         .unwrap();
 
     /*
@@ -833,7 +870,9 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     let mut libinput_context = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
         state.udev.as_ref().unwrap().session.clone().into(),
     );
-    libinput_context.udev_assign_seat(&seat_name).expect("failed to assign seat");
+    libinput_context
+        .udev_assign_seat(&seat_name)
+        .expect("failed to assign seat");
     let libinput_backend = LibinputInputBackend::new(libinput_context.clone());
 
     event_loop
@@ -841,9 +880,10 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         .insert_source(libinput_backend, move |mut event, _, data: &mut State| {
             if let InputEvent::DeviceAdded { device } = &mut event {
                 if device.has_capability(DeviceCapability::Keyboard)
-                    && let Some(led_state) = data.seat.get_keyboard().map(|key| key.led_state()) {
-                        device.led_update(led_state.into());
-                    }
+                    && let Some(led_state) = data.seat.get_keyboard().map(|key| key.led_state())
+                {
+                    device.led_update(led_state.into());
+                }
                 // e21s01: every device gets the resolved pointer/
                 // touchpad settings at add time (mice included, not
                 // just tap-capable touchpads), and the handle is kept
@@ -872,45 +912,50 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
 
     event_loop
         .handle()
-        .insert_source(notifier, move |event, &mut (), data: &mut State| match event {
-            SessionEvent::PauseSession => {
-                libinput_context.suspend();
-                info!("pausing session");
-                data.udev.as_mut().unwrap().paused = true;
-                for backend in data.udev.as_mut().unwrap().backends.values_mut() {
-                    backend.drm_output_manager.pause();
-                }
-            }
-            SessionEvent::ActivateSession => {
-                info!("resuming session");
-                data.udev.as_mut().unwrap().paused = false;
-                if let Err(err) = libinput_context.resume() {
-                    error!("failed to resume libinput context: {err:?}");
-                }
-                for (node, backend) in data
-                    .udev
-                    .as_mut()
-                    .unwrap()
-                    .backends
-                    .iter_mut()
-                    .map(|(node, backend)| (*node, backend))
-                {
-                    // assume connector state survived; reset when queuing a frame fails
-                    if let Err(err) = backend.drm_output_manager.activate(false) {
-                        error!("failed to activate drm backend: {err:?}");
+        .insert_source(
+            notifier,
+            move |event, &mut (), data: &mut State| match event {
+                SessionEvent::PauseSession => {
+                    libinput_context.suspend();
+                    info!("pausing session");
+                    data.udev.as_mut().unwrap().paused = true;
+                    for backend in data.udev.as_mut().unwrap().backends.values_mut() {
+                        backend.drm_output_manager.pause();
                     }
-                    let handle = data.handle.clone().unwrap();
-                    handle.insert_idle(move |data: &mut State| {
-                        let now_ms = now(data);
-                        data.render(node, None, now_ms);
-                    });
                 }
-            }
-        })
+                SessionEvent::ActivateSession => {
+                    info!("resuming session");
+                    data.udev.as_mut().unwrap().paused = false;
+                    if let Err(err) = libinput_context.resume() {
+                        error!("failed to resume libinput context: {err:?}");
+                    }
+                    for (node, backend) in data
+                        .udev
+                        .as_mut()
+                        .unwrap()
+                        .backends
+                        .iter_mut()
+                        .map(|(node, backend)| (*node, backend))
+                    {
+                        // assume connector state survived; reset when queuing a frame fails
+                        if let Err(err) = backend.drm_output_manager.activate(false) {
+                            error!("failed to activate drm backend: {err:?}");
+                        }
+                        let handle = data.handle.clone().unwrap();
+                        handle.insert_idle(move |data: &mut State| {
+                            let now_ms = now(data);
+                            data.render(node, None, now_ms);
+                        });
+                    }
+                }
+            },
+        )
         .unwrap();
 
     // Initialize the primary node first so display-only nodes can fall back to it.
-    let primary_node = primary_gpu.node_with_type(NodeType::Primary).and_then(|node| node.ok());
+    let primary_node = primary_gpu
+        .node_with_type(NodeType::Primary)
+        .and_then(|node| node.ok());
     let primary_device = udev_backend.device_list().find(|(device_id, _)| {
         primary_node
             .map(|primary_node| *device_id == primary_node.dev_id())
@@ -945,7 +990,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // Now all devices are added and their render nodes are registered in gpus.
     // Try hardware acceleration on each GPU that has an output (backend).
     let udev = state.udev.as_mut().unwrap();
-    
+
     // Collect unique GPUs from backends (both render and primary nodes for multi-GPU import)
     let mut candidate_nodes: Vec<DrmNode> = udev
         .backends
@@ -966,9 +1011,12 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     candidate_nodes.push(primary_gpu);
     candidate_nodes.sort_by_key(|n| (n.dev_id(), n.ty() as u32));
     candidate_nodes.dedup_by(|a, b| a.dev_id() == b.dev_id() && a.ty() == b.ty());
-    
-    info!("trying hardware acceleration on GPUs: {:?}", candidate_nodes);
-    
+
+    info!(
+        "trying hardware acceleration on GPUs: {:?}",
+        candidate_nodes
+    );
+
     // Enable hw acceleration on ALL GPUs for multi-GPU dmabuf import. Only one
     // of them can bind the process-global wl_drm reader; the rest still supply
     // renderers for the cross-GPU Linear tranche.
@@ -997,7 +1045,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    
+
     // Use the scanout GPU as the dmabuf GPU: it is the only choice that lets
     // client buffers be imported without a cross-GPU or cpu copy. The GPU that
     // can `bind_wl_display` is not necessarily the one driving the panel.
@@ -1005,7 +1053,12 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         .backends
         .values()
         .find(|backend| !backend.surfaces.is_empty())
-        .and_then(|backend| backend.surfaces.values().find_map(|surface| surface.render_node));
+        .and_then(|backend| {
+            backend
+                .surfaces
+                .values()
+                .find_map(|surface| surface.render_node)
+        });
     let primary_for_dmabuf = choose_dmabuf_gpu(scanout_render_node, &hw_accel_gpus, primary_gpu);
     // Store for later use in render_surface and dmabuf_imported
     udev.dmabuf_primary_gpu = primary_for_dmabuf;
@@ -1013,7 +1066,7 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         "dmabuf device: {primary_for_dmabuf} (scanout {:?}, hw-accel {:?})",
         scanout_render_node, hw_accel_gpus
     );
-    
+
     // Create renderer for the primary GPU (used for dmabuf formats)
     // e08s01t5: propagate a renderer failure through init instead of panicking.
     let renderer = udev.gpus.single_renderer(&primary_for_dmabuf)?;
@@ -1037,50 +1090,55 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     }
     let default_feedback = builder.build()?;
     let mut dmabuf_state = DmabufState::new();
-    let global = dmabuf_state.create_global_with_default_feedback::<State>(&display_handle, &default_feedback);
+    let global = dmabuf_state
+        .create_global_with_default_feedback::<State>(&display_handle, &default_feedback);
     state.udev.as_mut().unwrap().dmabuf_state = Some((dmabuf_state, global));
 
     event_loop
         .handle()
-        .insert_source(udev_backend, move |event, _, data: &mut State| match event {
-            UdevEvent::Added { device_id, path } => {
-                let node = match DrmNode::from_dev_id(device_id) {
-                    Ok(node) => node,
-                    Err(err) => {
+        .insert_source(
+            udev_backend,
+            move |event, _, data: &mut State| match event {
+                UdevEvent::Added { device_id, path } => {
+                    let node = match DrmNode::from_dev_id(device_id) {
+                        Ok(node) => node,
+                        Err(err) => {
+                            warn!("skipping device {device_id}: {err:?}");
+                            return;
+                        }
+                    };
+                    if let Err(err) = data.device_added(node, &path) {
                         warn!("skipping device {device_id}: {err:?}");
-                        return;
                     }
-                };
-                if let Err(err) = data.device_added(node, &path) {
-                    warn!("skipping device {device_id}: {err:?}");
                 }
-            }
-            UdevEvent::Changed { device_id } => {
-                if let Ok(node) = DrmNode::from_dev_id(device_id) {
-                    data.device_changed(node);
+                UdevEvent::Changed { device_id } => {
+                    if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                        data.device_changed(node);
+                    }
                 }
-            }
-            UdevEvent::Removed { device_id } => {
-                if let Ok(node) = DrmNode::from_dev_id(device_id) {
-                    data.device_removed(node);
+                UdevEvent::Removed { device_id } => {
+                    if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                        data.device_removed(node);
+                    }
                 }
-            }
-        })
+            },
+        )
         .unwrap();
 
     let listening_socket = ListeningSocketSource::with_name(&crate::socket_name())?;
     println!("listening on {:#?}", listening_socket.socket_name());
     event_loop
         .handle()
-        .insert_source(listening_socket, move |stream, _, data: &mut State| {
-            match data
+        .insert_source(
+            listening_socket,
+            move |stream, _, data: &mut State| match data
                 .dh
                 .insert_client(stream, Arc::new(crate::ClientState::default()))
             {
                 Ok(_) => {}
                 Err(e) => tracing::warn!("failed to insert wayland client: {e}"),
-            }
-        })
+            },
+        )
         .unwrap();
 
     // Client fds must be in the poll set, or commits sit unprocessed until some
@@ -1106,9 +1164,9 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
                         const { std::cell::Cell::new(None) };
                 }
                 let dispatch_due = DISPATCH_LOG_AT.with(|c| {
-                    let due = c.get().is_none_or(|t| {
-                        t.elapsed() >= Duration::from_secs(1)
-                    });
+                    let due = c
+                        .get()
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
                     if due {
                         c.set(Some(Instant::now()));
                     }
@@ -1163,7 +1221,10 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
                     warn!("failed to register SIGCHLD source: {e}");
                 }
             } else {
-                warn!("failed to create SIGCHLD signalfd: {}", io::Error::last_os_error());
+                warn!(
+                    "failed to create SIGCHLD signalfd: {}",
+                    io::Error::last_os_error()
+                );
             }
         }
     }
@@ -1183,46 +1244,50 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         Err(err) => tracing::warn!("event socket disabled: {err}"),
     }
 
-// In-process command channel for Lua callbacks (reload, dock, splits).
-state.commands = Some(crate::control::CommandChannel::new());
+    // In-process command channel for Lua callbacks (reload, dock, splits).
+    state.commands = Some(crate::control::CommandChannel::new());
 
-// Lua config API (es.dsp.exec_cmd, es.bind, etc.)
-let lua = crate::lua_state::init().unwrap_or_else(|_| mlua::Lua::new());
-let cmd_tx = state.commands.as_ref().unwrap().tx.clone();
-if let Err(e) = crate::lua_state::register_api(
-    &lua,
-    &cmd_tx,
-    state.lua_keybinds.clone(),
-    state.lua_hooks.clone(),
-    state.window_rules.clone(),
-    state.decoration.clone(),
-    state.dock_entries.clone(),
-    state.input_config.clone(),
-    state.lua_gestures.clone(),
-) {
-    tracing::warn!("Lua API registration failed: {e}");
-}
-state.lua = Some(lua);
+    // Lua config API (es.dsp.exec_cmd, es.bind, etc.)
+    let lua = crate::lua_state::init().unwrap_or_else(|_| mlua::Lua::new());
+    let cmd_tx = state.commands.as_ref().unwrap().tx.clone();
+    if let Err(e) = crate::lua_state::register_api(
+        &lua,
+        &cmd_tx,
+        state.lua_keybinds.clone(),
+        state.lua_hooks.clone(),
+        state.window_rules.clone(),
+        state.decoration.clone(),
+        state.dock_entries.clone(),
+        state.input_config.clone(),
+        state.lua_gestures.clone(),
+    ) {
+        tracing::warn!("Lua API registration failed: {e}");
+    }
+    state.lua = Some(lua);
 
-// Load Lua config file (~/.config/eswm/config.lua) if it exists.
-let lua_config_path = std::env::var("XDG_CONFIG_HOME")
-    .map(PathBuf::from)
-    .unwrap_or_else(|_| {
-        std::env::var("HOME")
-            .map(|h| PathBuf::from(h).join(".config"))
-            .unwrap_or_default()
-    })
-    .join("eswm")
-    .join("config.lua");
-state.lua_config_path = Some(lua_config_path.clone());
+    // Load Lua config file (~/.config/eswm/config.lua) if it exists.
+    let lua_config_path = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::var("HOME")
+                .map(|h| PathBuf::from(h).join(".config"))
+                .unwrap_or_default()
+        })
+        .join("eswm")
+        .join("config.lua");
+    state.lua_config_path = Some(lua_config_path.clone());
 
-// A fresh load starts with an empty staging area; stale rules from a
-// failed startup attempt must not survive into this one.
-crate::lua_state::clear_window_rules(&state.window_rules);
-if lua_config_path.exists()
-    && let Some(lua) = &state.lua
-    && let Err(e) = crate::lua_state::_do_file(lua, lua_config_path.to_str().unwrap()) {
-        tracing::warn!("Failed to load Lua config {}: {e}", lua_config_path.display());
+    // A fresh load starts with an empty staging area; stale rules from a
+    // failed startup attempt must not survive into this one.
+    crate::lua_state::clear_window_rules(&state.window_rules);
+    if lua_config_path.exists()
+        && let Some(lua) = &state.lua
+        && let Err(e) = crate::lua_state::_do_file(lua, lua_config_path.to_str().unwrap())
+    {
+        tracing::warn!(
+            "Failed to load Lua config {}: {e}",
+            lua_config_path.display()
+        );
         // e24s01: a broken startup config gets the same banner as a
         // broken edit — silent defaults help nobody at 2 a.m.
         state.config_error = Some((e.to_string(), std::time::Instant::now()));
@@ -1237,56 +1302,55 @@ if lua_config_path.exists()
     // repeat and numlock — also used on every config reload.
     state.apply_keyboard_config();
 
-
     while !state.udev.as_ref().unwrap().quit.load(Ordering::SeqCst) {
         crate::control::drain(&mut state);
-// Drain in-process commands queued by Lua (reload, dock, splits).
-let cmds: Vec<crate::control::CompCmd> = if let Some(channel) = &state.commands {
-    let mut cmds = Vec::new();
-    while let Ok(cmd) = channel.rx.try_recv() {
-        cmds.push(cmd);
-    }
-    cmds
-} else {
-    Vec::new()
-};
-let channel_opt = state.commands.take();
-if channel_opt.is_some() {
-    for cmd in cmds {
-        crate::control::apply_cmd(&mut state, cmd);
-    }
-}
-state.commands = channel_opt;
-// BUG-2026-12-12-GAME-LAUNCH-HANG: layout deferred from commit handlers
-// (size-resend branches) runs here, outside dispatch — configure is
-// never sent synchronously mid-commit (Hyprland idle-configure model).
-if state.layout_due {
-    state.layout_due = false;
-    crate::apply_layout(&mut state);
-}
-// e09s03t9: publish the tick's transitions after control commands have had
-// their say. Late arrivals wait for the next bus instead of sneaking into
-// an already-numbered batch.
-crate::flush_events(&mut state);
-// Game-hang RCA run 8 step markers (1/s pair): flush_events-done
-// without dispatch+flush-done = stuck in dispatch/flush_clients;
-// both present then silence = stuck in render prep/queue.
-thread_local! {
-    static TICK_LOG_AT: std::cell::Cell<Option<Instant>> =
-        const { std::cell::Cell::new(None) };
-}
-let tick_due = TICK_LOG_AT.with(|c| {
-    let due = c
-        .get()
-        .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
-    if due {
-        c.set(Some(Instant::now()));
-    }
-    due
-});
-if tick_due {
-    debug!("tick flush_events done");
-}
+        // Drain in-process commands queued by Lua (reload, dock, splits).
+        let cmds: Vec<crate::control::CompCmd> = if let Some(channel) = &state.commands {
+            let mut cmds = Vec::new();
+            while let Ok(cmd) = channel.rx.try_recv() {
+                cmds.push(cmd);
+            }
+            cmds
+        } else {
+            Vec::new()
+        };
+        let channel_opt = state.commands.take();
+        if channel_opt.is_some() {
+            for cmd in cmds {
+                crate::control::apply_cmd(&mut state, cmd);
+            }
+        }
+        state.commands = channel_opt;
+        // BUG-2026-12-12-GAME-LAUNCH-HANG: layout deferred from commit handlers
+        // (size-resend branches) runs here, outside dispatch — configure is
+        // never sent synchronously mid-commit (Hyprland idle-configure model).
+        if state.layout_due {
+            state.layout_due = false;
+            crate::apply_layout(&mut state);
+        }
+        // e09s03t9: publish the tick's transitions after control commands have had
+        // their say. Late arrivals wait for the next bus instead of sneaking into
+        // an already-numbered batch.
+        crate::flush_events(&mut state);
+        // Game-hang RCA run 8 step markers (1/s pair): flush_events-done
+        // without dispatch+flush-done = stuck in dispatch/flush_clients;
+        // both present then silence = stuck in render prep/queue.
+        thread_local! {
+            static TICK_LOG_AT: std::cell::Cell<Option<Instant>> =
+                const { std::cell::Cell::new(None) };
+        }
+        let tick_due = TICK_LOG_AT.with(|c| {
+            let due = c
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            if due {
+                c.set(Some(Instant::now()));
+            }
+            due
+        });
+        if tick_due {
+            debug!("tick flush_events done");
+        }
 
         // A hitch with fast frames means the loop sat on a pending redraw. Time
         // the blocking dispatch: nothing pending = idle wait, work pending =
@@ -1503,9 +1567,12 @@ fn clear_stuck_flips(udev: &mut UdevData, now: Instant) -> (bool, bool) {
 
 fn flip_in_flight(state: &State) -> bool {
     state.udev.as_ref().is_some_and(|udev| {
-        udev.backends
-            .values()
-            .any(|backend| backend.surfaces.values().any(|surface| surface.frame_in_flight))
+        udev.backends.values().any(|backend| {
+            backend
+                .surfaces
+                .values()
+                .any(|surface| surface.frame_in_flight)
+        })
     })
 }
 
@@ -1633,7 +1700,9 @@ fn execute_capture<'a>(
     elements: &'a [EswmRenderElements<UdevRenderer<'a>>],
     capture: &crate::screen_capture::PendingCapture,
 ) {
-    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now().into();
+    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+        .now()
+        .into();
     let result = execute_capture_inner(renderer, elements, capture);
     match result {
         Ok(flags) => crate::screen_capture::complete_capture(capture, timestamp, flags),
@@ -1685,12 +1754,26 @@ fn execute_buffer_capture<'a>(
             announced,
         ),
         (Some(_), None) => {
-            render_shm_capture(renderer, elements, mode_size, geometry, overlay_cursor, buffer)?;
+            render_shm_capture(
+                renderer,
+                elements,
+                mode_size,
+                geometry,
+                overlay_cursor,
+                buffer,
+            )?;
             Ok(crate::screen_capture::capture_flags(false))
         }
         (None, Some(_)) => Err("dmabuf buffer on shm-only (region) capture".to_string()),
         (None, None) => {
-            render_shm_capture(renderer, elements, mode_size, geometry, overlay_cursor, buffer)?;
+            render_shm_capture(
+                renderer,
+                elements,
+                mode_size,
+                geometry,
+                overlay_cursor,
+                buffer,
+            )?;
             Ok(crate::screen_capture::capture_flags(false))
         }
     }
@@ -1866,18 +1949,14 @@ fn write_shm_from_texture(
 /// glass shader can frost exactly the painted shape (dock pill,
 /// popover bubble) instead of the surface's bounding rect — the old
 /// rounded-rect quad frosted bare wallpaper in every transparent
-/// corner. Regenerated when the surface commits at a new size, but
-/// throttled to 50 ms: an animating dock commits per frame, and a
-/// mask refreshed at 20 Hz lags the shape by less than the snapshot
-/// lag the glass already has. Subsurface overflow outside the surface
-/// rect is clipped (shell panes do not overflow; popups are their own
-/// surfaces).
+/// corner. Reuse the textures, never the previous frame's silhouette.
 fn layer_glass_mask_texture(
     renderer: &mut UdevRenderer<'_>,
     masks: &mut HashMap<ObjectId, LayerGlassMask>,
     ws: &WlSurface,
     size: Size<i32, Physical>,
     scale: f64,
+    input: Option<Rectangle<i32, Logical>>,
 ) -> Option<(GlesTexture, GlesTexture)> {
     let id = ws.id();
     // Live-UAT debugging (2026-12-14): a silently-None mask falls back
@@ -1893,23 +1972,21 @@ fn layer_glass_mask_texture(
         }
         return None;
     };
-    if let Some(cached) = masks.get(&id) {
-        // Steady surface: exact-commit hit. Animating surface (new
-        // commit at the same size): serve the last mask for up to
-        // 50 ms instead of re-rendering + re-blurring every frame —
-        // the blur passes cost more than the lag ever will.
-        let fresh = cached.commit == commit && cached.size == size;
-        let throttled = cached.size == size
-            && cached.coverage > 0.0
-            && cached.generated_at.elapsed() < Duration::from_millis(50);
-        if (fresh || throttled)
-            && let Some(blur) = cached.blur.clone()
-        {
-            return Some((cached.mask.clone(), blur));
+    let key = LayerMaskKey { commit, size };
+    let bounds = mask_input_bounds(input, size, scale);
+    if let Some(cached) = masks.get_mut(&id)
+        && cached.key == key
+    {
+        if let Some(rect) = bounds {
+            cached.bounds = rect;
         }
+        return Some((cached.mask.clone(), cached.blur.clone()));
     }
-    let mut mask_tex: GlesTexture =
-        match Offscreen::<GlesTexture>::create_buffer(
+    let old = masks.remove(&id).filter(|entry| entry.key.size == size);
+    let (mut mask_tex, mut mid, mut blur) = if let Some(old) = old {
+        (old.mask, Some(old.blur_mid), Some(old.blur))
+    } else {
+        let mask = match Offscreen::<GlesTexture>::create_buffer(
             gl,
             Fourcc::Abgr8888,
             Size::<i32, smithay::utils::Buffer>::from((size.w, size.h)),
@@ -1922,26 +1999,23 @@ fn layer_glass_mask_texture(
                 return None;
             }
         };
-    let mut coverage = 0f32;
-    let mut mask_bounds = Rectangle::new(Point::from((0, 0)), size);
+        (mask, None, None)
+    };
+    let mut mask_bounds = bounds.unwrap_or_default();
     {
         let damage = [Rectangle::from_size(size)];
         let rendered = (|| -> Result<(), String> {
-            let mut target = gl
-                .bind(&mut mask_tex)
-                .map_err(|e| format!("bind: {e:?}"))?;
+            let mut target = gl.bind(&mut mask_tex).map_err(|e| format!("bind: {e:?}"))?;
             let mut frame = gl
                 .render(&mut target, size, Transform::Normal)
                 .map_err(|e| format!("render: {e:?}"))?;
             let _ = frame.clear(Color32F::TRANSPARENT, &damage);
             draw_render_elements(&mut frame, 1.0, &elements, &damage)
                 .map_err(|e| format!("draw: {e:?}"))?;
-            // UAT diagnostic (remove once mask sampling is confirmed):
-            // alpha coverage of the freshly rendered mask, so the log
-            // says whether the mask content or the shader sampling is
-            // wrong when glass is missing/mirrored.
+            // Kit reports the moving panel through its input region. Avoid
+            // blocking the GPU to rediscover that rectangle, pixel by pixel.
             let total = (size.w.max(0) as usize) * (size.h.max(0) as usize);
-            if total > 0 && total <= 16_777_216 {
+            if bounds.is_none() && total > 0 && total <= 16_777_216 {
                 let mut px = vec![0u8; total * 4];
                 let _ = frame.with_context(|gl| unsafe {
                     gl.ReadPixels(
@@ -1957,10 +2031,8 @@ fn layer_glass_mask_texture(
                 let w_row = size.w.max(1) as usize;
                 let (mut minx, mut miny, mut maxx, mut maxy) =
                     (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-                let mut hit = 0usize;
                 for (i, a) in px.iter().skip(3).step_by(4).enumerate() {
                     if *a > 10 {
-                        hit += 1;
                         let x = (i % w_row) as i32;
                         // GL row 0 is the framebuffer bottom = logical bottom.
                         let y = size.h - 1 - (i / w_row) as i32;
@@ -1970,7 +2042,6 @@ fn layer_glass_mask_texture(
                         maxy = maxy.max(y);
                     }
                 }
-                coverage = hit as f32 / total as f32;
                 if maxx >= minx {
                     mask_bounds = Rectangle::new(
                         Point::from((minx, miny)),
@@ -1991,50 +2062,27 @@ fn layer_glass_mask_texture(
     drop(elements);
     // Cache the distance transform with the surface commit. Its two axes
     // use exact texel offsets, independent of the wallpaper blur radius.
-    let mut entry = LayerGlassMask {
-        commit,
-        size,
+    use crate::backdrop::FilterPass::{DistanceX, DistanceY, SmoothX, SmoothY};
+    let mut field = mask_tex.clone();
+    for (i, pass) in [DistanceX, DistanceY, SmoothX, SmoothY]
+        .into_iter()
+        .enumerate()
+    {
+        let target = if i % 2 == 0 { &mut mid } else { &mut blur };
+        field = crate::backdrop::blur_texture_pass(renderer, field, target, size, 0.0, pass)?;
+    }
+    let entry = LayerGlassMask {
+        key,
         bounds: mask_bounds,
         mask: mask_tex.clone(),
-        blur: None,
-        blur_mid: None,
-        generated_at: Instant::now(),
-        coverage,
+        blur: field.clone(),
+        blur_mid: mid?,
     };
-    if let Some(mid) = crate::backdrop::blur_texture_pass(
-        renderer,
-        mask_tex.clone(),
-        &mut entry.blur_mid,
-        size,
-        0.0,
-        crate::backdrop::FilterPass::DistanceX,
-    ) && let Some(blurred) = crate::backdrop::blur_texture_pass(
-        renderer,
-        mid,
-        &mut entry.blur,
-        size,
-        0.0,
-        crate::backdrop::FilterPass::DistanceY,
-    ) {
-        entry.blur = Some(blurred);
-    }
-    let Some(blur) = entry.blur.clone() else {
-        if noisy {
-            warn!("layer glass mask: distance passes failed for size {size:?}");
-        }
-        return None;
-    };
-    if noisy {
-        warn!(
-            "layer glass mask: generated {size:?} scale {scale} alpha coverage {:.1}%",
-            coverage * 100.0
-        );
-    }
     if masks.len() >= 64 {
         masks.clear();
     }
     masks.insert(id, entry);
-    Some((mask_tex, blur))
+    Some((mask_tex, field))
 }
 /// e27s01: execute one ext-image-copy capture whose source is an
 /// output — same paths as screencopy, image-copy completion events.
@@ -2051,7 +2099,9 @@ fn execute_image_output<'a>(
         crate::image_capture::fail_image_capture_constraints(capture);
         return;
     }
-    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now().into();
+    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+        .now()
+        .into();
     match execute_buffer_capture(
         renderer,
         elements,
@@ -2081,7 +2131,9 @@ fn execute_image_toplevel(
     fill_scale: (f64, f64),
     capture: &crate::image_capture::PendingImageCapture,
 ) {
-    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now().into();
+    let timestamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+        .now()
+        .into();
     match render_toplevel_capture(renderer, ws, target_rect, xdg_offset, fill_scale, capture) {
         Ok(()) => crate::image_capture::complete_image_capture(capture, timestamp),
         Err(err) => {
@@ -2119,24 +2171,20 @@ fn render_toplevel_capture(
         }
         let ox = -(xdg_offset.0 as f64 * fill_scale.0).round() as i32;
         let oy = -(xdg_offset.1 as f64 * fill_scale.1).round() as i32;
-        let stretch = Scale { x: fill_scale.0, y: fill_scale.1 };
+        let stretch = Scale {
+            x: fill_scale.0,
+            y: fill_scale.1,
+        };
         let gl = renderer.gl_renderer();
-        let tree_elements: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
-            gl,
-            ws,
-            (ox, oy),
-            stretch,
-            1.0,
-            Kind::Unspecified,
-        );
+        let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
+            render_elements_from_surface_tree(gl, ws, (ox, oy), stretch, 1.0, Kind::Unspecified);
         if tree_elements.is_empty() {
             return Err("window has no surface elements".to_string());
         }
         let mut tex = gl
             .import_dmabuf(dmabuf, None)
             .map_err(|e| format!("dmabuf import: {e:?}"))?;
-        let target_size =
-            Size::<i32, Physical>::from((geom.width as i32, geom.height as i32));
+        let target_size = Size::<i32, Physical>::from((geom.width as i32, geom.height as i32));
         {
             let mut target = gl
                 .bind(&mut tex)
@@ -2193,14 +2241,8 @@ fn capture_window_texture(
         y: fill_scale.1,
     };
     let gl = renderer.gl_renderer();
-    let elements: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
-        gl,
-        ws,
-        (ox, oy),
-        stretch,
-        1.0,
-        Kind::Unspecified,
-    );
+    let elements: Vec<WaylandSurfaceRenderElement<_>> =
+        render_elements_from_surface_tree(gl, ws, (ox, oy), stretch, 1.0, Kind::Unspecified);
     if elements.is_empty() {
         return None;
     }
@@ -2261,7 +2303,11 @@ fn zoom_source(
     let (w, h) = (width as f64, height as f64);
     let fraction = 1. / zoom;
     Rectangle::new(
-        (x.clamp(0., w) * (1. - fraction), y.clamp(0., h) * (1. - fraction)).into(),
+        (
+            x.clamp(0., w) * (1. - fraction),
+            y.clamp(0., h) * (1. - fraction),
+        )
+            .into(),
         (w * fraction, h * fraction).into(),
     )
 }
@@ -2281,17 +2327,27 @@ fn zoom_frame<'a>(
     let scale = output.current_scale().fractional_scale();
     let pixels = Size::<i32, smithay::utils::Buffer>::from((size.w, size.h));
     if cache.as_ref().is_none_or(|t| t.size() != pixels) {
-        *cache = Some(Offscreen::<GlesTexture>::create_buffer(
-            renderer.gl_renderer(), Fourcc::Abgr8888, pixels,
-        ).map_err(|e| format!("zoom texture: {e:?}"))?);
+        *cache = Some(
+            Offscreen::<GlesTexture>::create_buffer(
+                renderer.gl_renderer(),
+                Fourcc::Abgr8888,
+                pixels,
+            )
+            .map_err(|e| format!("zoom texture: {e:?}"))?,
+        );
     }
     let texture = cache.as_mut().unwrap();
     {
-        let mut target = renderer.bind(texture).map_err(|e| format!("zoom bind: {e:?}"))?;
-        let mut frame = renderer.render(&mut target, size, Transform::Normal)
+        let mut target = renderer
+            .bind(texture)
+            .map_err(|e| format!("zoom bind: {e:?}"))?;
+        let mut frame = renderer
+            .render(&mut target, size, Transform::Normal)
             .map_err(|e| format!("zoom render: {e:?}"))?;
         let damage = [Rectangle::from_size(size)];
-        frame.clear(clear, &damage).map_err(|e| format!("zoom clear: {e:?}"))?;
+        frame
+            .clear(clear, &damage)
+            .map_err(|e| format!("zoom clear: {e:?}"))?;
         draw_render_elements(&mut frame, scale, elements, &damage)
             .map_err(|e| format!("zoom draw: {e:?}"))?;
         let _sync = frame.finish().map_err(|e| format!("zoom finish: {e:?}"))?;
@@ -2299,12 +2355,21 @@ fn zoom_frame<'a>(
     let local = pointer - output.current_location().to_f64();
     let src = zoom_source((size.w, size.h), (local.x * scale, local.y * scale), zoom);
     let buffer = TextureBuffer::from_texture(
-        renderer.gl_renderer(), texture.clone(), 1, Transform::Normal, None,
+        renderer.gl_renderer(),
+        texture.clone(),
+        1,
+        Transform::Normal,
+        None,
     );
     Ok(SnapshotElement {
         physical_size: Some(size),
         inner: TextureRenderElement::from_texture_buffer(
-            (0., 0.), &buffer, None, Some(src), Some((size.w, size.h).into()), Kind::Unspecified,
+            (0., 0.),
+            &buffer,
+            None,
+            Some(src),
+            Some((size.w, size.h).into()),
+            Kind::Unspecified,
         ),
     })
 }
@@ -2326,7 +2391,10 @@ fn snapshot_render_element(
     SnapshotElement {
         physical_size: None,
         inner: TextureRenderElement::from_texture_buffer(
-            (dst.loc.x as f64 * output_scale, dst.loc.y as f64 * output_scale),
+            (
+                dst.loc.x as f64 * output_scale,
+                dst.loc.y as f64 * output_scale,
+            ),
             &buffer,
             Some(alpha),
             None,
@@ -2344,14 +2412,11 @@ fn snapshot_render_element(
 /// error: a mouse asked for tap settings just shrugs.
 ///
 /// Returns whether the device is a touchpad (tap-capable), for logs.
-fn apply_input_device(
-    device: &mut LibinputDevice,
-    config: &crate::lua_state::InputConfig,
-) -> bool {
+fn apply_input_device(device: &mut LibinputDevice, config: &crate::lua_state::InputConfig) -> bool {
+    use crate::lua_state::{AccelProfileSetting, ScrollMethodSetting, TapButtonMapSetting};
     use smithay::reexports::input::{
         AccelProfile, ClickMethod, ScrollButtonLockState, ScrollMethod, TapButtonMap,
     };
-    use crate::lua_state::{AccelProfileSetting, ScrollMethodSetting, TapButtonMapSetting};
 
     let device_name = device.name().to_string();
     let pointer = crate::lua_state::resolve_pointer_for(config, &device_name);
@@ -2452,7 +2517,11 @@ fn apply_input_device(
 /// resolver already degrades bad factors to 1.0; belt-and-braces
 /// here too — a NaN factor must never turn scrolling into parkour.
 pub(crate) fn scaled_axis_amount(amount: f64, factor: f64) -> f64 {
-    let factor = if factor.is_finite() && factor >= 0.0 { factor } else { 1.0 };
+    let factor = if factor.is_finite() && factor >= 0.0 {
+        factor
+    } else {
+        1.0
+    };
     if amount.is_finite() {
         amount * factor
     } else {
@@ -2668,6 +2737,16 @@ pub(crate) fn backdrop_refresh_due(last: Option<Instant>, now: Instant) -> bool 
     }
 }
 
+/// Throttled backdrop refresh is frozen while a presence animation runs:
+/// the snapshot key embeds animating render positions, so refreshing
+/// mid-flight re-freezes the frost every 100 ms under a fade that moves
+/// every frame — a slideshow pretending to be a blur. Holding the last
+/// settled snapshot until the animation ends keeps the frost still and
+/// lets the window fade over it like a grown-up.
+pub(crate) fn backdrop_refresh_allowed(due: bool, animations_live: bool) -> bool {
+    due && !animations_live
+}
+
 /// BUG-2026-12-08: probe a surface buffer's dmabuf import once.
 /// Bad buffers are remembered per (surface, buffer) so the render
 /// loop skips the surface instead of retrying a doomed import (and
@@ -2806,10 +2885,11 @@ fn dmabuf_import_bad_for_surface(
     probe: &mut DmabufProbeState,
     surface: &WlSurface,
 ) -> bool {
-    let Some(Some(buffer)) = smithay::backend::renderer::utils::with_renderer_surface_state(
-        surface,
-        |state| state.buffer().cloned(),
-    ) else {
+    let Some(Some(buffer)) =
+        smithay::backend::renderer::utils::with_renderer_surface_state(surface, |state| {
+            state.buffer().cloned()
+        })
+    else {
         return false;
     };
     // SHM buffers never probe-fail here; only dmabuf buffers probe.
@@ -2863,11 +2943,7 @@ fn dmabuf_import_bad_for_surface(
                     buffer.id()
                 );
             }
-            push_bounded(
-                &mut probe.probed_buffers,
-                buffer.id(),
-                DMABUF_SIGNATURE_CAP,
-            );
+            push_bounded(&mut probe.probed_buffers, buffer.id(), DMABUF_SIGNATURE_CAP);
             probe.surface_failures.remove(&surface.id());
             probe.backoff_until.remove(&surface.id());
             false
@@ -2885,11 +2961,7 @@ fn dmabuf_import_bad_for_surface(
                 signature.height,
                 dmabuf.node()
             );
-            push_bounded(
-                &mut probe.bad_signatures,
-                signature,
-                DMABUF_SIGNATURE_CAP,
-            );
+            push_bounded(&mut probe.bad_signatures, signature, DMABUF_SIGNATURE_CAP);
             let failures = probe.surface_failures.entry(surface.id()).or_insert(0);
             *failures += 1;
             if let Some(until) = probe_backoff_until(*failures, now) {
@@ -2970,10 +3042,8 @@ pub(crate) fn layer_glass_is_fullscreen(
     // the whole output would frost over every window below the band.
     glass_rect.x <= output.x
         && glass_rect.y <= output.y
-        && glass_rect.x as i64 + glass_rect.width as i64
-            >= output.x as i64 + output.width as i64
-        && glass_rect.y as i64 + glass_rect.height as i64
-            >= output.y as i64 + output.height as i64
+        && glass_rect.x as i64 + glass_rect.width as i64 >= output.x as i64 + output.width as i64
+        && glass_rect.y as i64 + glass_rect.height as i64 >= output.y as i64 + output.height as i64
 }
 
 /// BUG-2026-12-07-GLASS-XRAY-LOOK: ids of windows *below* `target`
@@ -2990,7 +3060,12 @@ pub(crate) fn overlapping_below_windows(
     };
     let expanded = |rect: wm::Rect| {
         let tb = titlebar_height as i32;
-        (rect.x, rect.y - tb, rect.x + rect.width as i32, rect.y + rect.height as i32)
+        (
+            rect.x,
+            rect.y - tb,
+            rect.x + rect.width as i32,
+            rect.y + rect.height as i32,
+        )
     };
     let (tx0, ty0, tx1, ty1) = expanded(stack[pos].1);
     stack[pos + 1..]
@@ -3054,7 +3129,11 @@ fn surface_alpha_modifier(surface: &WlSurface) -> f32 {
 }
 
 fn with_alpha(color: [u8; 4], alpha: f32) -> [u8; 4] {
-    let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 1.0 };
+    let alpha = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     let value = (color[3] as f32 * alpha).round().clamp(0.0, 255.0) as u8;
     [color[0], color[1], color[2], value]
 }
@@ -3126,7 +3205,10 @@ fn render_stats_tick(u: &mut UdevData) {
             s.empty
         );
     }
-    *s = RenderStats { since: Some(now), ..RenderStats::default() };
+    *s = RenderStats {
+        since: Some(now),
+        ..RenderStats::default()
+    };
 }
 
 // (render_now, keep_pending): a deferred redraw must survive the in-flight
@@ -3193,9 +3275,7 @@ struct DockSegmentLayout {
 }
 
 fn dock_segment_layout(seg_w_in: usize, seg_h: usize) -> DockSegmentLayout {
-    let scale = (seg_w_in / 5)
-        .min(seg_h.saturating_sub(2) / 7)
-        .min(3);
+    let scale = (seg_w_in / 5).min(seg_h.saturating_sub(2) / 7).min(3);
     let glyph_width = 5 * scale;
     let glyph_height = 7 * scale;
     DockSegmentLayout {
@@ -3235,10 +3315,7 @@ fn preferred_mode_index(len: usize, is_preferred: impl Fn(usize) -> bool) -> Opt
 ///
 /// Reason for depth: hides the singleton rule behind one call so the DRM setup
 /// loop cannot accidentally bind twice.
-fn bind_wl_display_once<T: Copy>(
-    nodes: &[T],
-    mut bind: impl FnMut(T) -> bool,
-) -> Vec<T> {
+fn bind_wl_display_once<T: Copy>(nodes: &[T], mut bind: impl FnMut(T) -> bool) -> Vec<T> {
     let mut usable = Vec::with_capacity(nodes.len());
     let mut bound = false;
     for &node in nodes {
@@ -3270,11 +3347,7 @@ fn render_node_of(node: DrmNode) -> DrmNode {
         .unwrap_or(node)
 }
 
-fn choose_dmabuf_gpu(
-    scanout: Option<DrmNode>,
-    hw_accel: &[DrmNode],
-    fallback: DrmNode,
-) -> DrmNode {
+fn choose_dmabuf_gpu(scanout: Option<DrmNode>, hw_accel: &[DrmNode], fallback: DrmNode) -> DrmNode {
     scanout
         .or_else(|| hw_accel.first().copied())
         .unwrap_or(fallback)
@@ -3350,7 +3423,6 @@ fn parse_mods(mods: &[String]) -> ModifiersState {
     m
 }
 
-
 /// Return the first Lua keybind whose mods and keysym match the current event.
 /// Compares bind-relevant modifiers only (logo/ctrl/alt/shift), ignoring Caps/Num Lock.
 fn find_lua_keybind<'a>(
@@ -3386,15 +3458,20 @@ pub(crate) fn execute_action(
 ) -> FilterResult<()> {
     if let Some(key) = callback {
         if let Some(lua) = &state.lua
-            && let Err(err) = crate::lua_state::call_registry_callback(lua, key, arg) {
-                warn!("lua callback failed: {err}");
-            }
+            && let Err(err) = crate::lua_state::call_registry_callback(lua, key, arg)
+        {
+            warn!("lua callback failed: {err}");
+        }
         return FilterResult::Intercept(());
     }
     match action {
         "zoom_in" | "zoom_out" => {
             let level = state.touchpad.zoom.unwrap_or(1.);
-            let next = if action == "zoom_in" { level * 1.25 } else { level / 1.25 };
+            let next = if action == "zoom_in" {
+                level * 1.25
+            } else {
+                level / 1.25
+            };
             state.touchpad.zoom = Some(next.clamp(1., 100.));
             state.redraw_needed = true;
         }
@@ -3402,9 +3479,10 @@ pub(crate) fn execute_action(
         "spawn_fuzzel" => crate::spawn_on_socket("fuzzel", &[]),
         "close_window" => {
             if let Some(id) = state.wm.focused_id()
-                && let Some(toplevel) = crate::toplevel_for_window(state, id) {
-                    toplevel.send_close();
-                }
+                && let Some(toplevel) = crate::toplevel_for_window(state, id)
+            {
+                toplevel.send_close();
+            }
         }
         "switch_workspace" => {
             if let Some(ws) = arg {
@@ -3413,10 +3491,11 @@ pub(crate) fn execute_action(
         }
         "move_window_to_workspace" => {
             if let Some(ws) = arg
-                && let Some(id) = state.wm.focused_id() {
-                    state.wm.move_window_to_workspace(id, ws);
-                    crate::apply_layout(state);
-                }
+                && let Some(id) = state.wm.focused_id()
+            {
+                state.wm.move_window_to_workspace(id, ws);
+                crate::apply_layout(state);
+            }
         }
         "cycle_focus_prev" => {
             if state.wm.cycle_focus(-1) {
@@ -3517,8 +3596,15 @@ pub(crate) fn execute_action(
             }
         }
         "increase_master_ratio" | "decrease_master_ratio" => {
-            let step = arg.filter(|a| *a != 0).map(|a| a as f64 / 100.0).unwrap_or(0.05);
-            let delta = if action == "decrease_master_ratio" { -step.abs() } else { step.abs() };
+            let step = arg
+                .filter(|a| *a != 0)
+                .map(|a| a as f64 / 100.0)
+                .unwrap_or(0.05);
+            let delta = if action == "decrease_master_ratio" {
+                -step.abs()
+            } else {
+                step.abs()
+            };
             if state.wm.adjust_master_ratio(delta) {
                 crate::apply_layout(state);
             }
@@ -3558,8 +3644,15 @@ pub(crate) fn execute_action(
             state.wm.set_focused_preselect(axis);
         }
         "dwindle_split_increase" | "dwindle_split_decrease" => {
-            let step = arg.filter(|a| *a != 0).map(|a| a as f64 / 100.0).unwrap_or(0.05);
-            let delta = if action == "dwindle_split_decrease" { -step.abs() } else { step.abs() };
+            let step = arg
+                .filter(|a| *a != 0)
+                .map(|a| a as f64 / 100.0)
+                .unwrap_or(0.05);
+            let delta = if action == "dwindle_split_decrease" {
+                -step.abs()
+            } else {
+                step.abs()
+            };
             if state.wm.adjust_focused_split_share(delta) {
                 crate::apply_layout(state);
             }
@@ -3580,9 +3673,10 @@ pub(crate) fn execute_action(
         }
         "change_vt" => {
             if let Some(vt) = arg
-                && let Err(err) = state.udev.as_mut().unwrap().session.change_vt(vt) {
-                    warn!("failed to switch to vt {vt}: {err:?}");
-                }
+                && let Err(err) = state.udev.as_mut().unwrap().session.change_vt(vt)
+            {
+                warn!("failed to switch to vt {vt}: {err:?}");
+            }
         }
         _ => {
             warn!("unknown bind action: {action}");
@@ -3591,8 +3685,6 @@ pub(crate) fn execute_action(
     }
     FilterResult::Intercept(())
 }
-
-
 
 /// e29s02: configured swipe threshold, defaulting when unset or
 /// invalid (config load already rejects bad values; belt-and-braces
@@ -3621,7 +3713,14 @@ pub(crate) fn dispatch_resolved_gesture(state: &mut State, fingers: u32, kind: G
         _ => unreachable!(),
     };
     let mut run = crate::gesture::Run::begin(state, fingers, false, 0);
-    run.update(state, crate::gesture::Sample { dx, dy, ..Default::default() });
+    run.update(
+        state,
+        crate::gesture::Sample {
+            dx,
+            dy,
+            ..Default::default()
+        },
+    );
     run.finish(state, false, 1);
 }
 
@@ -3669,7 +3768,10 @@ fn builtin_shortcut(mods: &ModifiersState, raw_sym: u32) -> Option<lua_state::Ke
     }
 
     // VT switch: Ctrl+Alt+F1..F12 / XF86Switch_VT_1..12 (always on)
-    if ctrl && alt && !logo && !shift
+    if ctrl
+        && alt
+        && !logo
+        && !shift
         && (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&raw_sym)
     {
         let vt = (raw_sym - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
@@ -3707,7 +3809,11 @@ pub(crate) fn shortcuts_inhibited_for_focused_surface(state: &State) -> bool {
 // All keybinds are driven from Lua es.bind() calls in ~/.config/eswm/config.lua.
 // process_shortcut checks built-in always-on shortcuts first, then Lua keybinds;
 // anything not configured is forwarded to clients.
-pub(crate) fn process_shortcut(state: &mut State, mods: &ModifiersState, keysym: KeysymHandle) -> FilterResult<()> {
+pub(crate) fn process_shortcut(
+    state: &mut State,
+    mods: &ModifiersState,
+    keysym: KeysymHandle,
+) -> FilterResult<()> {
     crate::prune_dead_windows(state);
     let Some(raw_sym) = keysym.raw_latin_sym_or_raw_current_sym() else {
         return FilterResult::Forward;
@@ -3799,7 +3905,9 @@ fn update_resize_cursor(state: &mut State) {
     if state.session_locked {
         return;
     }
-    let Some(udev) = state.udev.as_ref() else { return };
+    let Some(udev) = state.udev.as_ref() else {
+        return;
+    };
     let pos = udev.pointer_location;
     let drag = udev.drag;
     let hovered = match drag {
@@ -3832,11 +3940,7 @@ fn update_resize_cursor(state: &mut State) {
                 .and_then(|id| state.wm.window(id))
                 .and_then(|w| {
                     let rects = state.wm.tiled_split_rects(w.output);
-                    wm::tiling_split_edge_at(
-                        &rects,
-                        (pos.x, pos.y),
-                        RESIZE_HANDLE_PADDING as f64,
-                    )
+                    wm::tiling_split_edge_at(&rects, (pos.x, pos.y), RESIZE_HANDLE_PADDING as f64)
                 });
             if let Some(split) = split {
                 Some(split_cursor_icon(split.axis))
@@ -3873,10 +3977,11 @@ fn update_resize_cursor(state: &mut State) {
             .unwrap_or_else(CursorImageStatus::default_named)
     });
     if let Some(udev) = state.udev.as_mut()
-        && udev.cursor_image != status {
-            udev.cursor_image = status;
-            state.redraw_needed = true;
-        }
+        && udev.cursor_image != status
+    {
+        udev.cursor_image = status;
+        state.redraw_needed = true;
+    }
 }
 
 /// A compositor-owned drag eats its initiating press and matching release.
@@ -3912,7 +4017,9 @@ fn layer_surface_under(
     let output_origin = output.current_location().to_f64();
     // `layers_on` yields map/insertion order; the newest layer sits on top.
     for layer in map.layers_on(band).rev() {
-        let Some(geom) = map.layer_geometry(layer) else { continue };
+        let Some(geom) = map.layer_geometry(layer) else {
+            continue;
+        };
         let rel = pos - output_origin - geom.loc.to_f64();
         if let Some((surface, loc)) = layer.surface_under(rel, WindowSurfaceType::ALL) {
             let origin = Point::from((
@@ -3965,18 +4072,49 @@ fn lock_surface_under(
                 .map(|o| Point::from((o.geometry.x as f64, o.geometry.y as f64)))
         })
         .unwrap_or(Point::from((0.0, 0.0)));
-    let (surface, loc) =
-        under_from_surface_tree(lock.wl_surface(), pos - origin, (0, 0), WindowSurfaceType::ALL)?;
+    let (surface, loc) = under_from_surface_tree(
+        lock.wl_surface(),
+        pos - origin,
+        (0, 0),
+        WindowSurfaceType::ALL,
+    )?;
     Some((
         surface,
         Point::from((origin.x + loc.x as f64, origin.y + loc.y as f64)),
     ))
 }
 
+// Rendering walks the whole tree. The browser's kids get a vote at click time too.
+fn client_tree_hit<T>(
+    root: T,
+    pos: Point<f64, Logical>,
+    origin: Point<f64, Logical>,
+    lookup: impl FnOnce(&T, Point<f64, Logical>) -> Option<(T, Point<i32, Logical>)>,
+) -> (T, Point<f64, Logical>) {
+    match lookup(&root, pos - origin) {
+        Some((surface, offset)) => (surface, origin + offset.to_f64()),
+        // Keep the existing geometry hit while renderer state is pending.
+        None => (root, origin),
+    }
+}
+
+fn popup_at(state: &State, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    let popup = state.popups.iter().rev().find(|popup| {
+        popup.surface.alive() && crate::rect_contains(popup.screen_rect, pos.x, pos.y)
+    })?;
+    Some((
+        popup.surface.wl_surface().clone(),
+        crate::popup_origin(popup.screen_rect, popup.xdg_offset),
+    ))
+}
+
 /// Recompute pointer (hover/drag) focus from `pos` and return the surface-local
 /// hit for `Pointer.motion`, or None when over empty space.
 /// If a popup has an active grab, all pointer events go to the popup surface.
-fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surface::WlSurface, Point<f64, Logical>)> {
+fn pointer_focus(
+    state: &mut State,
+    pos: Point<f64, Logical>,
+) -> Option<(wl_surface::WlSurface, Point<f64, Logical>)> {
     use smithay::wayland::selection::primary_selection::set_primary_focus;
 
     // e13s01: while locked the pointer belongs to the lock surface alone.
@@ -3989,40 +4127,33 @@ fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surf
         return lock_surface_under(state, pos);
     }
 
+    let target = |root, origin| {
+        client_tree_hit(root, pos, origin, |surface, local| {
+            under_from_surface_tree(surface, local, (0, 0), WindowSurfaceType::ALL)
+        })
+    };
     let focus = (|| {
         // Popup grab takes priority: route pointer input to the grabbed popup only
         // while the pointer is over it. Outside the popup we return None so the
         // motion does not leak into the surface underneath (the button handler
         // turns an outside press into a dismissal).
         if let Some(popup) = state.popup_grab.clone() {
-            let rect = crate::popup_screen_rect(state, &popup)?;
+            let data = state.popups.iter().find(|p| p.surface == popup)?;
+            let rect = data.screen_rect;
             if crate::rect_contains(rect, pos.x, pos.y) {
-                return Some((
+                return Some(target(
                     popup.wl_surface().clone(),
                     // smithay computes surface-local coords as `event.location - loc`,
-                    // so this must be the popup's screen origin.
-                    Point::from((rect.x as f64, rect.y as f64)),
+                    // so this must be the popup surface's origin (geometry rect
+                    // origin minus the client's window-geometry inset).
+                    crate::popup_origin(rect, data.xdg_offset),
                 ));
             }
             return None;
         }
 
-        // Non-grabbed popups (tooltips, some menus) still need pointer input:
-        // hit-test them topmost-first by their resolved screen rect.
-        // `mapped` tracks buffer commit (rendering); input uses geometry which is
-        // valid once the positioner resolves — browser extension popups often
-        // don't commit a buffer before showing, so requiring `mapped` made them
-        // invisible to clicks (they fell through to the window underneath).
-        for popup in state.popups.iter().rev() {
-            if !popup.surface.alive() {
-                continue;
-            }
-            if crate::rect_contains(popup.screen_rect, pos.x, pos.y) {
-                return Some((
-                    popup.surface.wl_surface().clone(),
-                    Point::from((popup.screen_rect.x as f64, popup.screen_rect.y as f64)),
-                ));
-            }
+        if let Some((root, origin)) = popup_at(state, pos) {
+            return Some(target(root, origin));
         }
 
         crate::prune_dead_windows(state);
@@ -4068,7 +4199,7 @@ fn pointer_focus(state: &mut State, pos: Point<f64, Logical>) -> Option<(wl_surf
             udev.pointer_focus = Some(id);
         }
         let toplevel = crate::toplevel_for_window(state, id)?;
-        Some((toplevel.wl_surface().clone(), origin))
+        Some(target(toplevel.wl_surface().clone(), origin))
     })();
 
     // e06s04t2: primary selection follows pointer focus (client under pointer).
@@ -4371,21 +4502,36 @@ fn drag_update(state: &mut State, pos: Point<f64, Logical>) -> Option<wm::Window
         let dec = state.decoration.borrow();
         (dec.min_window_width.max(1), dec.min_window_height.max(1))
     };
-    let mut maximum = (u32::MAX,u32::MAX);
-    if let Some(tl)=crate::toplevel_for_window(state,drag.window) {
-        let limits=smithay::wayland::compositor::with_states(tl.wl_surface(), |s| *s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current());
-        if limits.min_size.w>0 { min_w=limits.min_size.w as u32; }
-        if limits.min_size.h>0 { min_h=limits.min_size.h as u32; }
-        if limits.max_size.w>0 { maximum.0=limits.max_size.w as u32; min_w=min_w.min(maximum.0); }
-        if limits.max_size.h>0 { maximum.1=limits.max_size.h as u32; min_h=min_h.min(maximum.1); }
+    let mut maximum = (u32::MAX, u32::MAX);
+    if let Some(tl) = crate::toplevel_for_window(state, drag.window) {
+        let limits = smithay::wayland::compositor::with_states(tl.wl_surface(), |s| {
+            *s.cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>()
+                .current()
+        });
+        if limits.min_size.w > 0 {
+            min_w = limits.min_size.w as u32;
+        }
+        if limits.min_size.h > 0 {
+            min_h = limits.min_size.h as u32;
+        }
+        if limits.max_size.w > 0 {
+            maximum.0 = limits.max_size.w as u32;
+            min_w = min_w.min(maximum.0);
+        }
+        if limits.max_size.h > 0 {
+            maximum.1 = limits.max_size.h as u32;
+            min_h = min_h.min(maximum.1);
+        }
     }
     let mut rect = drag_rect_if_armed(drag, pos, (min_w, min_h), maximum, DRAG_THRESHOLD)?;
     // Crossed the threshold: latch it so later motion keeps tracking even if
     // the pointer wobbles back inside the dead zone.
     if !drag.armed
-        && let Some(d) = state.udev.as_mut().and_then(|u| u.drag.as_mut()) {
-            d.armed = true;
-        }
+        && let Some(d) = state.udev.as_mut().and_then(|u| u.drag.as_mut())
+    {
+        d.armed = true;
+    }
     // Keep the window on its output: an unbounded drag could wrap the i32
     // geometry used by hit-testing and leave the window unclickable.
     if let Some(geometry) = state
@@ -4394,12 +4540,14 @@ fn drag_update(state: &mut State, pos: Point<f64, Logical>) -> Option<wm::Window
         .and_then(|window| state.wm.output(window.output))
         .map(|output| output.geometry)
     {
-        rect.x = rect
-            .x
-            .clamp(geometry.x, (geometry.x + geometry.width as i32 - min_w as i32).max(geometry.x));
-        rect.y = rect
-            .y
-            .clamp(geometry.y, (geometry.y + geometry.height as i32 - min_h as i32).max(geometry.y));
+        rect.x = rect.x.clamp(
+            geometry.x,
+            (geometry.x + geometry.width as i32 - min_w as i32).max(geometry.x),
+        );
+        rect.y = rect.y.clamp(
+            geometry.y,
+            (geometry.y + geometry.height as i32 - min_h as i32).max(geometry.y),
+        );
         rect.width = rect.width.clamp(min_w, geometry.width.max(min_w));
         rect.height = rect.height.clamp(min_h, geometry.height.max(min_h));
     }
@@ -4449,12 +4597,15 @@ impl State {
             return;
         };
         let timer = Timer::from_duration(Duration::from_millis(16));
-        if handle.insert_source(timer, |_, _, state: &mut State| {
-            if state.image_capture_state.window_pending() {
-                state.redraw_needed = true;
-            }
-            TimeoutAction::Drop
-        }).is_err() {
+        if handle
+            .insert_source(timer, |_, _, state: &mut State| {
+                if state.image_capture_state.window_pending() {
+                    state.redraw_needed = true;
+                }
+                TimeoutAction::Drop
+            })
+            .is_err()
+        {
             self.redraw_needed = true;
         }
     }
@@ -4587,11 +4738,12 @@ impl State {
                 // the compositor while a game holds the pointer.
                 if let Some(locked_surface) = self.locked_pointer_surface.clone() {
                     let pointer = self.seat.get_pointer().unwrap();
-                    let still_locked = smithay::wayland::pointer_constraints::with_pointer_constraint(
-                        &locked_surface,
-                        &pointer,
-                        |constraint| constraint.is_some_and(|c| c.is_active()),
-                    );
+                    let still_locked =
+                        smithay::wayland::pointer_constraints::with_pointer_constraint(
+                            &locked_surface,
+                            &pointer,
+                            |constraint| constraint.is_some_and(|c| c.is_active()),
+                        );
                     if still_locked {
                         let warp = self
                             .locked_warp_point
@@ -4623,7 +4775,8 @@ impl State {
                 let (x, y) = wm::clamp_point_to_bounds(bounds, (moved.x, moved.y));
                 let mut pointer_location = Point::<f64, Logical>::from((x, y));
                 self.udev.as_mut().unwrap().pointer_location = pointer_location;
-                self.wm.sync_pointer_output((pointer_location.x, pointer_location.y));
+                self.wm
+                    .sync_pointer_output((pointer_location.x, pointer_location.y));
                 drag_update(self, pointer_location);
                 update_resize_cursor(self);
                 self.redraw_needed = true;
@@ -4657,17 +4810,21 @@ impl State {
                             let constraint = constraint?;
                             match &*constraint {
                                 PointerConstraint::Locked(_) => Some(ConstraintProbe::Locked),
-                                PointerConstraint::Confined(confined) => Some(
-                                    ConstraintProbe::Confined(
+                                PointerConstraint::Confined(confined) => {
+                                    Some(ConstraintProbe::Confined(
                                         confined.region().and_then(crate::constraint_region_bbox),
-                                    ),
-                                ),
+                                    ))
+                                }
                             }
                         },
                     );
                     match probe {
                         Some(ConstraintProbe::Locked)
-                            if self.seat.get_keyboard().and_then(|k| k.current_focus()).as_ref()
+                            if self
+                                .seat
+                                .get_keyboard()
+                                .and_then(|k| k.current_focus())
+                                .as_ref()
                                 != Some(focus_surface) => {}
                         Some(ConstraintProbe::Locked) => {
                             smithay::wayland::pointer_constraints::with_pointer_constraint(
@@ -4684,9 +4841,7 @@ impl State {
                                     focus_surface,
                                     &pointer,
                                     |constraint| {
-                                        constraint.and_then(|c| {
-                                            Self::local_warp_target(&c)
-                                        })
+                                        constraint.and_then(|c| Self::local_warp_target(&c))
                                     },
                                 )
                                 .map(|p| self.surface_to_screen_point(focus_surface, p));
@@ -4803,7 +4958,9 @@ impl State {
             InputEvent::PointerButton { event, .. } => {
                 let button = event.button_code();
                 let button_state =
-                    smithay::reexports::wayland_server::protocol::wl_pointer::ButtonState::from(event.state());
+                    smithay::reexports::wayland_server::protocol::wl_pointer::ButtonState::from(
+                        event.state(),
+                    );
                 crate::prune_dead_windows(self);
                 // Whether this button belongs to a compositor drag and must not
                 // be delivered to any client surface. Early-return paths (popups,
@@ -4820,6 +4977,8 @@ impl State {
                     // still since the layout/workspace under it changed.
                     let serial = SCOUNTER.next_serial();
                     let focus = pointer_focus(self, location);
+                    // A non-grabbing menu must also bypass the underlying frame and dock.
+                    let popup_click = self.popup_grab.is_none() && popup_at(self, location).is_some();
                     // A press on an Overlay/Top layer (bar, launcher, OSD) belongs
                     // to that surface, not to whatever window it happens to cover.
                     // Without this the click-to-focus path below stole focus from
@@ -4847,7 +5006,7 @@ impl State {
                     // lock client — no titlebar buttons, dock, Super+drag or
                     // click-to-focus behind the curtain. The lock screen is
                     // not a suggestion box.
-                    if self.session_locked {
+                    if self.session_locked || popup_click {
                         let pointer = self.seat.get_pointer().unwrap();
                         pointer.button(
                             self,
@@ -5150,12 +5309,13 @@ impl State {
                 }
             }
             InputEvent::PointerAxis { event, .. } => {
-                let horizontal_amount = event
-                    .amount(input::Axis::Horizontal)
-                    .unwrap_or_else(|| event.amount_v120(input::Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.);
-                let vertical_amount = event
-                    .amount(input::Axis::Vertical)
-                    .unwrap_or_else(|| event.amount_v120(input::Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.);
+                let horizontal_amount =
+                    event.amount(input::Axis::Horizontal).unwrap_or_else(|| {
+                        event.amount_v120(input::Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.
+                    });
+                let vertical_amount = event.amount(input::Axis::Vertical).unwrap_or_else(|| {
+                    event.amount_v120(input::Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.
+                });
                 let horizontal_discrete = event.amount_v120(input::Axis::Horizontal);
                 let vertical_discrete = event.amount_v120(input::Axis::Vertical);
 
@@ -5243,16 +5403,36 @@ impl State {
             }
             InputEvent::GestureSwipeUpdate { event, .. } => {
                 let (dx, dy) = (event.delta_x(), event.delta_y());
-                let Some(mut run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let Some(mut run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {
+                    return;
+                };
                 let pending = run.consumed();
-                run.update(self, crate::gesture::Sample { dx, dy, scale: 1., rotation: 0., time: event.time_msec() });
+                run.update(
+                    self,
+                    crate::gesture::Sample {
+                        dx,
+                        dy,
+                        scale: 1.,
+                        rotation: 0.,
+                        time: event.time_msec(),
+                    },
+                );
                 let consumed = run.consumed();
                 if pending && !consumed {
-                    self.seat.get_pointer().unwrap().gesture_swipe_begin(self, &GestureSwipeBeginEvent {
-                        serial: SCOUNTER.next_serial(), time: run.start, fingers: run.fingers(),
-                    });
+                    self.seat.get_pointer().unwrap().gesture_swipe_begin(
+                        self,
+                        &GestureSwipeBeginEvent {
+                            serial: SCOUNTER.next_serial(),
+                            time: run.start,
+                            fingers: run.fingers(),
+                        },
+                    );
                 }
-                let delta = if pending { (run.pending.dx, run.pending.dy) } else { (dx, dy) };
+                let delta = if pending {
+                    (run.pending.dx, run.pending.dy)
+                } else {
+                    (dx, dy)
+                };
                 self.udev.as_mut().unwrap().gesture = Some(run);
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
@@ -5267,7 +5447,9 @@ impl State {
             }
             InputEvent::GestureSwipeEnd { event, .. } => {
                 let cancelled = event.cancelled();
-                let Some(run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let Some(run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {
+                    return;
+                };
                 let consumed = run.consumed();
                 run.finish(self, cancelled, event.time_msec());
                 if !consumed {
@@ -5305,17 +5487,41 @@ impl State {
             InputEvent::GesturePinchUpdate { event, .. } => {
                 let (dx, dy) = (event.delta_x(), event.delta_y());
                 let scale = event.scale();
-                let Some(mut run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let Some(mut run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {
+                    return;
+                };
                 let pending = run.consumed();
-                run.update(self, crate::gesture::Sample { dx, dy, scale, rotation: event.rotation(), time: event.time_msec() });
+                run.update(
+                    self,
+                    crate::gesture::Sample {
+                        dx,
+                        dy,
+                        scale,
+                        rotation: event.rotation(),
+                        time: event.time_msec(),
+                    },
+                );
                 let consumed = run.consumed();
                 if pending && !consumed {
-                    self.seat.get_pointer().unwrap().gesture_pinch_begin(self, &GesturePinchBeginEvent {
-                        serial: SCOUNTER.next_serial(), time: run.start, fingers: run.fingers(),
-                    });
+                    self.seat.get_pointer().unwrap().gesture_pinch_begin(
+                        self,
+                        &GesturePinchBeginEvent {
+                            serial: SCOUNTER.next_serial(),
+                            time: run.start,
+                            fingers: run.fingers(),
+                        },
+                    );
                 }
-                let delta = if pending { (run.pending.dx, run.pending.dy) } else { (dx, dy) };
-                let rotation = if pending { run.pending.rotation } else { event.rotation() };
+                let delta = if pending {
+                    (run.pending.dx, run.pending.dy)
+                } else {
+                    (dx, dy)
+                };
+                let rotation = if pending {
+                    run.pending.rotation
+                } else {
+                    event.rotation()
+                };
                 self.udev.as_mut().unwrap().gesture = Some(run);
                 if !consumed {
                     let pointer = self.seat.get_pointer().unwrap();
@@ -5332,7 +5538,9 @@ impl State {
             }
             InputEvent::GesturePinchEnd { event, .. } => {
                 let cancelled = event.cancelled();
-                let Some(run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {return};
+                let Some(run) = self.udev.as_mut().and_then(|u| u.gesture.take()) else {
+                    return;
+                };
                 let consumed = run.consumed();
                 run.finish(self, cancelled, event.time_msec());
                 if !consumed {
@@ -5384,9 +5592,12 @@ impl State {
     /// Pointer travel area is the union of actual output rects. Summing widths
     /// treated two side-by-side monitors as one very wide, very short screen.
     fn screen_bounds(&self) -> wm::Rect {
-        self.wm
-            .outputs_bounds()
-            .unwrap_or(wm::Rect { x: 0, y: 0, width: 1, height: 1 })
+        self.wm.outputs_bounds().unwrap_or(wm::Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        })
     }
 
     fn device_added(&mut self, node: DrmNode, path: &Path) -> Result<(), DeviceAddError> {
@@ -5407,7 +5618,8 @@ impl State {
         // reintroduce a double release at drop. — DRM-RESTORE-PERMISSION
         let drm_master = smithay::reexports::drm::Device::acquire_master_lock(&fd).is_ok();
 
-        let (drm, notifier) = DrmDevice::new(fd.clone(), true).map_err(DeviceAddError::DrmDevice)?;
+        let (drm, notifier) =
+            DrmDevice::new(fd.clone(), true).map_err(DeviceAddError::DrmDevice)?;
         let gbm = GbmDevice::new(fd).map_err(DeviceAddError::GbmDevice)?;
 
         let registration_token = self
@@ -5426,13 +5638,18 @@ impl State {
 
         let mut try_initialize_gpu = || {
             let display = unsafe { EGLDisplay::new(gbm.clone()).map_err(DeviceAddError::AddNode)? };
-            let egl_device = EGLDevice::device_for_display(&display).map_err(DeviceAddError::AddNode)?;
+            let egl_device =
+                EGLDevice::device_for_display(&display).map_err(DeviceAddError::AddNode)?;
 
             if egl_device.is_software() {
                 return Err(DeviceAddError::NoRenderNode);
             }
 
-            let render_node = egl_device.try_get_render_node().ok().flatten().unwrap_or(node);
+            let render_node = egl_device
+                .try_get_render_node()
+                .ok()
+                .flatten()
+                .unwrap_or(node);
             self.udev
                 .as_mut()
                 .unwrap()
@@ -5461,7 +5678,12 @@ impl State {
 
         let allocator = render_node
             .is_some()
-            .then(|| GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT))
+            .then(|| {
+                GbmAllocator::new(
+                    gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                )
+            })
             .or_else(|| {
                 let primary = self.udev.as_ref().unwrap().primary_gpu;
                 self.udev
@@ -5533,7 +5755,12 @@ impl State {
         Ok(())
     }
 
-    fn connector_connected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
+    fn connector_connected(
+        &mut self,
+        node: DrmNode,
+        connector: connector::Info,
+        crtc: crtc::Handle,
+    ) {
         let primary_gpu = self.udev.as_ref().unwrap().primary_gpu;
         let udev = self.udev.as_mut().unwrap();
         let device = match udev.backends.get_mut(&node) {
@@ -5542,12 +5769,20 @@ impl State {
         };
 
         let render_node = device.render_node.unwrap_or(primary_gpu);
-        let output_name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
+        let output_name = format!(
+            "{}-{}",
+            connector.interface().as_str(),
+            connector.interface_id()
+        );
         // e08s01t5: keep a dead GPU from taking down the whole compositor.
         let mut renderer = match udev.gpus.single_renderer(&render_node) {
             Ok(renderer) => renderer,
             Err(err) => {
-                warn!(?err, ?render_node, "renderer unavailable, skipping connector {output_name}");
+                warn!(
+                    ?err,
+                    ?render_node,
+                    "renderer unavailable, skipping connector {output_name}"
+                );
                 return;
             }
         };
@@ -5576,7 +5811,7 @@ impl State {
             return;
         }
 
-                                let edid_data = drm_device
+        let edid_data = drm_device
             .get_properties(connector.handle())
             .ok()
             .and_then(|props| {
@@ -5593,8 +5828,10 @@ impl State {
         let (make, model) = edid_data.as_deref().map_or_else(
             || ("Unknown".into(), "Unknown".into()),
             |edid| {
-                let make = crate::edid::edid_manufacturer_name(edid).unwrap_or_else(|| "Unknown".into());
-                let model = crate::edid::edid_monitor_name(edid).unwrap_or_else(|| "Unknown".into());
+                let make =
+                    crate::edid::edid_manufacturer_name(edid).unwrap_or_else(|| "Unknown".into());
+                let model =
+                    crate::edid::edid_monitor_name(edid).unwrap_or_else(|| "Unknown".into());
                 (make, model)
             },
         );
@@ -5602,7 +5839,9 @@ impl State {
         // e08s01t4: a connector with no modes cannot drive an output. Skip it
         // with a clear warning instead of panicking on `modes()[0]`.
         let mode_id = match preferred_mode_index(connector.modes().len(), |i| {
-            connector.modes()[i].mode_type().contains(ModeTypeFlags::PREFERRED)
+            connector.modes()[i]
+                .mode_type()
+                .contains(ModeTypeFlags::PREFERRED)
         }) {
             Some(id) => id,
             None => {
@@ -5629,11 +5868,7 @@ impl State {
         output.set_preferred(wl_mode);
         // e08s03t5: apply the configured per-output scale before the first
         // frame; Scale::Fractional is what wl_output/fractional clients see.
-        let scale = self
-            .input_config
-            .lock()
-            .unwrap()
-            .output_scale(&output_name);
+        let scale = self.input_config.lock().unwrap().output_scale(&output_name);
         let (x, y) = resolve_output_position(&self.decoration.borrow(), &self.wm, &output_name);
         output.change_current_state(Some(wl_mode), None, scale, Some((x, y).into()));
 
@@ -5679,8 +5914,7 @@ impl State {
                 Some(device.drm_output_manager.device().planes(&crtc).unwrap()),
                 &mut renderer,
                 &DrmOutputRenderElements::default(),
-            )
-        {
+            ) {
             Ok(drm_output) => drm_output,
             Err(err) => {
                 warn!("failed to initialize drm output: {err:?}");
@@ -5717,7 +5951,9 @@ impl State {
     pub(crate) fn apply_configured_output_positions(&mut self) {
         let configured: Vec<(String, i32, i32)> = {
             let decoration = self.decoration.borrow();
-            let Some(udev) = self.udev.as_ref() else { return };
+            let Some(udev) = self.udev.as_ref() else {
+                return;
+            };
             udev.backends
                 .values()
                 .flat_map(|backend| backend.surfaces.values())
@@ -5729,7 +5965,9 @@ impl State {
         };
         let mut moved = Vec::new();
         for (name, x, y) in configured {
-            let Some(udev) = self.udev.as_ref() else { return };
+            let Some(udev) = self.udev.as_ref() else {
+                return;
+            };
             for surface in udev.backends.values().flat_map(|b| b.surfaces.values()) {
                 if surface.output.name() != name {
                     continue;
@@ -5751,7 +5989,11 @@ impl State {
             self.wm.set_output_geometry(id, geometry);
         }
         if self.wm.focused_output_id().is_some() {
-            let ids = self.wm.outputs().map(|output| output.id).collect::<Vec<_>>();
+            let ids = self
+                .wm
+                .outputs()
+                .map(|output| output.id)
+                .collect::<Vec<_>>();
             self.wm.arrange_outputs(ids);
             crate::apply_layout(self);
         }
@@ -5799,7 +6041,9 @@ impl State {
     /// env vars) stay untouched — defaults should not pick fights
     /// with the environment.
     pub(crate) fn apply_keyboard_config(&mut self) {
-        let Some(keyboard) = self.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
         let config = self.input_config.lock().unwrap().clone();
         let settings = crate::lua_state::resolve_keyboard(&config);
         keyboard.change_repeat_info(settings.repeat_rate, settings.repeat_delay);
@@ -5876,10 +6120,7 @@ impl State {
     ) -> Option<(GlesTexture, f32, Option<GlesTexture>)> {
         let mut key = crate::backdrop::BackdropKey::default();
         for t in placed.iter().filter(|t| below_ids.contains(&t.3)) {
-            let commit = wm
-                .window(t.3)
-                .map(|w| w.surface_commit_seq)
-                .unwrap_or(0);
+            let commit = wm.window(t.3).map(|w| w.surface_commit_seq).unwrap_or(0);
             key.windows
                 .push((t.3, commit, t.1, t.2, t.5.width as i32, t.5.height as i32));
         }
@@ -5894,8 +6135,14 @@ impl State {
             ));
         }
         let entry = backdrops.entry(id).or_default();
-        if entry.texture.is_none() || entry.radius != backdrop_blur || entry.size != out_size
-            || (entry.key != key && backdrop_refresh_due(entry.last_refresh, Instant::now()))
+        if entry.texture.is_none()
+            || entry.radius != backdrop_blur
+            || entry.size != out_size
+            || (entry.key != key
+                && backdrop_refresh_allowed(
+                    backdrop_refresh_due(entry.last_refresh, Instant::now()),
+                    wm.presence_animations_going(),
+                ))
         {
             let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> = Vec::new();
             for t in placed.iter().filter(|t| below_ids.contains(&t.3)) {
@@ -5918,7 +6165,10 @@ impl State {
                         (loc.x as f64 * deco_scale).round() as i32,
                         (loc.y as f64 * deco_scale).round() as i32,
                     )),
-                    Scale { x: deco_scale, y: deco_scale },
+                    Scale {
+                        x: deco_scale,
+                        y: deco_scale,
+                    },
                 ));
             }
             entry.last_refresh = Some(Instant::now());
@@ -5933,8 +6183,12 @@ impl State {
             entry.radius = backdrop_blur;
             entry.blur_texture = entry.texture.clone().and_then(|snap| {
                 crate::backdrop::window_blur(
-                    renderer, snap, &mut entry.levels,
-                    &mut entry.blur_texture, entry.size, backdrop_blur,
+                    renderer,
+                    snap,
+                    &mut entry.levels,
+                    &mut entry.blur_texture,
+                    entry.size,
+                    backdrop_blur,
                 )
             });
             entry.blurred_key = key.clone();
@@ -5965,7 +6219,9 @@ impl State {
             Size<i32, Physical>,
         )> = Vec::new();
         {
-            let Some(udev) = self.udev.as_ref() else { return };
+            let Some(udev) = self.udev.as_ref() else {
+                return;
+            };
             let config = self.input_config.lock().unwrap();
             for backend in udev.backends.values() {
                 for surface in backend.surfaces.values() {
@@ -6015,9 +6271,7 @@ impl State {
                     .wm
                     .window(id)
                     .is_some_and(|window| window.output == output_id);
-                if on_output
-                    && let Some(toplevel) = crate::toplevel_for_window(self, id)
-                {
+                if on_output && let Some(toplevel) = crate::toplevel_for_window(self, id) {
                     let surface = toplevel.wl_surface().clone();
                     smithay::wayland::compositor::with_states(&surface, |states| {
                         if let Some(data) = states
@@ -6035,13 +6289,22 @@ impl State {
         }
     }
 
-    fn connector_disconnected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
+    fn connector_disconnected(
+        &mut self,
+        node: DrmNode,
+        connector: connector::Info,
+        crtc: crtc::Handle,
+    ) {
         if let Some(device) = self.udev.as_mut().unwrap().backends.get_mut(&node) {
             device.surfaces.remove(&crtc);
         }
         // Drop the WM output too, otherwise its windows stay on a dead output and
         // become unreachable (no hit-test, no focus, never rendered).
-        let output_name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
+        let output_name = format!(
+            "{}-{}",
+            connector.interface().as_str(),
+            connector.interface_id()
+        );
         if let Some(output) = self.wm.output_id_by_name(&output_name) {
             // Drop the stale smithay handle before the WM id disappears;
             // otherwise layer maps keep pointing at a monitor that left town.
@@ -6086,15 +6349,16 @@ impl State {
     }
 
     fn device_removed(&mut self, node: DrmNode) {
-        let crtcs: Vec<_> = if let Some(device) = self.udev.as_mut().unwrap().backends.get_mut(&node) {
-            device
-                .drm_scanner
-                .crtcs()
-                .map(|(info, crtc)| (info.clone(), crtc))
-                .collect()
-        } else {
-            return;
-        };
+        let crtcs: Vec<_> =
+            if let Some(device) = self.udev.as_mut().unwrap().backends.get_mut(&node) {
+                device
+                    .drm_scanner
+                    .crtcs()
+                    .map(|(info, crtc)| (info.clone(), crtc))
+                    .collect()
+            } else {
+                return;
+            };
 
         for (connector, crtc) in crtcs {
             self.connector_disconnected(node, connector, crtc);
@@ -6102,7 +6366,12 @@ impl State {
 
         if let Some(backend_data) = self.udev.as_mut().unwrap().backends.remove(&node) {
             if let Some(render_node) = backend_data.render_node {
-                self.udev.as_mut().unwrap().gpus.as_mut().remove_node(&render_node);
+                self.udev
+                    .as_mut()
+                    .unwrap()
+                    .gpus
+                    .as_mut()
+                    .remove_node(&render_node);
             }
             self.handle
                 .as_ref()
@@ -6113,7 +6382,12 @@ impl State {
         }
     }
 
-    fn frame_finish(&mut self, dev_id: DrmNode, crtc: crtc::Handle, metadata: &mut Option<DrmEventMetadata>) {
+    fn frame_finish(
+        &mut self,
+        dev_id: DrmNode,
+        crtc: crtc::Handle,
+        metadata: &mut Option<DrmEventMetadata>,
+    ) {
         let device_backend = match self.udev.as_mut().unwrap().backends.get_mut(&dev_id) {
             Some(backend) => backend,
             None => {
@@ -6122,17 +6396,25 @@ impl State {
             }
         };
 
-        let (last_presentation_time, timer_token, flip_ms) = if let Some(surface) = device_backend.surfaces.get_mut(&crtc) {
-            // The vblank landed: this crtc is free to accept another frame.
-            surface.frame_in_flight = false;
-            // If the flip itself was slow, no amount of render-loop tuning
-            // helps: the kernel/GPU is the one holding the picture hostage.
-            let flip_ms = surface.queued_at.take().map(|queued| flip_latency_ms(queued, Instant::now()));
-            (surface.last_presentation_time, surface.vblank_throttle_timer, flip_ms)
-        } else {
-            error!("trying to finish frame on non-existent crtc {crtc:?}");
-            return;
-        };
+        let (last_presentation_time, timer_token, flip_ms) =
+            if let Some(surface) = device_backend.surfaces.get_mut(&crtc) {
+                // The vblank landed: this crtc is free to accept another frame.
+                surface.frame_in_flight = false;
+                // If the flip itself was slow, no amount of render-loop tuning
+                // helps: the kernel/GPU is the one holding the picture hostage.
+                let flip_ms = surface
+                    .queued_at
+                    .take()
+                    .map(|queued| flip_latency_ms(queued, Instant::now()));
+                (
+                    surface.last_presentation_time,
+                    surface.vblank_throttle_timer,
+                    flip_ms,
+                )
+            } else {
+                error!("trying to finish frame on non-existent crtc {crtc:?}");
+                return;
+            };
 
         if let Some(timer_token) = timer_token {
             self.handle.as_ref().unwrap().clone().remove(timer_token);
@@ -6171,52 +6453,55 @@ impl State {
             DrmEventTime::Realtime(_) => None,
         });
 
-        let seq = metadata.as_ref().map(|metadata| metadata.sequence).unwrap_or(0);
+        let seq = metadata
+            .as_ref()
+            .map(|metadata| metadata.sequence)
+            .unwrap_or(0);
 
         let clock = tp.unwrap_or(Duration::from_millis(now(self) as u64));
 
-        let vblank_remaining_time = last_presentation_time.map(|last| {
-            frame_duration.saturating_sub(clock.saturating_sub(last))
-        });
+        let vblank_remaining_time = last_presentation_time
+            .map(|last| frame_duration.saturating_sub(clock.saturating_sub(last)));
 
         if let Some(vblank_remaining_time) = vblank_remaining_time
-            && vblank_remaining_time > frame_duration / 2 {
-                static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-                WARN_ONCE.call_once(|| {
-                    warn!("display running faster than expected, throttling vblanks");
-                });
-                let throttled_time = tp
-                    .map(|tp| tp.saturating_add(vblank_remaining_time))
-                    .unwrap_or(Duration::ZERO);
-                let throttled_metadata = DrmEventMetadata {
-                    sequence: seq,
-                    time: DrmEventTime::Monotonic(throttled_time),
-                };
-                let timer_token = self
-                    .handle
-                    .as_ref()
-                    .unwrap()
-                    .clone()
-                    .insert_source(
-                        Timer::from_duration(vblank_remaining_time),
-                        move |_, _, data: &mut State| {
-                            data.frame_finish(dev_id, crtc, &mut Some(throttled_metadata));
-                            TimeoutAction::Drop
-                        },
-                    )
-                    .expect("failed to register vblank throttle timer");
-                if let Some(surface) = self
-                    .udev
-                    .as_mut()
-                    .unwrap()
-                    .backends
-                    .get_mut(&dev_id)
-                    .and_then(|b| b.surfaces.get_mut(&crtc))
-                {
-                    surface.vblank_throttle_timer = Some(timer_token);
-                }
-                return;
+            && vblank_remaining_time > frame_duration / 2
+        {
+            static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+            WARN_ONCE.call_once(|| {
+                warn!("display running faster than expected, throttling vblanks");
+            });
+            let throttled_time = tp
+                .map(|tp| tp.saturating_add(vblank_remaining_time))
+                .unwrap_or(Duration::ZERO);
+            let throttled_metadata = DrmEventMetadata {
+                sequence: seq,
+                time: DrmEventTime::Monotonic(throttled_time),
+            };
+            let timer_token = self
+                .handle
+                .as_ref()
+                .unwrap()
+                .clone()
+                .insert_source(
+                    Timer::from_duration(vblank_remaining_time),
+                    move |_, _, data: &mut State| {
+                        data.frame_finish(dev_id, crtc, &mut Some(throttled_metadata));
+                        TimeoutAction::Drop
+                    },
+                )
+                .expect("failed to register vblank throttle timer");
+            if let Some(surface) = self
+                .udev
+                .as_mut()
+                .unwrap()
+                .backends
+                .get_mut(&dev_id)
+                .and_then(|b| b.surfaces.get_mut(&crtc))
+            {
+                surface.vblank_throttle_timer = Some(timer_token);
             }
+            return;
+        }
 
         if let Some(surface) = self
             .udev
@@ -6236,14 +6521,23 @@ impl State {
             .backends
             .get_mut(&dev_id)
             .and_then(|b| b.surfaces.get_mut(&crtc))
-            .map(|surface| surface.drm_output.frame_submitted().map_err(Into::<SwapBuffersError>::into));
+            .map(|surface| {
+                surface
+                    .drm_output
+                    .frame_submitted()
+                    .map_err(Into::<SwapBuffersError>::into)
+            });
 
         let schedule_render = match submit_result {
             Some(Ok(user_data)) => {
                 if let Some(mut feedback) = user_data.flatten() {
                     let clock = Time::<smithay::utils::Monotonic>::from(clock);
-                    feedback.presented(clock, Refresh::fixed(frame_duration), seq as u64,
-                        wp_presentation_feedback::Kind::Vsync);
+                    feedback.presented(
+                        clock,
+                        Refresh::fixed(frame_duration),
+                        seq as u64,
+                        wp_presentation_feedback::Kind::Vsync,
+                    );
                 }
                 true
             }
@@ -6252,7 +6546,10 @@ impl State {
                 match err {
                     SwapBuffersError::AlreadySwapped => true,
                     SwapBuffersError::TemporaryFailure(err)
-                        if matches!(err.downcast_ref::<DrmError>(), Some(&DrmError::DeviceInactive)) =>
+                        if matches!(
+                            err.downcast_ref::<DrmError>(),
+                            Some(&DrmError::DeviceInactive)
+                        ) =>
                     {
                         // session was deactivated; resumed via session notifier
                         false
@@ -6292,24 +6589,21 @@ impl State {
                 .as_ref()
                 .unwrap()
                 .clone()
-                .insert_source(
-                    timer,
-                    move |_, _, data: &mut State| {
-                        if render_timer_delay(data.redraw_needed, frame_duration).is_none() {
-                            return TimeoutAction::Drop;
-                        }
-                        // Only consume the request once the frame actually hit the
-                        // scanout; a deferred paint must stay queued.
-                        if data.render(dev_id, Some(crtc), next_frame_target.as_millis() as u32) {
-                            data.redraw_needed = false;
-                        } else if data.animations_going() {
-                            // No page flip was queued (e.g. empty workspace with
-                            // incoming windows still offscreen); keep ticking.
-                            return TimeoutAction::ToDuration(frame_duration);
-                        }
-                        TimeoutAction::Drop
-                    },
-                )
+                .insert_source(timer, move |_, _, data: &mut State| {
+                    if render_timer_delay(data.redraw_needed, frame_duration).is_none() {
+                        return TimeoutAction::Drop;
+                    }
+                    // Only consume the request once the frame actually hit the
+                    // scanout; a deferred paint must stay queued.
+                    if data.render(dev_id, Some(crtc), next_frame_target.as_millis() as u32) {
+                        data.redraw_needed = false;
+                    } else if data.animations_going() {
+                        // No page flip was queued (e.g. empty workspace with
+                        // incoming windows still offscreen); keep ticking.
+                        return TimeoutAction::ToDuration(frame_duration);
+                    }
+                    TimeoutAction::Drop
+                })
                 .expect("failed to schedule frame timer");
         }
     }
@@ -6349,8 +6643,7 @@ impl State {
         self.prune_close_snapshots(Instant::now());
         if let Some(udev) = self.udev.as_ref() {
             udev.cached_window_textures.borrow_mut().retain(|id, _| {
-                self.wm.window(*id).is_some()
-                    || self.close_snapshots.iter().any(|s| s.id == *id)
+                self.wm.window(*id).is_some() || self.close_snapshots.iter().any(|s| s.id == *id)
             });
         }
         // The snake cannot eat its own tail: one flip in flight per crtc.
@@ -6394,14 +6687,26 @@ impl State {
             udev.dmabuf_probe.retain_live(&live);
         }
         tracing::debug!("render frame: {} window(s) placed", placed.len());
-        tracing::debug!("render debug MARKER: debug block compiled in, placed.len()={}", placed.len());
+        tracing::debug!(
+            "render debug MARKER: debug block compiled in, placed.len()={}",
+            placed.len()
+        );
         if let Some(udev) = self.udev.as_ref() {
-            tracing::debug!("render debug: pointer=({:.0},{:.0}) cursor_buffer={} placed_windows={}",
-                udev.pointer_location.x, udev.pointer_location.y,
+            tracing::debug!(
+                "render debug: pointer=({:.0},{:.0}) cursor_buffer={} placed_windows={}",
+                udev.pointer_location.x,
+                udev.pointer_location.y,
                 udev.cursor_buffer.is_some(),
-                placed.len());
+                placed.len()
+            );
             for (_ws, x, y, id, focused, rect, _, _) in &placed {
-                tracing::debug!("render debug: window id={id:?} focused={focused} rect=({},{}) {}x{}", x, y, rect.width, rect.height);
+                tracing::debug!(
+                    "render debug: window id={id:?} focused={focused} rect=({},{}) {}x{}",
+                    x,
+                    y,
+                    rect.width,
+                    rect.height
+                );
             }
         }
 
@@ -6434,7 +6739,9 @@ impl State {
                 const { std::cell::Cell::new(None) };
         }
         let render_entry_due = RENDER_ENTRY_AT.with(|c| {
-            let due = c.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            let due = c
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
             if due {
                 c.set(Some(Instant::now()));
             }
@@ -6464,8 +6771,8 @@ impl State {
         // /dev/nvidiactl RSS (measured 6.8 GB in ~780 mappings).
         // Ask every device to collect, every frame.
         {
-            use smithay::backend::renderer::multigpu::ApiDevice as _;
             use smithay::backend::renderer::Renderer as _;
+            use smithay::backend::renderer::multigpu::ApiDevice as _;
             thread_local! {
                 static CLEANUP_LOG_AT: std::cell::RefCell<std::collections::HashMap<DrmNode, Instant>> =
                     std::cell::RefCell::new(std::collections::HashMap::new());
@@ -6505,7 +6812,9 @@ impl State {
                 const { std::cell::Cell::new(None) };
         }
         let acquire_due = ACQUIRE_LOG_AT.with(|c| {
-            let due = c.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            let due = c
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
             if due {
                 c.set(Some(Instant::now()));
             }
@@ -6518,11 +6827,17 @@ impl State {
         let mut renderer = match if primary_gpu == render_node {
             udev.gpus.single_renderer(&render_node)
         } else {
-            udev.gpus.renderer(&primary_gpu, &render_node, format_needed)
+            udev.gpus
+                .renderer(&primary_gpu, &render_node, format_needed)
         } {
             Ok(renderer) => renderer,
             Err(err) => {
-                warn!(?err, ?node, ?crtc, "renderer acquisition failed, skipping frame");
+                warn!(
+                    ?err,
+                    ?node,
+                    ?crtc,
+                    "renderer acquisition failed, skipping frame"
+                );
                 return false;
             }
         };
@@ -6530,14 +6845,17 @@ impl State {
         if acquire_ms > 100 {
             warn!(?node, ?crtc, ms = acquire_ms, "slow renderer acquisition");
         }
-        tracing::debug!("render debug2: output_mode={:?} scale={:?} mode_size={:?} pointer=({:.0},{:.0}) cursor_buffer={}",
+        tracing::debug!(
+            "render debug2: output_mode={:?} scale={:?} mode_size={:?} pointer=({:.0},{:.0}) cursor_buffer={}",
             mode_size.map(|s| (s.w, s.h)),
             output.current_scale(),
             mode_size,
-            udev.pointer_location.x, udev.pointer_location.y,
-            udev.cursor_buffer.is_some());
+            udev.pointer_location.x,
+            udev.pointer_location.y,
+            udev.cursor_buffer.is_some()
+        );
 
-// Build the frame: placed client surfaces + cursor. e08s02t4: elements are
+        // Build the frame: placed client surfaces + cursor. e08s02t4: elements are
         // collected per band and assembled by `render_band_order` at the end.
         let mut elements: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut cursor_elements: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
@@ -6550,14 +6868,20 @@ impl State {
         let cursor_decision = crate::cursor_render_decision(&udev.cursor_image);
         if cursor_decision == crate::CursorRenderDecision::ClientSurface {
             let surface = match &udev.cursor_image {
-                smithay::input::pointer::CursorImageStatus::Surface(surface) => Some(surface.clone()),
+                smithay::input::pointer::CursorImageStatus::Surface(surface) => {
+                    Some(surface.clone())
+                }
                 _ => None,
             };
             if let Some(surface) = surface {
                 let hotspot = smithay::wayland::compositor::with_states(&surface, |states| {
                     use smithay::input::pointer::CursorImageSurfaceData;
-                    states.data_map.get::<CursorImageSurfaceData>().map(|data| data.lock().unwrap().hotspot)
-                }).unwrap_or_default();
+                    states
+                        .data_map
+                        .get::<CursorImageSurfaceData>()
+                        .map(|data| data.lock().unwrap().hotspot)
+                })
+                .unwrap_or_default();
                 let pos = (pointer_location - Point::from((hotspot.x as f64, hotspot.y as f64)))
                     .to_physical(Scale::from(output.current_scale().fractional_scale()))
                     .to_i32_round();
@@ -6578,12 +6902,22 @@ impl State {
                 CursorImageStatus::Named(icon) => cursor_theme_name(*icon),
                 _ => "default",
             };
-            let name = [requested, "default"].into_iter()
+            let name = [requested, "default"]
+                .into_iter()
                 .find(|n| udev.cursor_images.get(*n).is_some_and(|v| !v.is_empty()))
                 .unwrap_or("default");
-            if let Some(img) = udev.cursor_images.get(name).and_then(|v| v.first()).cloned() {
+            if let Some(img) = udev
+                .cursor_images
+                .get(name)
+                .and_then(|v| v.first())
+                .cloned()
+            {
                 let hotspot = (img.xhot as f64, img.yhot as f64);
-                if udev.cursor_buffer.as_ref().is_none_or(|(n, _, _)| *n != name) {
+                if udev
+                    .cursor_buffer
+                    .as_ref()
+                    .is_none_or(|(n, _, _)| *n != name)
+                {
                     let buf = MemoryRenderBuffer::from_slice(
                         &img.pixels_rgba,
                         Fourcc::Argb8888,
@@ -6623,9 +6957,7 @@ impl State {
             .map(|(message, _)| message.clone())
         {
             let logical_w = output.current_mode().map_or(0, |mode| mode.size.w);
-            if let Some(layout) =
-                crate::banner::banner_layout(&message, logical_w.max(0) as u32)
-            {
+            if let Some(layout) = crate::banner::banner_layout(&message, logical_w.max(0) as u32) {
                 let stale = udev
                     .config_banner
                     .as_ref()
@@ -6643,12 +6975,9 @@ impl State {
                     udev.config_banner = Some((message.clone(), buf));
                 }
                 let buffer = udev.config_banner.as_ref().unwrap().1.clone();
-                let pos = Point::from((
-                    (logical_w - layout.width as i32).max(0) as f64 / 2.0,
-                    8.0,
-                ))
-                .to_physical(Scale::from(output.current_scale().fractional_scale()))
-                .to_i32_round();
+                let pos = Point::from(((logical_w - layout.width as i32).max(0) as f64 / 2.0, 8.0))
+                    .to_physical(Scale::from(output.current_scale().fractional_scale()))
+                    .to_i32_round();
                 if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
                     &mut renderer,
                     pos,
@@ -6700,9 +7029,12 @@ impl State {
             .glass_layers
             .iter()
             .filter_map(|(namespace, preset)| {
-                preset
-                    .as_ref()
-                    .map(|name| (namespace.clone(), crate::lua_state::resolve_glass_preset(&dec, Some(name))))
+                preset.as_ref().map(|name| {
+                    (
+                        namespace.clone(),
+                        crate::lua_state::resolve_glass_preset(&dec, Some(name)),
+                    )
+                })
             })
             .collect();
         let blur_app_ids = dec.blur_app_ids.clone();
@@ -6723,9 +7055,13 @@ impl State {
         // or not); wakes the shared snapshot capture below so a
         // windows-less desktop frosts its layers too.
         let mut layer_glass_wanted = false;
+        let mut glass_above_windows = false;
+        let mut glass_below_windows = false;
+        let mut clear_wanted = false;
         let mut liquid_wanted = false;
         let mut frost_wanted = false;
-        let optics = crate::backdrop::glass_scales(mode_size, output.current_scale().fractional_scale());
+        let optics =
+            crate::backdrop::glass_scales(mode_size, output.current_scale().fractional_scale());
         let liquid_radius = (7.0 * optics[0]).min(backdrop_blur);
         let mut layer_glass_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         let mut layer_glass_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
@@ -6749,7 +7085,10 @@ impl State {
                 if layer_id != id {
                     continue;
                 }
-                if map.layer_for_surface(layer.wl_surface(), WindowSurfaceType::ALL).is_none() {
+                if map
+                    .layer_for_surface(layer.wl_surface(), WindowSurfaceType::ALL)
+                    .is_none()
+                {
                     let _ = map.map_layer(layer);
                 }
             }
@@ -6777,11 +7116,11 @@ impl State {
             // mapped later in the band. Flat IndexSet order, reversed
             // push, correct stacking: later-mapped stays on top.
             for layer in map.layers().rev() {
-                let Some(geom) = map.layer_geometry(layer) else { continue };
-                let global_loc = Point::<i32, Logical>::from((
-                    origin.x + geom.loc.x,
-                    origin.y + geom.loc.y,
-                ));
+                let Some(geom) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let global_loc =
+                    Point::<i32, Logical>::from((origin.x + geom.loc.x, origin.y + geom.loc.y));
                 let tree = render_elements_from_surface_tree(
                     &mut renderer,
                     layer.wl_surface(),
@@ -6853,29 +7192,30 @@ impl State {
                     layer_cached.anchor,
                     layer_zone,
                 );
-                let input_bounds = smithay::wayland::compositor::with_states(
-                    layer.wl_surface(),
-                    |states| {
+                let input_bounds =
+                    smithay::wayland::compositor::with_states(layer.wl_surface(), |states| {
                         states
                             .cached_state
                             .get::<smithay::wayland::compositor::SurfaceAttributes>()
                             .current()
                             .input_region
                             .as_ref()
-                            .and_then(|region| {
-                                crate::backdrop::input_region_bounds(&region.rects)
-                            })
-                    },
-                );
-                let clipped_rect = crate::backdrop::clipped_layer_glass_rect(
-                    band_rect,
-                    global_loc,
-                    input_bounds,
-                );
-                if backdrop_blur > 0.0 && let Some(settings) = layer_glass_setting {
+                            .and_then(|region| crate::backdrop::input_region_bounds(&region.rects))
+                    });
+                let clipped_rect =
+                    crate::backdrop::clipped_layer_glass_rect(band_rect, global_loc, input_bounds);
+                if backdrop_blur > 0.0
+                    && let Some(settings) = layer_glass_setting
+                {
                     layer_glass_wanted = true;
-                    liquid_wanted |= settings.refraction > 0.0;
-                    frost_wanted |= settings.refraction <= 0.0;
+                    if matches!(layer.layer(), WlrLayer::Overlay | WlrLayer::Top) {
+                        glass_above_windows = true;
+                    } else {
+                        glass_below_windows = true;
+                    }
+                    clear_wanted |= !settings.layer_blur;
+                    liquid_wanted |= settings.layer_blur && settings.refraction > 0.0;
+                    frost_wanted |= settings.layer_blur && settings.refraction <= 0.0;
                 }
                 // UAT diagnostic (once per surface): which gate keeps
                 // bar/dock hosts out of mask generation entirely.
@@ -6890,25 +7230,29 @@ impl State {
                         layer.namespace(),
                         geom.size,
                         layer_glass_setting.is_some(),
-                        udev.backdrop_blur_texture
-                            .is_some()
-                            || udev.backdrop_texture.is_some(),
+                        udev.backdrop_blur_texture.is_some() || udev.backdrop_texture.is_some(),
                         fullscreen_glass,
                     );
                 }
+                // A bottom layer must never reflect windows stacked above it.
+                let lower = matches!(layer.layer(), WlrLayer::Background | WlrLayer::Bottom);
+                let (raw, frost, snap_size) = if lower {
+                    (
+                        &udev.backdrop_xray_texture,
+                        &udev.backdrop_xray_blur_texture,
+                        udev.backdrop_xray_size,
+                    )
+                } else {
+                    (
+                        &udev.backdrop_texture,
+                        &udev.backdrop_blur_texture,
+                        udev.backdrop_size,
+                    )
+                };
                 if backdrop_blur > 0.0
                     && let Some(layer_glass) = layer_glass_setting
-                    && let Some(snapshot_tex) = udev
-                        .backdrop_blur_texture
-                        .clone()
-                        .or_else(|| udev.backdrop_texture.clone())
+                    && let Some(snapshot_tex) = raw.clone()
                 {
-                    let layer_radius = if udev.backdrop_blur_texture.is_some() {
-                        0.0
-                    } else {
-                        backdrop_blur
-                    };
-                    let snap_size = udev.backdrop_size;
                     // Alpha-mask shape first: the surface's own rendered
                     // alpha decides where glass draws (dock pill, popover
                     // bubble), so no frost leaks onto bare wallpaper in
@@ -6926,8 +7270,12 @@ impl State {
                         layer.wl_surface(),
                         surf_size_phys,
                         out_scale,
+                        input_bounds,
                     );
-                    if !udev.layer_glass_masks.contains_key(&layer.wl_surface().id()) {
+                    if !udev
+                        .layer_glass_masks
+                        .contains_key(&layer.wl_surface().id())
+                    {
                         warn!(
                             "layer glass block: ns={} size={:?} mask={} fullscreen={}",
                             layer.namespace(),
@@ -6943,25 +7291,24 @@ impl State {
                     // painted shape, so mask glass is safe there; the
                     // rect fallback stays gated.
                     // Keep the wallpaper detail the lens needs, even with heavy window frost.
-                    let (glass_tex, glass_radius, glass_snap_size) = if layer_glass.refraction > 0.0 {
-                        if let Some(tex) = udev.liquid_full.clone() {
-                            (tex, 0.0, udev.backdrop_size)
-                        } else if let Some(raw) = udev.backdrop_texture.clone() {
-                            (raw, liquid_radius, udev.backdrop_size)
-                        } else {
-                            (snapshot_tex, layer_radius, snap_size)
+                    let glass_snap_size = snap_size;
+                    let (glass_tex, glass_radius) = if !layer_glass.layer_blur {
+                        (snapshot_tex, 0.0)
+                    } else if layer_glass.refraction > 0.0 {
+                        match udev.liquid_full.as_ref().filter(|_| !lower) {
+                            Some(tex) => (tex.clone(), 0.0),
+                            None => (snapshot_tex, liquid_radius),
                         }
+                    } else if let Some(tex) = frost {
+                        (tex.clone(), 0.0)
                     } else {
-                        (snapshot_tex, layer_radius, snap_size)
+                        (snapshot_tex, backdrop_blur)
                     };
                     let geom_rect = match (&mask_pair, clipped_rect) {
                         (Some(_), _) => Some((
                             surf_loc_phys,
                             surf_size_phys,
-                            Size::<i32, Logical>::from((
-                                geom.size.w.max(0),
-                                geom.size.h.max(0),
-                            )),
+                            Size::<i32, Logical>::from((geom.size.w.max(0), geom.size.h.max(0))),
                             crate::rounding::Corners::all(0),
                         )),
                         (None, Some(gr)) if !fullscreen_glass => Some((
@@ -6973,10 +7320,7 @@ impl State {
                                 ((gr.width as f64 * out_scale).round() as i32).max(1),
                                 ((gr.height as f64 * out_scale).round() as i32).max(1),
                             )),
-                            Size::<i32, Logical>::from((
-                                gr.width as i32,
-                                gr.height as i32,
-                            )),
+                            Size::<i32, Logical>::from((gr.width as i32, gr.height as i32)),
                             // Rounded like the surface it frosts: preset
                             // radius floored by the decoration radius.
                             crate::rounding::Corners::all(
@@ -7017,12 +7361,16 @@ impl State {
                             glass_radius,
                             layer_glass,
                         );
-                        elem = elem.with_optics(pointer_location, out_scale, optics).with_source_scale([
-                            src_rect.size.w as f32 / glass_snap_size.w.max(1) as f32,
-                            src_rect.size.h as f32 / glass_snap_size.h.max(1) as f32,
-                        ]);
+                        elem = elem
+                            .with_optics(pointer_location, out_scale, optics)
+                            .with_source_scale([
+                                src_rect.size.w as f32 / glass_snap_size.w.max(1) as f32,
+                                src_rect.size.h as f32 / glass_snap_size.h.max(1) as f32,
+                            ]);
                         let painted = mask_pair.as_ref().and_then(|_| {
-                            udev.layer_glass_masks.get(&layer.wl_surface().id()).map(|m| m.bounds)
+                            udev.layer_glass_masks
+                                .get(&layer.wl_surface().id())
+                                .map(|m| m.bounds)
                         });
                         elem = elem.with_slab(layer_glass, out_scale, painted);
                         if let Some((mask, mask_blur)) = mask_pair {
@@ -7069,11 +7417,7 @@ impl State {
                 // not the transparent host rect: a dock pill gets a pill
                 // shadow, not a full-width strip halo floating around
                 // empty margins. Radius caps at half height (capsule).
-                // Shadow framing prefers the input-region hull: it is
-                // the widget rect the client itself reports, updated
-                // per commit with no throttle — mask alpha bounds step
-                // at the 50 ms regeneration cadence and read as shadow
-                // flicker while a panel animates open.
+                // Prefer the live input hull even when no glass is requested.
                 let hull_shadow = input_bounds.map(|ib| {
                     let h_logical = ib.size.h.max(0);
                     (
@@ -7087,30 +7431,23 @@ impl State {
                         true,
                     )
                 });
-                let (shadow_frame, shadow_radius, shadow_enabled_here) =
-                    match hull_shadow {
-                        Some(hull) => hull,
-                        None => match udev.layer_glass_masks.get(&layer.wl_surface().id()) {
+                let (shadow_frame, shadow_radius, shadow_enabled_here) = match hull_shadow {
+                    Some(hull) => hull,
+                    None => match udev.layer_glass_masks.get(&layer.wl_surface().id()) {
                         // Empty mask (panel still closed / first commit):
                         // no shadow until the mask has painted content,
                         // else the full-rect fallback halo flashes on
                         // open and vanishes at the next regeneration.
-                        Some(cached) if cached.coverage <= 0.0 => {
-                            (shadow_frame, 0, false)
-                        }
+                        Some(cached) if cached.bounds.size.is_empty() => (shadow_frame, 0, false),
                         Some(cached) => {
                             let b = cached.bounds;
-                            let h_logical =
-                                ((b.size.h as f64 / out_scale).round() as i32).max(0);
+                            let h_logical = ((b.size.h as f64 / out_scale).round() as i32).max(0);
                             (
                                 wm::Rect {
-                                    x: global_loc.x
-                                        + (b.loc.x as f64 / out_scale).round() as i32,
-                                    y: global_loc.y
-                                        + (b.loc.y as f64 / out_scale).round() as i32,
-                                    width: ((b.size.w as f64 / out_scale).round()
-                                        as i32)
-                                        .max(0) as u32,
+                                    x: global_loc.x + (b.loc.x as f64 / out_scale).round() as i32,
+                                    y: global_loc.y + (b.loc.y as f64 / out_scale).round() as i32,
+                                    width: ((b.size.w as f64 / out_scale).round() as i32).max(0)
+                                        as u32,
                                     height: h_logical.max(0) as u32,
                                 },
                                 (h_logical / 2).clamp(0, 40) as u32,
@@ -7118,8 +7455,8 @@ impl State {
                             )
                         }
                         None => (shadow_frame, 0, true),
-                        },
-                    };
+                    },
+                };
                 if let Some(shadow_geom) = crate::shadow::layer_shadow_geometry(
                     shadow_frame,
                     output_frame,
@@ -7129,12 +7466,9 @@ impl State {
                     shadow_blur,
                     shadow_offset,
                     shadow_radius,
-                ) && let Some(elem) = crate::shadow::shadow_element(
-                    &mut renderer,
-                    &shadow_geom,
-                    shadow_color,
-                    1.0,
-                ) {
+                ) && let Some(elem) =
+                    crate::shadow::shadow_element(&mut renderer, &shadow_geom, shadow_color, 1.0)
+                {
                     let shadow_target = match layer.layer() {
                         WlrLayer::Overlay | WlrLayer::Top => &mut layer_shadow_above,
                         WlrLayer::Bottom | WlrLayer::Background => &mut layer_shadow_below,
@@ -7192,9 +7526,7 @@ impl State {
             // focused included — eligibility is no longer gated on
             // dimming/listing. (An opaque surface still hides its own
             // glass; a translucent one finally shows it while focused.)
-            // Snapshot-source exclusion keeps the old gate below: a
-            // frosted window must not sample its own content (ghost),
-            // and the focused window never contributes either way.
+            // Only window-only captures need to exclude the lens owner.
             let mut snapshot_excluded: std::collections::HashSet<wm::WindowId> =
                 std::collections::HashSet::new();
             // BUG-2026-12-07: drop private backdrops of closed windows.
@@ -7223,7 +7555,11 @@ impl State {
             {
                 let mut key = crate::backdrop::BackdropKey::default();
                 for t in &placed {
-                    if !crate::backdrop::backdrop_source_window(t.4, snapshot_excluded.contains(&t.3)) {
+                    if !crate::backdrop::snapshot_includes_window(
+                        glass_above_windows,
+                        t.4,
+                        snapshot_excluded.contains(&t.3),
+                    ) {
                         continue;
                     }
                     let commit = self
@@ -7244,7 +7580,8 @@ impl State {
                         size.h,
                     ));
                 }
-                let share_liquid = liquid_wanted && liquid_radius == backdrop_blur && backdrop_blur <= 8.0;
+                let share_liquid =
+                    liquid_wanted && liquid_radius == backdrop_blur && backdrop_blur <= 8.0;
                 let frost = frost_wanted
                     || (!share_liquid && !blur_eligible.is_empty() && key.windows.is_empty());
                 let filters = (
@@ -7255,12 +7592,23 @@ impl State {
                     || udev.backdrop_filters != filters
                     || udev.backdrop_size != out_size
                     || (crate::backdrop::backdrop_needs_refresh(&udev.backdrop_key, &key)
-                        && (liquid_wanted || backdrop_refresh_due(udev.backdrop_last_refresh, Instant::now())));
+                        && (clear_wanted
+                            || liquid_wanted
+                            || backdrop_refresh_allowed(
+                                backdrop_refresh_due(
+                                    udev.backdrop_last_refresh,
+                                    Instant::now(),
+                                ),
+                                animations_live,
+                            )));
                 if needs {
-                    let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
-                        Vec::new();
+                    let mut below: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> = Vec::new();
                     for t in &placed {
-                        if !crate::backdrop::backdrop_source_window(t.4, snapshot_excluded.contains(&t.3)) {
+                        if !crate::backdrop::snapshot_includes_window(
+                            glass_above_windows,
+                            t.4,
+                            snapshot_excluded.contains(&t.3),
+                        ) {
                             continue;
                         }
                         below.push((
@@ -7282,7 +7630,10 @@ impl State {
                                 (loc.x as f64 * deco_scale).round() as i32,
                                 (loc.y as f64 * deco_scale).round() as i32,
                             )),
-                            Scale { x: deco_scale, y: deco_scale },
+                            Scale {
+                                x: deco_scale,
+                                y: deco_scale,
+                            },
                         ));
                     }
                     // Game-hang RCA run 3: backdrop capture preps
@@ -7294,7 +7645,9 @@ impl State {
                             const { std::cell::Cell::new(None) };
                     }
                     let capture_due = CAPTURE_LOG_AT.with(|c| {
-                        let due = c.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+                        let due = c
+                            .get()
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
                         if due {
                             c.set(Some(Instant::now()));
                         }
@@ -7319,8 +7672,12 @@ impl State {
                     // A six-pixel window and shell can reuse the same filtered image.
                     if liquid_wanted && let Some(raw) = udev.backdrop_texture.clone() {
                         udev.liquid_full = crate::backdrop::window_blur(
-                            &mut renderer, raw, &mut udev.liquid_levels,
-                            &mut udev.liquid_full, udev.backdrop_size, liquid_radius,
+                            &mut renderer,
+                            raw,
+                            &mut udev.liquid_levels,
+                            &mut udev.liquid_full,
+                            udev.backdrop_size,
+                            liquid_radius,
                         );
                     } else {
                         udev.liquid_full = None;
@@ -7331,12 +7688,17 @@ impl State {
                         udev.backdrop_blur_texture = None;
                         udev.backdrop_levels.clear();
                     } else {
-                        udev.backdrop_blur_texture = udev.backdrop_texture.clone().and_then(|snap| {
-                            crate::backdrop::window_blur(
-                                &mut renderer, snap, &mut udev.backdrop_levels,
-                                &mut udev.backdrop_blur_texture, udev.backdrop_size, backdrop_blur,
-                            )
-                        });
+                        udev.backdrop_blur_texture =
+                            udev.backdrop_texture.clone().and_then(|snap| {
+                                crate::backdrop::window_blur(
+                                    &mut renderer,
+                                    snap,
+                                    &mut udev.backdrop_levels,
+                                    &mut udev.backdrop_blur_texture,
+                                    udev.backdrop_size,
+                                    backdrop_blur,
+                                )
+                            });
                         udev.backdrop_blurred_key = key.clone();
                     }
                     let blur_ms = capture_started.elapsed().as_millis();
@@ -7367,12 +7729,20 @@ impl State {
                     windows: Vec::new(),
                     layers: key.layers.clone(),
                 };
-                if udev.backdrop_key.requires_layers_only(glass_any_xray)
+                if (glass_below_windows
+                    || (!blur_eligible.is_empty()
+                        && udev.backdrop_key.requires_layers_only(glass_any_xray)))
                     && (udev.backdrop_xray_texture.is_none()
                         || udev.backdrop_xray_radius != backdrop_blur
                         || udev.backdrop_xray_size != out_size
                         || (udev.backdrop_xray_key != frame_xray_key
-                            && backdrop_refresh_due(udev.backdrop_xray_last_refresh, Instant::now())))
+                            && backdrop_refresh_allowed(
+                                backdrop_refresh_due(
+                                    udev.backdrop_xray_last_refresh,
+                                    Instant::now(),
+                                ),
+                                animations_live,
+                            )))
                 {
                     let mut below_xray: Vec<(WlSurface, Point<i32, Physical>, Scale<f64>)> =
                         Vec::new();
@@ -7383,7 +7753,10 @@ impl State {
                                 (loc.x as f64 * deco_scale).round() as i32,
                                 (loc.y as f64 * deco_scale).round() as i32,
                             )),
-                            Scale { x: deco_scale, y: deco_scale },
+                            Scale {
+                                x: deco_scale,
+                                y: deco_scale,
+                            },
                         ));
                     }
                     if below_xray.is_empty() {
@@ -7398,12 +7771,17 @@ impl State {
                             &below_xray,
                         );
                         udev.backdrop_xray_radius = backdrop_blur;
-                        udev.backdrop_xray_blur_texture = udev.backdrop_xray_texture.clone().and_then(|snap| {
-                            crate::backdrop::window_blur(
-                                &mut renderer, snap, &mut udev.backdrop_xray_levels,
-                                &mut udev.backdrop_xray_blur_texture, udev.backdrop_xray_size, backdrop_blur,
-                            )
-                        });
+                        udev.backdrop_xray_blur_texture =
+                            udev.backdrop_xray_texture.clone().and_then(|snap| {
+                                crate::backdrop::window_blur(
+                                    &mut renderer,
+                                    snap,
+                                    &mut udev.backdrop_xray_levels,
+                                    &mut udev.backdrop_xray_blur_texture,
+                                    udev.backdrop_xray_size,
+                                    backdrop_blur,
+                                )
+                            });
                         udev.backdrop_xray_blurred_key = frame_xray_key.clone();
                     }
                     udev.backdrop_xray_key = frame_xray_key.clone();
@@ -7425,57 +7803,64 @@ impl State {
         let window_stack: Vec<(wm::WindowId, wm::Rect)> =
             placed.iter().map(|t| (t.3, t.7.visual_rect)).collect();
         let decorations_on = border_size > 0 || titlebar_height > 0;
-            for (ws, x, y, id, focused, _rect, fill_scale, transform) in &placed {
-                // Popups are not wm windows: no server-side border or titlebar.
-                // They render as a plain surface tree at the positioner-resolved
-                // origin (GTK draws its own menu frame and shadow).
-                let is_popup = *id == crate::POPUP_FAKE_ID;
-                let has_window = self.wm.window(*id).is_some();
-                // A closing snapshot keeps its last surface but has no live WM
-                // window to frame, so it skips decorations yet still paints.
-                let decorated = draws_window_decorations(has_window, is_popup);
-                let mode = self.wm.window(*id).map(|w| w.mode).unwrap_or(wm::ClientMode::tiled());
-                // A maximized window depends on the configured maximize mode:
-                // Edge hides its border and flattens its bottom corners as it
-                // expands; Default keeps the normal border and all four
-                // corners. Both are per window; global config is untouched.
-                let now = Instant::now();
-                let maximized = mode.presentation == wm::Presentation::Maximized;
-                let glass_settings = (decorations_on && blur_eligible.contains(id)
-                    && decorated && mode.presentation != wm::Presentation::Fullscreen)
-                    .then(|| {
-                        let app = self.wm.window(*id).map(|w| w.app_id.as_str());
-                        crate::lua_state::resolve_glass(&self.decoration.borrow(), app)
-                    });
-                let corner_radius = glass_settings.as_ref()
-                    .filter(|g| g.slab && g.corner_radius > 0.0)
-                    .map_or(corner_radius, |g| g.corner_radius.round() as u32);
-                let (win_border, bottom_radius) = wm::maximized_decoration(
-                    self.wm.maximize_mode(),
-                    maximized,
-                    border_size,
-                    corner_radius,
-                    self.wm
-                        .window(*id)
-                        .map(|w| w.bottom_corner_scale_at(now))
-                        .unwrap_or(1.0),
-                );
-                // Presence animation moves the visible frame; the final rect in
-                // `rect` remains authoritative for clients and input.
-                let rect = transform.visual_rect;
-                let alpha = transform.alpha;
-                let alpha_modifier = self
-                    .toplevels
-                    .get(id)
-                    .map_or(1.0, |tl| surface_alpha_modifier(tl.wl_surface()));
-                let surface_alpha = window_surface_alpha(
-                    alpha,
-                    *focused,
-                    window_opacity_active,
-                    window_opacity_inactive,
-                    alpha_modifier,
-                );
-                if decorations_on {
+        for (ws, x, y, id, focused, _rect, fill_scale, transform) in &placed {
+            // Popups are not wm windows: no server-side border or titlebar.
+            // They render as a plain surface tree at the positioner-resolved
+            // origin (GTK draws its own menu frame and shadow).
+            let is_popup = *id == crate::POPUP_FAKE_ID;
+            let has_window = self.wm.window(*id).is_some();
+            // A closing snapshot keeps its last surface but has no live WM
+            // window to frame, so it skips decorations yet still paints.
+            let decorated = draws_window_decorations(has_window, is_popup);
+            let mode = self
+                .wm
+                .window(*id)
+                .map(|w| w.mode)
+                .unwrap_or(wm::ClientMode::tiled());
+            // A maximized window depends on the configured maximize mode:
+            // Edge hides its border and flattens its bottom corners as it
+            // expands; Default keeps the normal border and all four
+            // corners. Both are per window; global config is untouched.
+            let now = Instant::now();
+            let maximized = mode.presentation == wm::Presentation::Maximized;
+            let glass_settings = (decorations_on
+                && blur_eligible.contains(id)
+                && decorated
+                && mode.presentation != wm::Presentation::Fullscreen)
+                .then(|| {
+                    let app = self.wm.window(*id).map(|w| w.app_id.as_str());
+                    crate::lua_state::resolve_glass(&self.decoration.borrow(), app)
+                });
+            let corner_radius = glass_settings
+                .as_ref()
+                .filter(|g| g.slab && g.corner_radius > 0.0)
+                .map_or(corner_radius, |g| g.corner_radius.round() as u32);
+            let (win_border, bottom_radius) = wm::maximized_decoration(
+                self.wm.maximize_mode(),
+                maximized,
+                border_size,
+                corner_radius,
+                self.wm
+                    .window(*id)
+                    .map(|w| w.bottom_corner_scale_at(now))
+                    .unwrap_or(1.0),
+            );
+            // Presence animation moves the visible frame; the final rect in
+            // `rect` remains authoritative for clients and input.
+            let rect = transform.visual_rect;
+            let alpha = transform.alpha;
+            let alpha_modifier = self
+                .toplevels
+                .get(id)
+                .map_or(1.0, |tl| surface_alpha_modifier(tl.wl_surface()));
+            let surface_alpha = window_surface_alpha(
+                alpha,
+                *focused,
+                window_opacity_active,
+                window_opacity_inactive,
+                alpha_modifier,
+            );
+            if decorations_on {
                 // Smithay draws input[0] last (on top), so the focused window
                 // (first in `placed`) paints on top overall. Within each window
                 // the order is [borders, titlebar, surface]: borders pushed
@@ -7486,14 +7871,20 @@ impl State {
                 let mut border_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
                 // Border ring, titlebar, then surface. The ring is drawn last
                 // (on top) so it frames both the titlebar and the client.
-                if decorated && mode.presentation != wm::Presentation::Fullscreen && win_border > 0 {
+                if decorated && mode.presentation != wm::Presentation::Fullscreen && win_border > 0
+                {
                     let color = if *focused {
                         with_alpha(color_focused, alpha)
                     } else {
                         with_alpha(color_unfocused, alpha)
                     };
                     let plan = crate::rounding::ring_plan_with_bottom(
-                        corner_radius, bottom_radius, win_border, titlebar_height, false, is_popup,
+                        corner_radius,
+                        bottom_radius,
+                        win_border,
+                        titlebar_height,
+                        false,
+                        is_popup,
                     );
                     // One shader element replaces the four strips and the baked
                     // ring. Its inner hole is `radius - thickness`, i.e. the
@@ -7519,7 +7910,10 @@ impl State {
                 // Borders pushed first -> index 0 -> drawn last -> on top (capture titlebar edges).
                 elements.extend(border_elements);
                 // Titlebar strip (middle layer: on top of surface, under borders).
-                if decorated && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen {
+                if decorated
+                    && titlebar_height > 0
+                    && mode.presentation != wm::Presentation::Fullscreen
+                {
                     // e20s01: flat and completely opaque by default;
                     // the opt-in clone borrows the app's top rows.
                     let tb_px = if *focused {
@@ -7547,7 +7941,11 @@ impl State {
                                 wm::TitlebarButton::Maximize => crate::glyph::Glyph::Maximize,
                                 wm::TitlebarButton::Minimize => crate::glyph::Glyph::Minimize,
                             };
-                            let color = if hovered == Some(button) { hover_ink } else { ink };
+                            let color = if hovered == Some(button) {
+                                hover_ink
+                            } else {
+                                ink
+                            };
                             let geometry = Rectangle::<i32, Physical>::new(
                                 Point::from((brect.x, brect.y)),
                                 Size::from((brect.width as i32, brect.height as i32)),
@@ -7590,7 +7988,11 @@ impl State {
                     // the whole rect, rounding only the top corners to follow
                     // the ring's inner arc.
                     let plan = crate::rounding::ring_plan(
-                        corner_radius, win_border, titlebar_height, false, false,
+                        corner_radius,
+                        win_border,
+                        titlebar_height,
+                        false,
+                        false,
                     );
                     let tb_geometry = Rectangle::<i32, Physical>::new(
                         Point::from((rect.x, rect.y - titlebar_height as i32)),
@@ -7610,7 +8012,11 @@ impl State {
                     // up gradients, borders kept theirs.
                     let cloned = if titlebar_inherit_window {
                         udev.cached_window_textures.borrow().get(id).map(|c| {
-                            (c.texture.clone(), c.size.w.max(0) as u32, c.size.h.max(0) as u32)
+                            (
+                                c.texture.clone(),
+                                c.size.w.max(0) as u32,
+                                c.size.h.max(0) as u32,
+                            )
                         })
                     } else {
                         None
@@ -7619,7 +8025,8 @@ impl State {
                         let phys = Rectangle::<i32, Physical>::new(
                             Point::from((
                                 (rect.x as f64 * deco_scale).round() as i32,
-                                ((rect.y - titlebar_height as i32) as f64 * deco_scale).round() as i32,
+                                ((rect.y - titlebar_height as i32) as f64 * deco_scale).round()
+                                    as i32,
                             )),
                             Size::from((
                                 ((rect.width as f64 * deco_scale).round() as i32).max(1),
@@ -7652,246 +8059,240 @@ impl State {
                         elements.push(EswmRenderElements::Pixel(elem));
                     }
                 }
-                }
-                // Always render the window surface tree. e08s02t4: a fullscreen
-                // window's tree goes to its own band so it can paint above all
-                // layers and the dock.
-                //
-                // BUG-2026-11-22-OVERSIZE-RETRY-CAP follow-up: clients that
-                // ignore the size configure commit a buffer larger than the
-                // frame. Clipping keeps their content inside the border.
-                // Stretch a mismatched client buffer to the frame. Subsurface
-                // offsets use the same scale so child surfaces stay aligned.
-                let stretch = Scale { x: fill_scale.0 * transform.scale as f64 * deco_scale, y: fill_scale.1 * transform.scale as f64 * deco_scale };
-                let rect = transform.visual_rect;
-                let commit_seq = self.wm.window(*id).map(|w| w.surface_commit_seq).unwrap_or(0);
-                let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
-                let xdg_offset = self.wm.window(*id).map(|w| w.xdg_offset).unwrap_or((0, 0));
-                if !has_window
-                    && !is_popup
-                    && let Some(cached) = udev.cached_window_textures.borrow().get(id)
-                {
-                    let dst: Rectangle<i32, Logical> = Rectangle::new(
-                        Point::from((rect.x, rect.y)),
-                        Size::from((rect.width.max(1) as i32, rect.height.max(1) as i32)),
-                    );
-                    let elem = snapshot_render_element(
+            }
+            // Always render the window surface tree. e08s02t4: a fullscreen
+            // window's tree goes to its own band so it can paint above all
+            // layers and the dock.
+            //
+            // BUG-2026-11-22-OVERSIZE-RETRY-CAP follow-up: clients that
+            // ignore the size configure commit a buffer larger than the
+            // frame. Clipping keeps their content inside the border.
+            // Stretch a mismatched client buffer to the frame. Subsurface
+            // offsets use the same scale so child surfaces stay aligned.
+            let stretch = Scale {
+                x: fill_scale.0 * transform.scale as f64 * deco_scale,
+                y: fill_scale.1 * transform.scale as f64 * deco_scale,
+            };
+            let rect = transform.visual_rect;
+            let commit_seq = self
+                .wm
+                .window(*id)
+                .map(|w| w.surface_commit_seq)
+                .unwrap_or(0);
+            let target_rect = self.wm.window(*id).map(|w| w.target_rect).unwrap_or(rect);
+            let xdg_offset = self.wm.window(*id).map(|w| w.xdg_offset).unwrap_or((0, 0));
+            if !has_window
+                && !is_popup
+                && let Some(cached) = udev.cached_window_textures.borrow().get(id)
+            {
+                let dst: Rectangle<i32, Logical> = Rectangle::new(
+                    Point::from((rect.x, rect.y)),
+                    Size::from((rect.width.max(1) as i32, rect.height.max(1) as i32)),
+                );
+                let elem = snapshot_render_element(
+                    &mut renderer,
+                    &cached.texture,
+                    dst,
+                    deco_scale,
+                    surface_alpha,
+                );
+                elements.push(EswmRenderElements::Snapshot(elem));
+                continue;
+            }
+            // BUG-2026-12-08: skip surfaces whose current dmabuf
+            // buffer already failed import once (no per-frame
+            // retry storm / log spam).
+            let prep_started = Instant::now();
+            let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
+                if surface_buffer_import_bad(&mut renderer, &mut udev.dmabuf_probe, ws) {
+                    Vec::new()
+                } else {
+                    render_elements_from_surface_tree(
                         &mut renderer,
-                        &cached.texture,
-                        dst,
-                        deco_scale,
-                        surface_alpha,
-                    );
-                    elements.push(EswmRenderElements::Snapshot(elem));
-                    continue;
-                }
-                // BUG-2026-12-08: skip surfaces whose current dmabuf
-                // buffer already failed import once (no per-frame
-                // retry storm / log spam).
-                let prep_started = Instant::now();
-                let tree_elements: Vec<WaylandSurfaceRenderElement<_>> =
-                    if surface_buffer_import_bad(
-                        &mut renderer,
-                        &mut udev.dmabuf_probe,
                         ws,
-                    ) {
-                        Vec::new()
-                    } else {
-                        render_elements_from_surface_tree(
-                            &mut renderer,
-                            ws,
-                            (
-                                (*x as f64 * deco_scale).round() as i32,
-                                (*y as f64 * deco_scale).round() as i32,
-                            ),
-                            stretch,
-                            surface_alpha,
-                            Kind::Unspecified,
-                        )
-                    };
-                let prep_ms = prep_started.elapsed().as_millis();
-                if prep_ms > 100 {
-                    warn!(surface = ?ws.id(), ms = prep_ms, "slow surface prep");
-                }
-                if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
-                    let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
-                    let (last_capture, commit_changed, size_changed) = {
-                        let cache = udev.cached_window_textures.borrow();
-                        match cache.get(id) {
-                            None => (None, true, true),
-                            Some(c) => (
-                                Some(c.captured_at),
-                                c.commit_seq != commit_seq,
-                                c.size != target_size,
-                            ),
-                        }
-                    };
-                    let fullscreen = matches!(
-                        self.wm.window(*id).map(|w| w.mode.presentation),
-                        Some(wm::Presentation::Fullscreen)
-                    );
-                    let needs_capture = close_capture_wanted(
-                        fullscreen,
-                        window_capture_due(
-                            last_capture,
-                            Instant::now(),
-                            size_changed,
-                            commit_changed,
+                        (
+                            (*x as f64 * deco_scale).round() as i32,
+                            (*y as f64 * deco_scale).round() as i32,
                         ),
-                    );
-                    if needs_capture
-                        && let Some(tex) = capture_window_texture(
-                            &mut renderer,
-                            ws,
-                            target_rect,
-                            xdg_offset,
-                            self.wm.window(*id).map(|w| w.fill_scale).unwrap_or((1.0, 1.0)),
-                        )
-                    {
-                        udev.cached_window_textures.borrow_mut().insert(
-                            *id,
-                            CachedWindowTexture {
-                                texture: tex,
-                                commit_seq,
-                                size: target_size,
-                                captured_at: Instant::now(),
-                            },
-                        );
+                        stretch,
+                        surface_alpha,
+                        Kind::Unspecified,
+                    )
+                };
+            let prep_ms = prep_started.elapsed().as_millis();
+            if prep_ms > 100 {
+                warn!(surface = ?ws.id(), ms = prep_ms, "slow surface prep");
+            }
+            if has_window && !is_popup && target_rect.width > 0 && target_rect.height > 0 {
+                let target_size = Size::from((target_rect.width as i32, target_rect.height as i32));
+                let (last_capture, commit_changed, size_changed) = {
+                    let cache = udev.cached_window_textures.borrow();
+                    match cache.get(id) {
+                        None => (None, true, true),
+                        Some(c) => (
+                            Some(c.captured_at),
+                            c.commit_seq != commit_seq,
+                            c.size != target_size,
+                        ),
                     }
-                }
-                let tree_target = if matches!(
+                };
+                let fullscreen = matches!(
                     self.wm.window(*id).map(|w| w.mode.presentation),
                     Some(wm::Presentation::Fullscreen)
-                ) {
-                    &mut fullscreen_elements
-                } else {
-                    &mut elements
-                };
-                if *id == crate::POPUP_FAKE_ID {
-                    // Popups own their shadows; let them paint past the frame.
-                    tree_target.extend(
-                        tree_elements.into_iter().map(EswmRenderElements::Surface),
-                    );
-                } else {
-                    let clip = Rectangle::new(
-                        Point::from((rect.x, rect.y)),
-                        Size::from((rect.width as i32, rect.height as i32)),
-                    );
-                    let scale = Scale::from(output.current_scale().fractional_scale());
-                    let fullscreen = matches!(
-                        self.wm.window(*id).map(|w| w.mode.presentation),
-                        Some(wm::Presentation::Fullscreen)
-                    );
-                    let radii = crate::rounding::client_corners_with_bottom(
-                        corner_radius,
-                        bottom_radius,
-                        win_border,
-                        titlebar_height,
-                        fullscreen,
-                        false,
-                    );
-                    for elem in tree_elements {
-                        let clipped =
-                            ClippedSurfaceElement::with_stretch(elem, clip, scale, stretch);
-                        if radii == crate::rounding::Corners::default() {
-                            tree_target.push(EswmRenderElements::ClippedSurface(clipped));
-                        } else {
-                            // Clip the real surface pixels, cosmic-style, so no
-                            // square client corner survives under the ring.
-                            tree_target.push(EswmRenderElements::RoundedSurface(
-                                RoundedElement::new(&mut renderer, clipped, clip, radii),
-                            ));
-                        }
-                    }
-                }
-                // Frame background: fill the whole frame rect under the
-                // surface so transparent client corners (GTK headerbar
-                // arcs) blend into the frame instead of showing the
-                // wallpaper wedge between the titlebar strip's square
-                // bottom corners and the app's own arc. Pushed after
-                // the surface, so it draws underneath it (and above
-                // the shadow pushed next).
-                if decorated
-                    && titlebar_height > 0
-                    && mode.presentation != wm::Presentation::Fullscreen
+                );
+                let needs_capture = close_capture_wanted(
+                    fullscreen,
+                    window_capture_due(last_capture, Instant::now(), size_changed, commit_changed),
+                );
+                if needs_capture
+                    && let Some(tex) = capture_window_texture(
+                        &mut renderer,
+                        ws,
+                        target_rect,
+                        xdg_offset,
+                        self.wm
+                            .window(*id)
+                            .map(|w| w.fill_scale)
+                            .unwrap_or((1.0, 1.0)),
+                    )
                 {
-                    let frame = border_frame(rect, win_border, titlebar_height);
-                    let frame_h = frame.bottom.y + win_border as i32 - frame.top.y;
-                    let bg_geometry = Rectangle::<i32, Physical>::new(
-                        Point::from((frame.top.x, frame.top.y)),
-                        Size::from((frame.top.width as i32, frame_h)),
+                    udev.cached_window_textures.borrow_mut().insert(
+                        *id,
+                        CachedWindowTexture {
+                            texture: tex,
+                            commit_seq,
+                            size: target_size,
+                            captured_at: Instant::now(),
+                        },
                     );
-                    let bg_plan = crate::rounding::ring_plan_with_bottom(
-                        corner_radius,
-                        bottom_radius,
-                        win_border,
-                        titlebar_height,
-                        false,
-                        is_popup,
-                    );
-                    let bg_color = if *focused {
-                        opaque_titlebar_color(titlebar_color_focused, alpha)
+                }
+            }
+            let tree_target = if matches!(
+                self.wm.window(*id).map(|w| w.mode.presentation),
+                Some(wm::Presentation::Fullscreen)
+            ) {
+                &mut fullscreen_elements
+            } else {
+                &mut elements
+            };
+            if *id == crate::POPUP_FAKE_ID {
+                // Popups own their shadows; let them paint past the frame.
+                tree_target.extend(tree_elements.into_iter().map(EswmRenderElements::Surface));
+            } else {
+                let clip = Rectangle::new(
+                    Point::from((rect.x, rect.y)),
+                    Size::from((rect.width as i32, rect.height as i32)),
+                );
+                let scale = Scale::from(output.current_scale().fractional_scale());
+                let fullscreen = matches!(
+                    self.wm.window(*id).map(|w| w.mode.presentation),
+                    Some(wm::Presentation::Fullscreen)
+                );
+                let radii = crate::rounding::client_corners_with_bottom(
+                    corner_radius,
+                    bottom_radius,
+                    win_border,
+                    titlebar_height,
+                    fullscreen,
+                    false,
+                );
+                for elem in tree_elements {
+                    let clipped = ClippedSurfaceElement::with_stretch(elem, clip, scale, stretch);
+                    if radii == crate::rounding::Corners::default() {
+                        tree_target.push(EswmRenderElements::ClippedSurface(clipped));
                     } else {
-                        opaque_titlebar_color(titlebar_color_unfocused, alpha)
-                    };
-                    if let Some(elem) = crate::border::border_element(
-                        &mut renderer,
-                        bg_geometry,
-                        bg_plan.outer,
-                        0,
-                        bg_color,
-                        deco_scale,
-                        0.0,
-                    ) {
-                        elements.push(EswmRenderElements::Pixel(elem));
+                        // Clip the real surface pixels, cosmic-style, so no
+                        // square client corner survives under the ring.
+                        tree_target.push(EswmRenderElements::RoundedSurface(RoundedElement::new(
+                            &mut renderer,
+                            clipped,
+                            clip,
+                            radii,
+                        )));
                     }
                 }
-                // Soft drop shadow, pushed after the surface so it draws
-                // underneath this window (and therefore over the windows
-                // below it in the stack). Fullscreen and popups skip it, and
-                // so does an edge-to-edge maximized window: it touches every
-                // screen edge, so the shadow would be invisible *and* cost a
-                // full-screen quad every frame.
-                let edge_maximized =
-                    maximized && self.wm.maximize_mode() == wm::MaximizeMode::Edge;
-                if shadow_enabled
-                    && has_window
-                    && !is_popup
-                    && mode.presentation != wm::Presentation::Fullscreen
-                    && !edge_maximized
+            }
+            // Frame background: fill the whole frame rect under the
+            // surface so transparent client corners (GTK headerbar
+            // arcs) blend into the frame instead of showing the
+            // wallpaper wedge between the titlebar strip's square
+            // bottom corners and the app's own arc. Pushed after
+            // the surface, so it draws underneath it (and above
+            // the shadow pushed next).
+            if decorated && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen
+            {
+                let frame = border_frame(rect, win_border, titlebar_height);
+                let frame_h = frame.bottom.y + win_border as i32 - frame.top.y;
+                let bg_geometry = Rectangle::<i32, Physical>::new(
+                    Point::from((frame.top.x, frame.top.y)),
+                    Size::from((frame.top.width as i32, frame_h)),
+                );
+                let bg_plan = crate::rounding::ring_plan_with_bottom(
+                    corner_radius,
+                    bottom_radius,
+                    win_border,
+                    titlebar_height,
+                    false,
+                    is_popup,
+                );
+                let bg_color = if *focused {
+                    opaque_titlebar_color(titlebar_color_focused, alpha)
+                } else {
+                    opaque_titlebar_color(titlebar_color_unfocused, alpha)
+                };
+                if let Some(elem) = crate::border::border_element(
+                    &mut renderer,
+                    bg_geometry,
+                    bg_plan.outer,
+                    0,
+                    bg_color,
+                    deco_scale,
+                    0.0,
+                ) {
+                    elements.push(EswmRenderElements::Pixel(elem));
+                }
+            }
+            // Soft drop shadow, pushed after the surface so it draws
+            // underneath this window (and therefore over the windows
+            // below it in the stack). Fullscreen and popups skip it, and
+            // so does an edge-to-edge maximized window: it touches every
+            // screen edge, so the shadow would be invisible *and* cost a
+            // full-screen quad every frame.
+            let edge_maximized = maximized && self.wm.maximize_mode() == wm::MaximizeMode::Edge;
+            if shadow_enabled
+                && has_window
+                && !is_popup
+                && mode.presentation != wm::Presentation::Fullscreen
+                && !edge_maximized
+            {
+                let frame = border_frame(rect, win_border, titlebar_height);
+                let frame_height = (frame.bottom.y + win_border as i32 - frame.top.y).max(0) as u32;
+                let frame_rect = wm::Rect {
+                    x: frame.top.x,
+                    y: frame.top.y,
+                    width: frame.top.width,
+                    height: frame_height,
+                };
+                let plan = crate::rounding::ring_plan_with_bottom(
+                    corner_radius,
+                    bottom_radius,
+                    win_border,
+                    titlebar_height,
+                    false,
+                    false,
+                );
+                if let Some(geom) = crate::shadow::shadow_geometry(
+                    frame_rect,
+                    plan.outer,
+                    shadow_blur,
+                    shadow_offset,
+                ) && let Some(elem) =
+                    crate::shadow::shadow_element(&mut renderer, &geom, shadow_color, surface_alpha)
                 {
-                    let frame = border_frame(rect, win_border, titlebar_height);
-                    let frame_height =
-                        (frame.bottom.y + win_border as i32 - frame.top.y).max(0) as u32;
-                    let frame_rect = wm::Rect {
-                        x: frame.top.x,
-                        y: frame.top.y,
-                        width: frame.top.width,
-                        height: frame_height,
-                    };
-                    let plan = crate::rounding::ring_plan_with_bottom(
-                        corner_radius,
-                        bottom_radius,
-                        win_border,
-                        titlebar_height,
-                        false,
-                        false,
-                    );
-                    if let Some(geom) = crate::shadow::shadow_geometry(
-                        frame_rect,
-                        plan.outer,
-                        shadow_blur,
-                        shadow_offset,
-                    ) && let Some(elem) = crate::shadow::shadow_element(
-                        &mut renderer,
-                        &geom,
-                        shadow_color,
-                        surface_alpha,
-                    ) {
-                        elements.push(EswmRenderElements::Pixel(elem));
-                    }
+                    elements.push(EswmRenderElements::Pixel(elem));
                 }
-                if decorations_on {
+            }
+            if decorations_on {
                 // e18s02: frosted backdrop under eligible windows,
                 // sampled from the shared snapshot (spike verdict in
                 // specs/archive/spikes/SPIKE-backdrop-blur.md).
@@ -7916,27 +8317,26 @@ impl State {
                     .outer;
                     // e22s04: xray windows sample the layers-only
                     // snapshot; everyone else the shared one.
-                    let (mut window_tex, mut window_radius, mut edge_tex) = if udev
-                        .backdrop_key.requires_layers_only(glass_settings.xray)
-                    {
-                        if udev.backdrop_xray_blurred_key == frame_xray_key
-                            && let Some(tex) = udev.backdrop_xray_blur_texture.clone()
-                        {
-                            (Some(tex), 0.0, udev.backdrop_xray_texture.clone())
+                    let (mut window_tex, mut window_radius, mut edge_tex) =
+                        if udev.backdrop_key.requires_layers_only(glass_settings.xray) {
+                            if udev.backdrop_xray_blurred_key == frame_xray_key
+                                && let Some(tex) = udev.backdrop_xray_blur_texture.clone()
+                            {
+                                (Some(tex), 0.0, udev.backdrop_xray_texture.clone())
+                            } else {
+                                (
+                                    udev.backdrop_xray_texture.clone(),
+                                    backdrop_blur,
+                                    udev.backdrop_xray_texture.clone(),
+                                )
+                            }
                         } else {
                             (
-                                udev.backdrop_xray_texture.clone(),
-                                backdrop_blur,
-                                udev.backdrop_xray_texture.clone(),
+                                backdrop_texture.clone(),
+                                composite_blur_radius,
+                                udev.backdrop_texture.clone(),
                             )
-                        }
-                    } else {
-                        (
-                            backdrop_texture.clone(),
-                            composite_blur_radius,
-                            udev.backdrop_texture.clone(),
-                        )
-                    };
+                        };
                     // BUG-2026-12-07-GLASS-XRAY-LOOK: a window
                     // overlapping another gets a private backdrop
                     // (below-stack excluding itself) instead of the
@@ -8013,19 +8413,12 @@ impl State {
                                 &glass_settings,
                             );
                             elements.push(EswmRenderElements::Backdrop(own_elem));
-                            backdrop_alpha = backdrop_alpha_for_self_sample(
-                                glass_settings.self_sample as f32,
-                            );
+                            backdrop_alpha =
+                                backdrop_alpha_for_self_sample(glass_settings.self_sample as f32);
                         }
                         let src_rect = Rectangle::<f64, Logical>::new(
-                            Point::from((
-                                win_loc.x as f64 / ds,
-                                win_loc.y as f64 / ds,
-                            )),
-                            Size::from((
-                                win_size.w as f64 / ds,
-                                win_size.h as f64 / ds,
-                            )),
+                            Point::from((win_loc.x as f64 / ds, win_loc.y as f64 / ds)),
+                            Size::from((win_size.w as f64 / ds, win_size.h as f64 / ds)),
                         );
                         let buffer = TextureBuffer::from_texture(
                             renderer.gl_renderer(),
@@ -8052,15 +8445,20 @@ impl State {
                             corners,
                             window_radius,
                             &glass_settings,
-                        ).with_source_scale(snapshot_scale)
-                            .with_optics(pointer_location, deco_scale, optics)
-                            .with_slab(&glass_settings, deco_scale, None)
-                            .with_edge_detail(&glass_settings, frost_size, edge_tex.as_ref());
+                        )
+                        .with_source_scale(snapshot_scale)
+                        .with_optics(pointer_location, deco_scale, optics)
+                        .with_slab(&glass_settings, deco_scale, None)
+                        .with_edge_detail(
+                            &glass_settings,
+                            frost_size,
+                            edge_tex.as_ref(),
+                        );
                         elements.push(EswmRenderElements::Backdrop(blur_elem));
                     }
                 }
             }
-                }
+        }
 
         // Dock bar at bottom of output (DRM primary path). Click-to-focus /
         // toggle-minimize handled in udev input handler.
@@ -8072,48 +8470,258 @@ impl State {
         /// Embedded 5x7 bitmap font for dock labels (no external crate, no panic risk).
         /// Each glyph is 5 columns x 7 rows, 1 bit per pixel, MSB-first bytes.
         const FONT_5X7: &[(char, [u8; 7])] = &[
-            ('A', [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001]),
-            ('B', [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110]),
-            ('C', [0b01110, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01110]),
-            ('D', [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110]),
-            ('E', [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111]),
-            ('F', [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000]),
-            ('G', [0b01110, 0b10000, 0b10000, 0b10011, 0b10101, 0b10001, 0b01110]),
-            ('H', [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001]),
-            ('I', [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111]),
-            ('J', [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b10100, 0b01110]),
-            ('K', [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001]),
-            ('L', [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111]),
-            ('M', [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001]),
-            ('N', [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001]),
-            ('O', [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]),
-            ('P', [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000]),
-            ('Q', [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b11010, 0b01110]),
-            ('R', [0b11110, 0b10001, 0b10001, 0b11110, 0b11000, 0b10100, 0b10010]),
-            ('S', [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b10001, 0b01110]),
-            ('T', [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100]),
-            ('U', [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]),
-            ('V', [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100]),
-            ('W', [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001]),
-            ('X', [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001]),
-            ('Y', [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100]),
-            ('Z', [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111]),
-            ('0', [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110]),
-            ('1', [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
-            ('2', [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111]),
-            ('3', [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110]),
-            ('4', [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010]),
-            ('5', [0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b10001, 0b01110]),
-            ('6', [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110]),
-            ('7', [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000]),
-            ('8', [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110]),
-            ('9', [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b10001, 0b01110]),
-            (' ', [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000]),
-            ('.', [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00011]),
-            (':', [0b00000, 0b00000, 0b00011, 0b00000, 0b00011, 0b00000, 0b00000]),
-            ('-', [0b00000, 0b00000, 0b00000, 0b01110, 0b00000, 0b00000, 0b00000]),
-            ('/', [0b00000, 0b00000, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000]),
-            ('?', [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100]),
+            (
+                'A',
+                [
+                    0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+                ],
+            ),
+            (
+                'B',
+                [
+                    0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+                ],
+            ),
+            (
+                'C',
+                [
+                    0b01110, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01110,
+                ],
+            ),
+            (
+                'D',
+                [
+                    0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+                ],
+            ),
+            (
+                'E',
+                [
+                    0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+                ],
+            ),
+            (
+                'F',
+                [
+                    0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+                ],
+            ),
+            (
+                'G',
+                [
+                    0b01110, 0b10000, 0b10000, 0b10011, 0b10101, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                'H',
+                [
+                    0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+                ],
+            ),
+            (
+                'I',
+                [
+                    0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111,
+                ],
+            ),
+            (
+                'J',
+                [
+                    0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b10100, 0b01110,
+                ],
+            ),
+            (
+                'K',
+                [
+                    0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+                ],
+            ),
+            (
+                'L',
+                [
+                    0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+                ],
+            ),
+            (
+                'M',
+                [
+                    0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+                ],
+            ),
+            (
+                'N',
+                [
+                    0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+                ],
+            ),
+            (
+                'O',
+                [
+                    0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                'P',
+                [
+                    0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+                ],
+            ),
+            (
+                'Q',
+                [
+                    0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b11010, 0b01110,
+                ],
+            ),
+            (
+                'R',
+                [
+                    0b11110, 0b10001, 0b10001, 0b11110, 0b11000, 0b10100, 0b10010,
+                ],
+            ),
+            (
+                'S',
+                [
+                    0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                'T',
+                [
+                    0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+                ],
+            ),
+            (
+                'U',
+                [
+                    0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                'V',
+                [
+                    0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+                ],
+            ),
+            (
+                'W',
+                [
+                    0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+                ],
+            ),
+            (
+                'X',
+                [
+                    0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+                ],
+            ),
+            (
+                'Y',
+                [
+                    0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+                ],
+            ),
+            (
+                'Z',
+                [
+                    0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+                ],
+            ),
+            (
+                '0',
+                [
+                    0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                '1',
+                [
+                    0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+                ],
+            ),
+            (
+                '2',
+                [
+                    0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+                ],
+            ),
+            (
+                '3',
+                [
+                    0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                '4',
+                [
+                    0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+                ],
+            ),
+            (
+                '5',
+                [
+                    0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                '6',
+                [
+                    0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                '7',
+                [
+                    0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+                ],
+            ),
+            (
+                '8',
+                [
+                    0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                '9',
+                [
+                    0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b10001, 0b01110,
+                ],
+            ),
+            (
+                ' ',
+                [
+                    0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
+                ],
+            ),
+            (
+                '.',
+                [
+                    0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00011,
+                ],
+            ),
+            (
+                ':',
+                [
+                    0b00000, 0b00000, 0b00011, 0b00000, 0b00011, 0b00000, 0b00000,
+                ],
+            ),
+            (
+                '-',
+                [
+                    0b00000, 0b00000, 0b00000, 0b01110, 0b00000, 0b00000, 0b00000,
+                ],
+            ),
+            (
+                '/',
+                [
+                    0b00000, 0b00000, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000,
+                ],
+            ),
+            (
+                '?',
+                [
+                    0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100,
+                ],
+            ),
         ];
 
         // Dock geometry belongs to *this* output: its height, work area and
@@ -8123,140 +8731,177 @@ impl State {
             .map(|id| self.wm.dock_height_for_output(id))
             .unwrap_or(0);
         let strip = dock_output.and_then(|id| self.wm.dock_strip(id));
-        tracing::debug!("dock debug: dock_height={} mode_size={:?} entries={}", dock_height, mode_size.map(|s| (s.w, s.h)), dock_output.map(|id| self.wm.dock_entries_for(id).len()).unwrap_or(0));
+        tracing::debug!(
+            "dock debug: dock_height={} mode_size={:?} entries={}",
+            dock_height,
+            mode_size.map(|s| (s.w, s.h)),
+            dock_output
+                .map(|id| self.wm.dock_entries_for(id).len())
+                .unwrap_or(0)
+        );
         if let (Some(id), Some(strip)) = (dock_output, strip) {
-                let entries = self.wm.dock_entries_for(id);
-                let n = entries.len() as u32;
-                tracing::debug!("dock debug: drawing dock at y={} h={} n={} strip={:?}", strip.y, strip.height, n, strip);
-                if n > 0 {
-                    let dock_y = strip.y as f64;
-                    let dock_h = strip.height as i32;
-                    let total_w = strip.width as i32;
-                    let seg_w = total_w / n as i32;
+            let entries = self.wm.dock_entries_for(id);
+            let n = entries.len() as u32;
+            tracing::debug!(
+                "dock debug: drawing dock at y={} h={} n={} strip={:?}",
+                strip.y,
+                strip.height,
+                n,
+                strip
+            );
+            if n > 0 {
+                let dock_y = strip.y as f64;
+                let dock_h = strip.height as i32;
+                let total_w = strip.width as i32;
+                let seg_w = total_w / n as i32;
 
-                    // Z-order (smithay: earlier index = on top): segments are
-                    // pushed first, the base bar LAST so it sits at the BOTTOM
-                    // and shows through the 1px gaps between segments. Pushing
-                    // it first made it cover everything (black dock bug).
+                // Z-order (smithay: earlier index = on top): segments are
+                // pushed first, the base bar LAST so it sits at the BOTTOM
+                // and shows through the 1px gaps between segments. Pushing
+                // it first made it cover everything (black dock bug).
 
-                    // Buffer cache: rebuild only when geometry or entry states
-                    // change. Same MemoryRenderBuffer across frames = smithay
-                    // texture cache hit = no per-frame upload (the lag cause).
-                    let sig = crate::dock_buffer_signature(id, &entries, total_w, dock_h);
-                    let rebuild = {
-                        let cached = self.dock_buffers.lock().unwrap();
-                        match &*cached {
-                            Some((old_sig, _)) => *old_sig != sig,
-                            None => true,
+                // Buffer cache: rebuild only when geometry or entry states
+                // change. Same MemoryRenderBuffer across frames = smithay
+                // texture cache hit = no per-frame upload (the lag cause).
+                let sig = crate::dock_buffer_signature(id, &entries, total_w, dock_h);
+                let rebuild = {
+                    let cached = self.dock_buffers.lock().unwrap();
+                    match &*cached {
+                        Some((old_sig, _)) => *old_sig != sig,
+                        None => true,
+                    }
+                };
+                if rebuild {
+                    let mut bufs = Vec::with_capacity(entries.len() + 1);
+                    for (i, entry) in entries.iter().enumerate() {
+                        let w = if i as u32 == n.saturating_sub(1) {
+                            total_w.saturating_sub(seg_w * (n.saturating_sub(1) as i32))
+                        } else {
+                            seg_w
+                        };
+                        if w <= 2 {
+                            continue;
                         }
-                    };
-                    if rebuild {
-                        let mut bufs = Vec::with_capacity(entries.len() + 1);
-                        for (i, entry) in entries.iter().enumerate() {
-                            let w = if i as u32 == n.saturating_sub(1) {
-                                total_w.saturating_sub(seg_w * (n.saturating_sub(1) as i32))
-                            } else {
-                                seg_w
-                            };
-                            if w <= 2 {
-                                continue;
-                            }
-                            // Inset 1px left/right/top so the base bar shows as
-                            // separators; bottom stays flush with the screen edge.
-                            // e08s01t2: use saturating helper — subtraction used
-                            // to underflow and panic on tiny dock heights.
-                            let (seg_w_in, seg_h) = dock_inner_size(w, dock_h);
-                            let color: [u8; 4] = if entry.focused {
-                                [70u8, 110, 170, 255]  // focused: clearly blue
-                            } else if entry.minimized {
-                                [30u8, 30, 30, 255]    // minimized: near-black
-                            } else {
-                                [70u8, 70, 70, 255]    // active: medium gray
-                            };
-                            let mut pix = Vec::with_capacity(seg_w_in * seg_h * 4);
-                            for _ in 0..(seg_w_in * seg_h) {
-                                pix.extend_from_slice(&color);
-                            }
-                            // Stamp the label glyph directly into the segment
-                            // pixels (white on the segment color, fully opaque).
-                            let label = entry.app_id.chars().next()
-                                .or_else(|| entry.title.chars().next())
-                                .unwrap_or('?')
-                                .to_ascii_uppercase();
-                            let rows = FONT_5X7.iter()
-                                .find(|(g, _)| *g == label)
-                                .map(|(_, r)| *r)
-                                .unwrap_or([0; 7]);
-                            let layout = dock_segment_layout(seg_w_in, seg_h);
-                            let s = layout.scale;
-                            let ox = layout.offset_x;
-                            let oy = layout.offset_y;
-                            for (ry, &bits) in rows.iter().enumerate() {
-                                for rx in 0..5u32 {
-                                    if bits & (1 << (4 - rx)) != 0 {
-                                        for sy in 0..s {
-                                            for sx in 0..s {
-                                                let x = ox + rx as usize * s + sx;
-                                                let y = oy + ry * s + sy;
-                                                let idx = (y * seg_w_in + x) * 4;
-                                                pix[idx] = 255;
-                                                pix[idx + 1] = 255;
-                                                pix[idx + 2] = 255;
-                                            }
+                        // Inset 1px left/right/top so the base bar shows as
+                        // separators; bottom stays flush with the screen edge.
+                        // e08s01t2: use saturating helper — subtraction used
+                        // to underflow and panic on tiny dock heights.
+                        let (seg_w_in, seg_h) = dock_inner_size(w, dock_h);
+                        let color: [u8; 4] = if entry.focused {
+                            [70u8, 110, 170, 255] // focused: clearly blue
+                        } else if entry.minimized {
+                            [30u8, 30, 30, 255] // minimized: near-black
+                        } else {
+                            [70u8, 70, 70, 255] // active: medium gray
+                        };
+                        let mut pix = Vec::with_capacity(seg_w_in * seg_h * 4);
+                        for _ in 0..(seg_w_in * seg_h) {
+                            pix.extend_from_slice(&color);
+                        }
+                        // Stamp the label glyph directly into the segment
+                        // pixels (white on the segment color, fully opaque).
+                        let label = entry
+                            .app_id
+                            .chars()
+                            .next()
+                            .or_else(|| entry.title.chars().next())
+                            .unwrap_or('?')
+                            .to_ascii_uppercase();
+                        let rows = FONT_5X7
+                            .iter()
+                            .find(|(g, _)| *g == label)
+                            .map(|(_, r)| *r)
+                            .unwrap_or([0; 7]);
+                        let layout = dock_segment_layout(seg_w_in, seg_h);
+                        let s = layout.scale;
+                        let ox = layout.offset_x;
+                        let oy = layout.offset_y;
+                        for (ry, &bits) in rows.iter().enumerate() {
+                            for rx in 0..5u32 {
+                                if bits & (1 << (4 - rx)) != 0 {
+                                    for sy in 0..s {
+                                        for sx in 0..s {
+                                            let x = ox + rx as usize * s + sx;
+                                            let y = oy + ry * s + sy;
+                                            let idx = (y * seg_w_in + x) * 4;
+                                            pix[idx] = 255;
+                                            pix[idx + 1] = 255;
+                                            pix[idx + 2] = 255;
                                         }
                                     }
                                 }
                             }
-                            bufs.push(MemoryRenderBuffer::from_slice(
-                                &pix, Fourcc::Argb8888, (seg_w_in as i32, seg_h as i32), 1, Transform::Normal, None,
-                            ));
                         }
-                        // Base bar LAST = bottom z: shows through the 1px gaps
-                        // between segments so they read as separate buttons.
-                        {
-                            let mut pix = Vec::with_capacity(total_w as usize * dock_h as usize * 4);
-                            for _ in 0..(total_w as usize * dock_h as usize) {
-                                pix.extend_from_slice(&[15u8, 15, 15, 255]);
-                            }
-                            bufs.push(MemoryRenderBuffer::from_slice(
-                                &pix, Fourcc::Argb8888, (total_w, dock_h), 1, Transform::Normal, None,
-                            ));
-                        }
-                        *self.dock_buffers.lock().unwrap() = Some((sig, bufs));
+                        bufs.push(MemoryRenderBuffer::from_slice(
+                            &pix,
+                            Fourcc::Argb8888,
+                            (seg_w_in as i32, seg_h as i32),
+                            1,
+                            Transform::Normal,
+                            None,
+                        ));
                     }
-                    let dock_buffers = self.dock_buffers.lock().unwrap();
-                    if let Some((_, bufs)) = dock_buffers.as_ref() {
-                        for (i, buf) in bufs.iter().enumerate() {
-                            let pos = if i < entries.len() {
-                                let seg_x = strip.x as f64 + i as f64 * seg_w as f64 + 1.0;
-                                Point::from((seg_x, dock_y))
-                            } else {
-                                Point::from((strip.x as f64, dock_y))
-                            };
-                            if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
-                                &mut renderer,
-                                pos,
-                                buf,
-                                None, None, None, Kind::Unspecified,
-                            ) {
-                                dock_elements.push(EswmRenderElements::Cursor(elem));
-                            }
+                    // Base bar LAST = bottom z: shows through the 1px gaps
+                    // between segments so they read as separate buttons.
+                    {
+                        let mut pix = Vec::with_capacity(total_w as usize * dock_h as usize * 4);
+                        for _ in 0..(total_w as usize * dock_h as usize) {
+                            pix.extend_from_slice(&[15u8, 15, 15, 255]);
+                        }
+                        bufs.push(MemoryRenderBuffer::from_slice(
+                            &pix,
+                            Fourcc::Argb8888,
+                            (total_w, dock_h),
+                            1,
+                            Transform::Normal,
+                            None,
+                        ));
+                    }
+                    *self.dock_buffers.lock().unwrap() = Some((sig, bufs));
+                }
+                let dock_buffers = self.dock_buffers.lock().unwrap();
+                if let Some((_, bufs)) = dock_buffers.as_ref() {
+                    for (i, buf) in bufs.iter().enumerate() {
+                        let pos = if i < entries.len() {
+                            let seg_x = strip.x as f64 + i as f64 * seg_w as f64 + 1.0;
+                            Point::from((seg_x, dock_y))
+                        } else {
+                            Point::from((strip.x as f64, dock_y))
+                        };
+                        if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
+                            &mut renderer,
+                            pos,
+                            buf,
+                            None,
+                            None,
+                            None,
+                            Kind::Unspecified,
+                        ) {
+                            dock_elements.push(EswmRenderElements::Cursor(elem));
                         }
                     }
                 }
             }
+        }
         // e08s02t4: assemble bands in the policy order. Index 0 draws last
         // (on top): cursor, lock surface, fullscreen, overlay/top, dock, windows, background.
         let session_locked = self.session_locked;
         let fullscreen_active = placed.iter().any(|(_, _, _, id, _, _, _, _)| {
-            matches!(self.wm.window(*id).map(|w| w.mode.presentation), Some(wm::Presentation::Fullscreen))
+            matches!(
+                self.wm.window(*id).map(|w| w.mode.presentation),
+                Some(wm::Presentation::Fullscreen)
+            )
         });
         // Collect lock surface elements when session is locked. The surface
         // tree carries subsurfaces too, so use the same helper as client
         // windows instead of poking one surface and hoping for the best.
         let mut lock_surface_elements: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         if session_locked {
-            let output_id = self.wm.outputs().find(|o| o.name == output.name()).map(|o| o.id);
+            let output_id = self
+                .wm
+                .outputs()
+                .find(|o| o.name == output.name())
+                .map(|o| o.id);
             if let Some(lock_surface) = output_id.and_then(|id| self.lock_surfaces.get(&id)) {
                 let location = output
                     .current_location()
@@ -8301,7 +8946,13 @@ impl State {
                 None,
             );
             if let Ok(primed) = MemoryRenderBufferRenderElement::from_buffer(
-                &mut renderer, Point::from((0f64, 0f64)), &blank, None, None, None, Kind::Unspecified,
+                &mut renderer,
+                Point::from((0f64, 0f64)),
+                &blank,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
             ) {
                 elements.push(EswmRenderElements::Cursor(primed));
             }
@@ -8362,7 +9013,10 @@ impl State {
                             if !self.session_locked {
                                 // Draining here also covers an occluded window.
                                 // A later display callback sees an empty queue.
-                                send_frames_surface_tree(&ws, udev.start.elapsed().as_millis() as u32);
+                                send_frames_surface_tree(
+                                    &ws,
+                                    udev.start.elapsed().as_millis() as u32,
+                                );
                             }
                         }
                         None => crate::image_capture::fail_image_capture_stopped(&capture),
@@ -8380,37 +9034,60 @@ impl State {
             None => return false,
         };
 
-        tracing::debug!("render debug: output.current_location={:?} output.current_transform={:?} output.current_scale={:?} output.current_mode={:?}",
-            output.current_location(), output.current_transform(), output.current_scale(), output.current_mode());
+        tracing::debug!(
+            "render debug: output.current_location={:?} output.current_transform={:?} output.current_scale={:?} output.current_mode={:?}",
+            output.current_location(),
+            output.current_transform(),
+            output.current_scale(),
+            output.current_mode()
+        );
         let _ = mode_size;
 
         let prep_started = Instant::now();
         let zoom = self.touchpad.zoom.unwrap_or(1.);
         let clear = smithay::backend::renderer::Color32F::new(0.6, 0.6, 0.6, 1.0);
         let magnified = if zoom > 1. && !self.session_locked {
-            zoom_frame(&mut renderer, &elements, &mut surface.zoom_texture,
-                &output, pointer_location, zoom, clear)
-                .inspect_err(|why| warn!("desktop zoom skipped: {why}")).ok()
+            zoom_frame(
+                &mut renderer,
+                &elements,
+                &mut surface.zoom_texture,
+                &output,
+                pointer_location,
+                zoom,
+                clear,
+            )
+            .inspect_err(|why| warn!("desktop zoom skipped: {why}"))
+            .ok()
         } else {
             surface.zoom_texture = None;
             None
         };
         let result = if let Some(scene) = magnified {
-            surface.drm_output.render_frame(&mut renderer, &[scene], clear, FrameFlags::empty())
+            surface
+                .drm_output
+                .render_frame(&mut renderer, &[scene], clear, FrameFlags::empty())
                 .map(|r| (!r.is_empty, r.states))
         } else {
-            surface.drm_output.render_frame(
-                &mut renderer, &elements, clear,
-                FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT,
-            ).map(|r| (!r.is_empty, r.states))
+            surface
+                .drm_output
+                .render_frame(
+                    &mut renderer,
+                    &elements,
+                    clear,
+                    FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
+                        | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT,
+                )
+                .map(|r| (!r.is_empty, r.states))
         }
-            .map_err(|err| match err {
-                smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => SwapBuffersError::from(err),
-                smithay::backend::drm::compositor::RenderFrameError::RenderFrame(
-                    OutputDamageTrackerError::Rendering(err),
-                ) => SwapBuffersError::from(err),
-                _ => unreachable!(),
-            });
+        .map_err(|err| match err {
+            smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => {
+                SwapBuffersError::from(err)
+            }
+            smithay::backend::drm::compositor::RenderFrameError::RenderFrame(
+                OutputDamageTrackerError::Rendering(err),
+            ) => SwapBuffersError::from(err),
+            _ => unreachable!(),
+        });
 
         let prep_ms = prep_started.elapsed().as_secs_f64() * 1000.0;
 
@@ -8435,7 +9112,10 @@ impl State {
                 // and skipping the flip made the cursor vanish.
                 let mut empty_error = false;
                 let queue_started = Instant::now();
-                let queued = match surface.drm_output.queue_frame(None::<OutputPresentationFeedback>) {
+                let queued = match surface
+                    .drm_output
+                    .queue_frame(None::<OutputPresentationFeedback>)
+                {
                     Ok(()) => {
                         surface.frame_in_flight = true;
                         surface.queued_at = Some(queue_started);
@@ -8466,7 +9146,11 @@ impl State {
                     // the moment the client may render its next frame while
                     // ours is in flight (Hyprland sends callbacks here too).
                     sent_callbacks = true;
-                    tracing::debug!("render: {} elements, queued (placed={})", elements.len(), placed.len());
+                    tracing::debug!(
+                        "render: {} elements, queued (placed={})",
+                        elements.len(),
+                        placed.len()
+                    );
                     // First paint after a workspace switch: measure the
                     // user-perceived keypress -> window-visible latency.
                     if let Some(switch_at) = self.switch_paint_pending.take() {
@@ -8477,14 +9161,18 @@ impl State {
                             .and_then(|u| u.backends.get(&node))
                             .and_then(|b| b.surfaces.get(&crtc))
                             .and_then(|s| self.wm.output_id_by_name(&s.output.name()));
-                        let ws = out.and_then(|id| self.wm.output(id)).map(|o| o.active_workspace);
+                        let ws = out
+                            .and_then(|id| self.wm.output(id))
+                            .map(|o| o.active_workspace);
                         let ws_windows = ws
                             .and_then(|w| self.wm.workspace(w))
                             .map(|w| w.windows.len())
                             .unwrap_or(0);
                         tracing::info!(
                             "workspace switch paint: {ms:.1} ms after keypress, ws={:?} windows={} placed={}",
-                            ws, ws_windows, placed.len(),
+                            ws,
+                            ws_windows,
+                            placed.len(),
                         );
                     }
                 } else if empty_error {
@@ -8498,7 +9186,8 @@ impl State {
                 debug!("error during rendering: {err:#?}");
                 match err {
                     SwapBuffersError::AlreadySwapped => false,
-                    SwapBuffersError::TemporaryFailure(err) => match err.downcast_ref::<DrmError>() {
+                    SwapBuffersError::TemporaryFailure(err) => match err.downcast_ref::<DrmError>()
+                    {
                         Some(DrmError::DeviceInactive) => true,
                         Some(DrmError::Access(DrmAccessError { source, .. })) => {
                             source.kind() == io::ErrorKind::PermissionDenied
@@ -8544,18 +9233,15 @@ impl State {
                 .as_ref()
                 .unwrap()
                 .clone()
-                .insert_source(
-                    timer,
-                    move |_, _, data: &mut State| {
-                        if !data.redraw_needed {
-                            return TimeoutAction::Drop;
-                        }
-                        if data.render(node, Some(crtc), now(data)) {
-                            data.redraw_needed = false;
-                        }
-                        TimeoutAction::Drop
-                    },
-                )
+                .insert_source(timer, move |_, _, data: &mut State| {
+                    if !data.redraw_needed {
+                        return TimeoutAction::Drop;
+                    }
+                    if data.render(node, Some(crtc), now(data)) {
+                        data.redraw_needed = false;
+                    }
+                    TimeoutAction::Drop
+                })
                 .expect("failed to schedule damage test timer");
         }
 
@@ -8796,16 +9482,58 @@ enum DeviceAddError {
 mod tests {
     use super::*;
     #[test]
+    fn browser_child_surface_receives_local_pointer() {
+        let pos = Point::from((150.5, 97.25));
+        let origin = Point::from((10.25, 20.0));
+        let hit = client_tree_hit(1, pos, origin, |_, local| {
+            assert_eq!(local, Point::from((140.25, 77.25)));
+            Some((2, Point::from((120, 60))))
+        });
+        assert_eq!(hit, (2, Point::from((130.25, 80.0))));
+        assert_eq!(client_tree_hit(1, pos, origin, |_, _| None), (1, origin));
+    }
+
+    #[test]
+    fn layer_mask_tracks_each_commit_and_resize() {
+        let size = Size::from((960, 581));
+        let mut commit = CommitCounter::default();
+        let old = LayerMaskKey { commit, size };
+        assert_eq!(old, LayerMaskKey { commit, size });
+        assert_ne!(
+            old,
+            LayerMaskKey {
+                commit,
+                size: Size::from((960, 600))
+            }
+        );
+        commit.increment();
+        assert_ne!(old, LayerMaskKey { commit, size });
+    }
+
+    #[test]
+    fn layer_mask_uses_clipped_physical_input_bounds() {
+        let size = Size::from((960, 581));
+        let rect = Rectangle::new((300, -8).into(), (400, 108).into());
+        assert_eq!(
+            mask_input_bounds(Some(rect), size, 1.5),
+            Some(Rectangle::new((450, 0).into(), (510, 150).into()))
+        );
+        assert_eq!(mask_input_bounds(None, size, 1.0), None);
+        let outside = Rectangle::new((980, 0).into(), (16, 16).into());
+        assert_eq!(mask_input_bounds(Some(outside), size, 1.0), None);
+    }
+
+    #[test]
     fn desktop_zoom_keeps_pointer_fixed_and_samples_inside_frame() {
         for factor in [1., 1.25, 2., 100.] {
-            for (x,y) in [(0.,0.), (431.25,670.5), (1919.,1199.), (-10.,1300.)] {
-                let src = zoom_source((1920,1200), (x,y), factor);
+            for (x, y) in [(0., 0.), (431.25, 670.5), (1919., 1199.), (-10., 1300.)] {
+                let src = zoom_source((1920, 1200), (x, y), factor);
                 assert!(src.loc.x >= 0. && src.loc.y >= 0.);
                 assert!(src.loc.x + src.size.w <= 1920.00001);
                 assert!(src.loc.y + src.size.h <= 1200.00001);
-                let (px,py) = (x.clamp(0.,1920.), y.clamp(0.,1200.));
-                assert!(((px-src.loc.x)*factor-px).abs() < 0.00001);
-                assert!(((py-src.loc.y)*factor-py).abs() < 0.00001);
+                let (px, py) = (x.clamp(0., 1920.), y.clamp(0., 1200.));
+                assert!(((px - src.loc.x) * factor - px).abs() < 0.00001);
+                assert!(((py - src.loc.y) * factor - py).abs() < 0.00001);
             }
         }
     }
@@ -8813,11 +9541,17 @@ mod tests {
     #[test]
     fn keyboard_zoom_uses_current_pinch_level() {
         let display = wayland_server::Display::<State>::new().unwrap();
-        let mut state = crate::new_state("test",&display.handle(),true);
+        let mut state = crate::new_state("test", &display.handle(), true);
         state.touchpad.zoom = Some(1.6);
-        for (action,expected) in [("zoom_in",2.),("zoom_out",1.6),("zoom_out",1.28),("zoom_out",1.024),("zoom_out",1.)] {
+        for (action, expected) in [
+            ("zoom_in", 2.),
+            ("zoom_out", 1.6),
+            ("zoom_out", 1.28),
+            ("zoom_out", 1.024),
+            ("zoom_out", 1.),
+        ] {
             let _ = execute_action(&mut state, action, None, &None, &None);
-            assert!((state.touchpad.zoom.unwrap()-expected).abs()<1e-8);
+            assert!((state.touchpad.zoom.unwrap() - expected).abs() < 1e-8);
             assert!(state.redraw_needed);
         }
     }
@@ -8827,9 +9561,15 @@ mod tests {
     fn layout_actions_dispatch_through_execute_action() {
         let display = wayland_server::Display::<State>::new().unwrap();
         let mut state = crate::new_state("test", &display.handle(), true);
-        let output = state
-            .wm
-            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let output = state.wm.add_output(
+            "test",
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let master = state.wm.add_window(output, "kitty", "one").unwrap();
         let _stack = state.wm.add_window(output, "kitty", "two").unwrap();
         let before = state.wm.window(master).unwrap().target_rect.width;
@@ -8840,13 +9580,29 @@ mod tests {
         let mid = state.wm.window(master).unwrap().target_rect.width;
         let _ = execute_action(&mut state, "increase_master_ratio", Some(20), &None, &None);
         assert!(state.wm.window(master).unwrap().target_rect.width > mid);
-        let _ = execute_action(&mut state, "cycle_master_orientation_next", None, &None, &None);
+        let _ = execute_action(
+            &mut state,
+            "cycle_master_orientation_next",
+            None,
+            &None,
+            &None,
+        );
         assert_eq!(
-            state.wm.outputs().find(|o| o.id == output).unwrap().master_orientation,
+            state
+                .wm
+                .outputs()
+                .find(|o| o.id == output)
+                .unwrap()
+                .master_orientation,
             wm::MasterOrientation::Right
         );
         // Dwindle ops: no tree under master layout is a clean no-op intercept.
-        for action in ["dwindle_toggle_split", "dwindle_swap_split", "dwindle_split_increase", "dwindle_split_decrease"] {
+        for action in [
+            "dwindle_toggle_split",
+            "dwindle_swap_split",
+            "dwindle_split_increase",
+            "dwindle_split_decrease",
+        ] {
             let result = execute_action(&mut state, action, None, &None, &None);
             assert!(matches!(result, FilterResult::Intercept(())), "{action}");
         }
@@ -8858,9 +9614,15 @@ mod tests {
     fn preselect_dispatch_maps_arg_to_axis() {
         let display = wayland_server::Display::<State>::new().unwrap();
         let mut state = crate::new_state("test", &display.handle(), true);
-        let output = state
-            .wm
-            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let output = state.wm.add_output(
+            "test",
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let _w = state.wm.add_window(output, "kitty", "one").unwrap();
         let stored = |state: &State| {
             state
@@ -8880,9 +9642,15 @@ mod tests {
     fn multi_master_dispatch_through_execute_action() {
         let display = wayland_server::Display::<State>::new().unwrap();
         let mut state = crate::new_state("test", &display.handle(), true);
-        let output = state
-            .wm
-            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let output = state.wm.add_output(
+            "test",
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let w1 = state.wm.add_window(output, "kitty", "one").unwrap();
         let w2 = state.wm.add_window(output, "kitty", "two").unwrap();
         let _w3 = state.wm.add_window(output, "kitty", "three").unwrap();
@@ -8901,9 +9669,15 @@ mod tests {
     fn directional_focus_dispatch_through_execute_action() {
         let display = wayland_server::Display::<State>::new().unwrap();
         let mut state = crate::new_state("test", &display.handle(), true);
-        let output = state
-            .wm
-            .add_output("test", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let output = state.wm.add_output(
+            "test",
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let master = state.wm.add_window(output, "kitty", "one").unwrap();
         let stack = state.wm.add_window(output, "kitty", "two").unwrap();
         assert!(state.wm.focus_window(master));
@@ -8922,13 +9696,30 @@ mod tests {
     fn output_connect_position_uses_config_then_auto_placement() {
         let mut manager = wm::WindowManager::new();
         let mut decoration = wm::DecorationConfig::standard();
-        assert_eq!(resolve_output_position(&decoration, &manager, "eDP-1"), (0, 0));
+        assert_eq!(
+            resolve_output_position(&decoration, &manager, "eDP-1"),
+            (0, 0)
+        );
 
-        manager.add_output("eDP-1", wm::Rect { x: 0, y: 0, width: 1920, height: 1080 });
-        assert_eq!(resolve_output_position(&decoration, &manager, "HDMI-A-1"), (1920, 0));
+        manager.add_output(
+            "eDP-1",
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
+        assert_eq!(
+            resolve_output_position(&decoration, &manager, "HDMI-A-1"),
+            (1920, 0)
+        );
 
         assert!(decoration.set_output_position("HDMI-A-1", 800, 120));
-        assert_eq!(resolve_output_position(&decoration, &manager, "HDMI-A-1"), (800, 120));
+        assert_eq!(
+            resolve_output_position(&decoration, &manager, "HDMI-A-1"),
+            (800, 120)
+        );
         assert_eq!(
             resolve_output_position(&decoration, &manager, "DP-1"),
             (1920, 0),
@@ -8938,8 +9729,14 @@ mod tests {
 
     #[test]
     fn split_cursor_icon_matches_drag_axis() {
-        assert!(matches!(split_cursor_icon(wm::SplitAxis::Vertical), CursorIcon::EwResize));
-        assert!(matches!(split_cursor_icon(wm::SplitAxis::Horizontal), CursorIcon::NsResize));
+        assert!(matches!(
+            split_cursor_icon(wm::SplitAxis::Vertical),
+            CursorIcon::EwResize
+        ));
+        assert!(matches!(
+            split_cursor_icon(wm::SplitAxis::Horizontal),
+            CursorIcon::NsResize
+        ));
     }
 
     // BUG-2026-11-24-SUPER-DRAG-LEAK: the compositor must swallow the button
@@ -8952,7 +9749,12 @@ mod tests {
             window: 1,
             mode: DragMode::Move,
             start: Point::from((0.0, 0.0)),
-            orig_rect: wm::Rect { x: 0, y: 0, width: 100, height: 100 },
+            orig_rect: wm::Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
             button: BTN_LEFT,
             edge: wm::ResizeEdge::SouthEast,
             split: None,
@@ -8960,7 +9762,10 @@ mod tests {
             cancelled: false,
         };
         assert!(drag_consumes_button(Some(drag), BTN_LEFT));
-        assert!(!drag_consumes_button(Some(drag), BTN_RIGHT), "other buttons still belong to the app");
+        assert!(
+            !drag_consumes_button(Some(drag), BTN_RIGHT),
+            "other buttons still belong to the app"
+        );
         assert!(!drag_consumes_button(None, BTN_LEFT));
     }
 
@@ -8968,7 +9773,12 @@ mod tests {
     // instead of the old bottom-right-only growth; move must ignore it.
     #[test]
     fn drag_rect_resize_follows_the_carried_edge() {
-        let orig = wm::Rect { x: 100, y: 200, width: 300, height: 200 };
+        let orig = wm::Rect {
+            x: 100,
+            y: 200,
+            width: 300,
+            height: 200,
+        };
         let bounds = (200, 150);
         let limit = (u32::MAX, u32::MAX);
         let drag = |mode, edge| DragState {
@@ -8985,12 +9795,32 @@ mod tests {
         let at = Point::from((60.0, 170.0));
 
         assert_eq!(
-            drag_rect(drag(DragMode::Resize, wm::ResizeEdge::NorthWest), at, bounds, limit),
-            wm::Rect { x: 60, y: 170, width: 340, height: 230 }
+            drag_rect(
+                drag(DragMode::Resize, wm::ResizeEdge::NorthWest),
+                at,
+                bounds,
+                limit
+            ),
+            wm::Rect {
+                x: 60,
+                y: 170,
+                width: 340,
+                height: 230
+            }
         );
         assert_eq!(
-            drag_rect(drag(DragMode::Move, wm::ResizeEdge::SouthEast), at, bounds, limit),
-            wm::Rect { x: 60, y: 170, width: 300, height: 200 }
+            drag_rect(
+                drag(DragMode::Move, wm::ResizeEdge::SouthEast),
+                at,
+                bounds,
+                limit
+            ),
+            wm::Rect {
+                x: 60,
+                y: 170,
+                width: 300,
+                height: 200
+            }
         );
     }
 
@@ -8998,7 +9828,12 @@ mod tests {
     // drag only engages after 3px of travel; Escape cancels and restores.
     #[test]
     fn drag_threshold_gates_geometry_and_escape_cancels() {
-        let orig = wm::Rect { x: 100, y: 100, width: 300, height: 200 };
+        let orig = wm::Rect {
+            x: 100,
+            y: 100,
+            width: 300,
+            height: 200,
+        };
         let start = Point::from((100.0, 100.0));
         let mk = |armed: bool, cancelled: bool| DragState {
             window: 1,
@@ -9023,16 +9858,32 @@ mod tests {
         let three_px = Point::from((103.0, 100.0));
         assert_eq!(
             drag_rect_if_armed(mk(false, false), three_px, limits, limits, DRAG_THRESHOLD),
-            Some(wm::Rect { x: 103, y: 100, width: 300, height: 200 })
+            Some(wm::Rect {
+                x: 103,
+                y: 100,
+                width: 300,
+                height: 200
+            })
         );
         // Once armed, even a 1px move tracks the pointer.
         assert_eq!(
             drag_rect_if_armed(mk(true, false), two_px, limits, limits, DRAG_THRESHOLD),
-            Some(wm::Rect { x: 102, y: 100, width: 300, height: 200 })
+            Some(wm::Rect {
+                x: 102,
+                y: 100,
+                width: 300,
+                height: 200
+            })
         );
         // Escape: no geometry change however far the pointer travels.
         assert_eq!(
-            drag_rect_if_armed(mk(true, true), Point::from((400.0, 400.0)), limits, limits, DRAG_THRESHOLD),
+            drag_rect_if_armed(
+                mk(true, true),
+                Point::from((400.0, 400.0)),
+                limits,
+                limits,
+                DRAG_THRESHOLD
+            ),
             None
         );
     }
@@ -9103,9 +9954,21 @@ mod tests {
             0.7,
             "non-finite presence counts as opaque, then dims"
         );
-        assert_eq!(window_surface_alpha(1.0, false, 0.85, 1.5, 1.0), 1.0, "opacity clamps at 1");
-        assert_eq!(window_surface_alpha(1.0, true, 1.5, 0.7, 1.0), 1.0, "active opacity clamps at 1");
-        assert_eq!(window_surface_alpha(1.0, false, 0.85, -0.5, 1.0), 0.0, "opacity clamps at 0");
+        assert_eq!(
+            window_surface_alpha(1.0, false, 0.85, 1.5, 1.0),
+            1.0,
+            "opacity clamps at 1"
+        );
+        assert_eq!(
+            window_surface_alpha(1.0, true, 1.5, 0.7, 1.0),
+            1.0,
+            "active opacity clamps at 1"
+        );
+        assert_eq!(
+            window_surface_alpha(1.0, false, 0.85, -0.5, 1.0),
+            0.0,
+            "opacity clamps at 0"
+        );
     }
 
     // e19s03t3: the client alpha modifier composes multiplicatively
@@ -9120,14 +9983,26 @@ mod tests {
         assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, 1.0), 0.7);
         assert_eq!(window_surface_alpha(0.5, false, 0.85, 0.7, 1.0), 0.35);
         // The modifier clamps like every other factor in the chain.
-        assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, 1.5), 0.7, "modifier clamps at 1");
-        assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, -0.5), 0.0, "modifier clamps at 0");
+        assert_eq!(
+            window_surface_alpha(1.0, false, 0.85, 0.7, 1.5),
+            0.7,
+            "modifier clamps at 1"
+        );
+        assert_eq!(
+            window_surface_alpha(1.0, false, 0.85, 0.7, -0.5),
+            0.0,
+            "modifier clamps at 0"
+        );
         assert_eq!(
             window_surface_alpha(1.0, false, 0.85, 0.7, f32::NAN),
             0.7,
             "non-finite modifier counts as opaque"
         );
-        assert_eq!(window_surface_alpha(1.0, false, 0.85, 0.7, 0.0), 0.0, "zero modifier hides the surface");
+        assert_eq!(
+            window_surface_alpha(1.0, false, 0.85, 0.7, 0.0),
+            0.0,
+            "zero modifier hides the surface"
+        );
     }
 
     // e21s03 — axis scaling helpers: bad factors degrade to 1.0, never NaN.
@@ -9137,8 +10012,16 @@ mod tests {
         assert_eq!(scaled_axis_amount(-3.0, 0.5), -1.5);
         assert_eq!(scaled_axis_amount(10.0, 0.0), 0.0);
         assert_eq!(scaled_axis_amount(10.0, 1.0), 10.0);
-        assert_eq!(scaled_axis_amount(10.0, -1.0), 10.0, "negative factor falls back to 1");
-        assert_eq!(scaled_axis_amount(10.0, f64::NAN), 10.0, "NaN factor falls back to 1");
+        assert_eq!(
+            scaled_axis_amount(10.0, -1.0),
+            10.0,
+            "negative factor falls back to 1"
+        );
+        assert_eq!(
+            scaled_axis_amount(10.0, f64::NAN),
+            10.0,
+            "NaN factor falls back to 1"
+        );
         assert_eq!(
             scaled_axis_amount(10.0, f64::INFINITY),
             10.0,
@@ -9159,24 +10042,48 @@ mod tests {
     #[test]
     fn resolve_swipe_picks_dominant_axis() {
         let t = 100.0;
-        assert_eq!(resolve_swipe_kind(0.0, -150.0, false, t), Some(GestureKind::SwipeUp));
-        assert_eq!(resolve_swipe_kind(0.0, 150.0, false, t), Some(GestureKind::SwipeDown));
-        assert_eq!(resolve_swipe_kind(-150.0, 0.0, false, t), Some(GestureKind::SwipeLeft));
-        assert_eq!(resolve_swipe_kind(150.0, 0.0, false, t), Some(GestureKind::SwipeRight));
+        assert_eq!(
+            resolve_swipe_kind(0.0, -150.0, false, t),
+            Some(GestureKind::SwipeUp)
+        );
+        assert_eq!(
+            resolve_swipe_kind(0.0, 150.0, false, t),
+            Some(GestureKind::SwipeDown)
+        );
+        assert_eq!(
+            resolve_swipe_kind(-150.0, 0.0, false, t),
+            Some(GestureKind::SwipeLeft)
+        );
+        assert_eq!(
+            resolve_swipe_kind(150.0, 0.0, false, t),
+            Some(GestureKind::SwipeRight)
+        );
         // A swipe up that set off a little sideways is still up:
         // totals beat first movement (Tacit's swipeVerb lesson).
-        assert_eq!(resolve_swipe_kind(80.0, -200.0, false, t), Some(GestureKind::SwipeUp));
-        assert_eq!(resolve_swipe_kind(-200.0, 80.0, false, t), Some(GestureKind::SwipeLeft));
+        assert_eq!(
+            resolve_swipe_kind(80.0, -200.0, false, t),
+            Some(GestureKind::SwipeUp)
+        );
+        assert_eq!(
+            resolve_swipe_kind(-200.0, 80.0, false, t),
+            Some(GestureKind::SwipeLeft)
+        );
         // Short brush: dominant axis under threshold.
         assert_eq!(resolve_swipe_kind(30.0, -40.0, false, t), None);
         // Exactly at threshold resolves.
-        assert_eq!(resolve_swipe_kind(0.0, -100.0, false, t), Some(GestureKind::SwipeUp));
+        assert_eq!(
+            resolve_swipe_kind(0.0, -100.0, false, t),
+            Some(GestureKind::SwipeUp)
+        );
         // Cancelled never resolves, however far it travelled.
         assert_eq!(resolve_swipe_kind(0.0, -500.0, true, t), None);
         // NaN totals never resolve (no parkour from bad deltas).
         assert_eq!(resolve_swipe_kind(f64::NAN, -500.0, false, t), None);
         // Bad threshold falls back to the default instead of panicking.
-        assert_eq!(resolve_swipe_kind(0.0, -150.0, false, f64::NAN), Some(GestureKind::SwipeUp));
+        assert_eq!(
+            resolve_swipe_kind(0.0, -150.0, false, f64::NAN),
+            Some(GestureKind::SwipeUp)
+        );
     }
 
     #[test]
@@ -9197,14 +10104,20 @@ mod tests {
         let mut tracker = GestureTracker::swipe(4);
         tracker.add_swipe(-60.0, 10.0);
         tracker.add_swipe(-80.0, 5.0);
-        assert_eq!(tracker.finish(false, 100.0), Some((4, GestureKind::SwipeLeft)));
+        assert_eq!(
+            tracker.finish(false, 100.0),
+            Some((4, GestureKind::SwipeLeft))
+        );
         assert_eq!(tracker.finish(true, 100.0), None);
 
         // Pinch: latest absolute scale wins.
         let mut tracker = GestureTracker::pinch(3);
         tracker.set_pinch_scale(1.4);
         tracker.set_pinch_scale(0.7);
-        assert_eq!(tracker.finish(false, 100.0), Some((3, GestureKind::PinchIn)));
+        assert_eq!(
+            tracker.finish(false, 100.0),
+            Some((3, GestureKind::PinchIn))
+        );
     }
 
     // BUG-2026-12-08-DMABUF-RETRY-STORM: capture/refresh throttles.
@@ -9213,7 +10126,10 @@ mod tests {
     // rates the probe+import churn is itself a stall source.
     #[test]
     fn dmabuf_probe_cached_after_first_import() {
-        assert_eq!(dmabuf_probe_decision(false, false, false), DmabufProbe::Probe);
+        assert_eq!(
+            dmabuf_probe_decision(false, false, false),
+            DmabufProbe::Probe
+        );
         assert_eq!(
             dmabuf_probe_decision(true, false, false),
             DmabufProbe::SkipGood,
@@ -9275,7 +10191,10 @@ mod tests {
     // the compositor on the game's first fullscreen frames.
     #[test]
     fn close_capture_skips_fullscreen() {
-        assert!(close_capture_wanted(false, true), "due capture for a normal window");
+        assert!(
+            close_capture_wanted(false, true),
+            "due capture for a normal window"
+        );
         assert!(
             !close_capture_wanted(true, true),
             "fullscreen capture is never wanted, however due"
@@ -9289,9 +10208,18 @@ mod tests {
         let now = Instant::now();
         let recent = now - Duration::from_millis(50);
         let old = now - Duration::from_millis(150);
-        assert!(window_capture_due(None, now, false, false), "first capture always");
-        assert!(window_capture_due(Some(recent), now, true, false), "resize always");
-        assert!(!window_capture_due(Some(recent), now, false, false), "no new commit");
+        assert!(
+            window_capture_due(None, now, false, false),
+            "first capture always"
+        );
+        assert!(
+            window_capture_due(Some(recent), now, true, false),
+            "resize always"
+        );
+        assert!(
+            !window_capture_due(Some(recent), now, false, false),
+            "no new commit"
+        );
         assert!(
             !window_capture_due(Some(recent), now, false, true),
             "50ms-old capture is fresh enough"
@@ -9305,6 +10233,11 @@ mod tests {
     #[test]
     fn backdrop_refresh_throttle_decision() {
         let now = Instant::now();
+        // Mid-animation the frost holds still: due or not, no re-freeze
+        // until the presence motion lands (the slideshow stays cancelled).
+        assert!(backdrop_refresh_allowed(true, false));
+        assert!(!backdrop_refresh_allowed(true, true));
+        assert!(!backdrop_refresh_allowed(false, false));
         assert!(backdrop_refresh_due(None, now), "first refresh always");
         assert!(
             !backdrop_refresh_due(Some(now - Duration::from_millis(50)), now),
@@ -9329,10 +10262,8 @@ mod tests {
 
     #[test]
     fn clamp_point_to_region_clamps_each_axis() {
-        let region = Rectangle::<f64, Logical>::new(
-            Point::from((100.0, 100.0)),
-            Size::from((200.0, 150.0)),
-        );
+        let region =
+            Rectangle::<f64, Logical>::new(Point::from((100.0, 100.0)), Size::from((200.0, 150.0)));
         assert_eq!(
             clamp_point_to_region(Point::from((150.0, 120.0)), region),
             Point::from((150.0, 120.0)),
@@ -9343,10 +10274,8 @@ mod tests {
             Point::from((100.0, 250.0)),
             "outside clamps per axis"
         );
-        let degenerate = Rectangle::<f64, Logical>::new(
-            Point::from((100.0, 100.0)),
-            Size::from((0.0, 0.0)),
-        );
+        let degenerate =
+            Rectangle::<f64, Logical>::new(Point::from((100.0, 100.0)), Size::from((0.0, 0.0)));
         assert_eq!(
             clamp_point_to_region(Point::from((500.0, 500.0)), degenerate),
             Point::from((100.0, 100.0)),
@@ -9359,29 +10288,49 @@ mod tests {
     #[test]
     fn layer_glass_rect_clips_to_exclusive_band() {
         use smithay::wayland::shell::wlr_layer::Anchor;
-        let geom = wm::Rect { x: 0, y: 0, width: 1920, height: 1200 };
+        let geom = wm::Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1200,
+        };
         // Top-anchored bar, zone 36: only the strip frosts.
         assert_eq!(
             layer_glass_rect(geom, Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 36),
-            wm::Rect { x: 0, y: 0, width: 1920, height: 36 }
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 36
+            }
         );
         // Bottom band anchors at the bottom edge.
         assert_eq!(
             layer_glass_rect(geom, Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, 48),
-            wm::Rect { x: 0, y: 1152, width: 1920, height: 48 }
+            wm::Rect {
+                x: 0,
+                y: 1152,
+                width: 1920,
+                height: 48
+            }
         );
         // Left dock.
         assert_eq!(
             layer_glass_rect(geom, Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM, 300),
-            wm::Rect { x: 0, y: 0, width: 300, height: 1200 }
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 300,
+                height: 1200
+            }
         );
         // Zone larger than the surface clamps to the surface.
+        assert_eq!(layer_glass_rect(geom, Anchor::TOP, 5000), geom);
+        // No zone / corner anchor: exclusive zone is meaningless, full rect.
         assert_eq!(
-            layer_glass_rect(geom, Anchor::TOP, 5000),
+            layer_glass_rect(geom, Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0),
             geom
         );
-        // No zone / corner anchor: exclusive zone is meaningless, full rect.
-        assert_eq!(layer_glass_rect(geom, Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0), geom);
         assert_eq!(
             layer_glass_rect(geom, Anchor::TOP | Anchor::LEFT, 36),
             geom,
@@ -9395,7 +10344,12 @@ mod tests {
     #[test]
     fn layer_glass_is_fullscreen_detects_host_panels() {
         use smithay::wayland::shell::wlr_layer::Anchor;
-        let output = wm::Rect { x: 0, y: 0, width: 1920, height: 1200 };
+        let output = wm::Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1200,
+        };
         let all = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT;
         // Ambxst unified panel: all anchors, zone 0, rect == output.
         assert!(layer_glass_is_fullscreen(all, 0, output, output));
@@ -9403,27 +10357,47 @@ mod tests {
         // anchors say, is a takeover waiting to happen.
         assert!(layer_glass_is_fullscreen(Anchor::TOP, 0, output, output));
         // Offset output (second monitor): cover is relative to it.
-        let out2 = wm::Rect { x: 1920, y: 0, width: 1920, height: 1200 };
+        let out2 = wm::Rect {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1200,
+        };
         assert!(layer_glass_is_fullscreen(all, 0, out2, out2));
         // Top bar strip with a reserved zone: the rune-bar shape.
         assert!(!layer_glass_is_fullscreen(
             Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
             36,
-            wm::Rect { x: 0, y: 0, width: 1920, height: 36 },
+            wm::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 36
+            },
             output
         ));
         // Bottom strip with no zone is still just a strip.
         assert!(!layer_glass_is_fullscreen(
             Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             0,
-            wm::Rect { x: 0, y: 1152, width: 1920, height: 48 },
+            wm::Rect {
+                x: 0,
+                y: 1152,
+                width: 1920,
+                height: 48
+            },
             output
         ));
         // All anchors but a real zone band: rect no longer covers output.
         assert!(!layer_glass_is_fullscreen(
             all,
             48,
-            wm::Rect { x: 0, y: 1152, width: 1920, height: 48 },
+            wm::Rect {
+                x: 0,
+                y: 1152,
+                width: 1920,
+                height: 48
+            },
             output
         ));
     }
@@ -9442,8 +10416,10 @@ mod tests {
         let glass_at = drawn.iter().position(|e| *e == "bg-glass").unwrap();
         let bar_at = drawn.iter().position(|e| *e == "bar-tree").unwrap();
         let shadow_at = drawn.iter().position(|e| *e == "bg-shadow").unwrap();
-        assert!(shadow_at < glass_at && glass_at < bar_at,
-            "draw order must be shadow, glass, then trees: {drawn:?}");
+        assert!(
+            shadow_at < glass_at && glass_at < bar_at,
+            "draw order must be shadow, glass, then trees: {drawn:?}"
+        );
     }
 
     // BUG-2026-12-07-GLASS-XRAY-LOOK: per-window backdrops include
@@ -9451,9 +10427,33 @@ mod tests {
     #[test]
     fn overlapping_below_windows_only_below_and_overlapping() {
         let stack = vec![
-            (1, wm::Rect { x: 0, y: 100, width: 400, height: 300 }),
-            (2, wm::Rect { x: 200, y: 250, width: 400, height: 300 }),
-            (3, wm::Rect { x: 900, y: 600, width: 200, height: 200 }),
+            (
+                1,
+                wm::Rect {
+                    x: 0,
+                    y: 100,
+                    width: 400,
+                    height: 300,
+                },
+            ),
+            (
+                2,
+                wm::Rect {
+                    x: 200,
+                    y: 250,
+                    width: 400,
+                    height: 300,
+                },
+            ),
+            (
+                3,
+                wm::Rect {
+                    x: 900,
+                    y: 600,
+                    width: 200,
+                    height: 200,
+                },
+            ),
         ];
         assert_eq!(overlapping_below_windows(&stack, 1, 20), vec![2]);
         assert_eq!(
@@ -9461,7 +10461,10 @@ mod tests {
             Vec::<wm::WindowId>::new(),
             "windows above in the stack are never backdrop sources"
         );
-        assert_eq!(overlapping_below_windows(&stack, 3, 20), Vec::<wm::WindowId>::new());
+        assert_eq!(
+            overlapping_below_windows(&stack, 3, 20),
+            Vec::<wm::WindowId>::new()
+        );
         assert_eq!(
             overlapping_below_windows(&stack, 99, 20),
             Vec::<wm::WindowId>::new(),
@@ -9475,10 +10478,29 @@ mod tests {
         // only window 1's titlebar zone (20px above its rect) bridges
         // the gap — through the titlebar you still see window 2.
         let stack = vec![
-            (1, wm::Rect { x: 0, y: 100, width: 400, height: 100 }),
-            (2, wm::Rect { x: 0, y: 210, width: 400, height: 100 }),
+            (
+                1,
+                wm::Rect {
+                    x: 0,
+                    y: 100,
+                    width: 400,
+                    height: 100,
+                },
+            ),
+            (
+                2,
+                wm::Rect {
+                    x: 0,
+                    y: 210,
+                    width: 400,
+                    height: 100,
+                },
+            ),
         ];
-        assert_eq!(overlapping_below_windows(&stack, 1, 0), Vec::<wm::WindowId>::new());
+        assert_eq!(
+            overlapping_below_windows(&stack, 1, 0),
+            Vec::<wm::WindowId>::new()
+        );
         assert_eq!(overlapping_below_windows(&stack, 1, 20), vec![2]);
     }
 
@@ -9489,9 +10511,21 @@ mod tests {
         assert_eq!(backdrop_alpha_for_self_sample(0.0), 1.0);
         assert!((backdrop_alpha_for_self_sample(0.7) - 0.3).abs() < 1e-6);
         assert_eq!(backdrop_alpha_for_self_sample(1.0), 0.0);
-        assert_eq!(backdrop_alpha_for_self_sample(1.5), 0.0, "clamps at full self");
-        assert_eq!(backdrop_alpha_for_self_sample(-0.5), 1.0, "clamps at no self");
-        assert_eq!(backdrop_alpha_for_self_sample(f32::NAN), 1.0, "NaN means no self-sample");
+        assert_eq!(
+            backdrop_alpha_for_self_sample(1.5),
+            0.0,
+            "clamps at full self"
+        );
+        assert_eq!(
+            backdrop_alpha_for_self_sample(-0.5),
+            1.0,
+            "clamps at no self"
+        );
+        assert_eq!(
+            backdrop_alpha_for_self_sample(f32::NAN),
+            1.0,
+            "NaN means no self-sample"
+        );
     }
 
     #[test]
@@ -9500,9 +10534,18 @@ mod tests {
         // completely opaque — a configured translucent titlebar colour
         // must not make the bar see-through in steady state. Presence
         // animation alpha still folds in on top of the forced 255.
-        assert_eq!(opaque_titlebar_color([56, 58, 62, 150], 1.0), [56, 58, 62, 255]);
-        assert_eq!(opaque_titlebar_color([56, 58, 62, 255], 1.0), [56, 58, 62, 255]);
-        assert_eq!(opaque_titlebar_color([30, 30, 30, 0], 1.0), [30, 30, 30, 255]);
+        assert_eq!(
+            opaque_titlebar_color([56, 58, 62, 150], 1.0),
+            [56, 58, 62, 255]
+        );
+        assert_eq!(
+            opaque_titlebar_color([56, 58, 62, 255], 1.0),
+            [56, 58, 62, 255]
+        );
+        assert_eq!(
+            opaque_titlebar_color([30, 30, 30, 0], 1.0),
+            [30, 30, 30, 255]
+        );
         assert_eq!(
             opaque_titlebar_color([56, 58, 62, 150], 0.5),
             [56, 58, 62, 128],
@@ -9562,8 +10605,14 @@ mod tests {
     fn should_render_truth_table() {
         assert!(!should_render(false, false), "idle, nothing in flight");
         assert!(should_render(true, false), "pending redraw, free to paint");
-        assert!(!should_render(true, true), "pending redraw but a flip is in flight");
-        assert!(!should_render(false, true), "flip in flight, nothing pending");
+        assert!(
+            !should_render(true, true),
+            "pending redraw but a flip is in flight"
+        );
+        assert!(
+            !should_render(false, true),
+            "flip in flight, nothing pending"
+        );
     }
 
     /// BUG-2026-11-17T00:30:00 — an empty frame means "nothing changed", not
@@ -9582,7 +10631,10 @@ mod tests {
     fn satisfied_outcomes_consume_the_redraw_request() {
         assert!(frame_outcome(true, false).satisfied(), "empty is done");
         assert!(frame_outcome(false, true).satisfied(), "presented is done");
-        assert!(!frame_outcome(false, false).satisfied(), "real error retries");
+        assert!(
+            !frame_outcome(false, false).satisfied(),
+            "real error retries"
+        );
     }
 
     /// BUG-2026-12-03-WORKSPACE-SWITCH-FREEZE: an empty frame during a
@@ -9593,7 +10645,10 @@ mod tests {
     #[test]
     fn empty_frame_keeps_live_animation_woken() {
         assert!(empty_frame_keeps_animation(FrameOutcome::NothingToDo, true));
-        assert!(!empty_frame_keeps_animation(FrameOutcome::NothingToDo, false));
+        assert!(!empty_frame_keeps_animation(
+            FrameOutcome::NothingToDo,
+            false
+        ));
         assert!(!empty_frame_keeps_animation(FrameOutcome::Presented, true));
         assert!(!empty_frame_keeps_animation(FrameOutcome::Retry, true));
     }
@@ -9605,7 +10660,11 @@ mod tests {
     fn frame_callback_gap_follows_refresh_rate() {
         assert_eq!(callback_min_gap_ms(60_001), 16);
         assert_eq!(callback_min_gap_ms(143_981), 6);
-        assert_eq!(callback_min_gap_ms(0), 16, "unknown refresh falls back to 60Hz");
+        assert_eq!(
+            callback_min_gap_ms(0),
+            16,
+            "unknown refresh falls back to 60Hz"
+        );
     }
 
     /// A cursor-plane-only update can still be worth flipping even when the
@@ -9667,7 +10726,10 @@ mod tests {
     #[test]
     fn a_hitch_needs_something_that_waited() {
         assert!(!is_hitch(None), "no commit and no input: an idle screen");
-        assert!(!is_hitch(Some(2.0)), "commit arrived right before the present");
+        assert!(
+            !is_hitch(Some(2.0)),
+            "commit arrived right before the present"
+        );
         assert!(is_hitch(Some(1500.0)), "a commit waited 1.5s");
     }
 
@@ -9706,12 +10768,11 @@ mod tests {
         assert!(!loop_stall(false, 500.0), "idle blocking is not a hitch");
         assert!(!loop_stall(true, 16.0), "waiting for a vblank is normal");
         assert!(loop_stall(true, 120.0));
-        assert!((flip_latency_ms(
-            Instant::now(),
-            Instant::now() + Duration::from_millis(16)
-        ) - 16.0)
-            .abs()
-            < 0.01);
+        assert!(
+            (flip_latency_ms(Instant::now(), Instant::now() + Duration::from_millis(16)) - 16.0)
+                .abs()
+                < 0.01
+        );
     }
 
     // BUG-2026-12-10-FLIP-STUCK-ON-SWITCH: a flip whose vblank never
@@ -9727,7 +10788,10 @@ mod tests {
             "at the threshold the vblank still gets its chance"
         );
         assert!(
-            stuck_flip(Some(t0), t0 + Duration::from_millis(STUCK_FLIP_MS as u64 + 1)),
+            stuck_flip(
+                Some(t0),
+                t0 + Duration::from_millis(STUCK_FLIP_MS as u64 + 1)
+            ),
             "past the threshold the vblank is lost"
         );
     }
@@ -9757,7 +10821,11 @@ mod tests {
             matches!(minor, 0 | 129)
         });
         assert_eq!(attempts, [0], "renderD129 must never bind after card0");
-        assert_eq!(usable, [0, 1, 128, 129], "all renderer-capable nodes stay usable");
+        assert_eq!(
+            usable,
+            [0, 1, 128, 129],
+            "all renderer-capable nodes stay usable"
+        );
     }
 
     #[test]
@@ -9767,7 +10835,11 @@ mod tests {
             attempts.push(node);
             false
         });
-        assert_eq!(attempts, [1, 2, 3], "every node is tried while no bind succeeds");
+        assert_eq!(
+            attempts,
+            [1, 2, 3],
+            "every node is tried while no bind succeeds"
+        );
         assert!(usable.is_empty(), "a failed bind leaves no usable GPU");
     }
 
@@ -9801,27 +10873,58 @@ mod tests {
     #[test]
     fn deferred_redraw_keeps_pending_flag() {
         // (render_now, keep_pending)
-        assert_eq!(next_redraw_state(true, true), (false, true), "defer, keep the request");
-        assert_eq!(next_redraw_state(true, false), (true, false), "paint, consume the request");
-        assert_eq!(next_redraw_state(false, false), (false, false), "nothing to do");
-        assert_eq!(next_redraw_state(false, true), (false, false), "flip in flight, nothing pending");
+        assert_eq!(
+            next_redraw_state(true, true),
+            (false, true),
+            "defer, keep the request"
+        );
+        assert_eq!(
+            next_redraw_state(true, false),
+            (true, false),
+            "paint, consume the request"
+        );
+        assert_eq!(
+            next_redraw_state(false, false),
+            (false, false),
+            "nothing to do"
+        );
+        assert_eq!(
+            next_redraw_state(false, true),
+            (false, false),
+            "flip in flight, nothing pending"
+        );
     }
 
     #[test]
     fn loop_paint_gate_truth_table() {
         // BUG-2026-12-11-VIDEO-LAG-LOOP-CHURN: while a flip is in flight the
         // loop must not attempt paints at all — the vblank timer paints.
-        assert!(!loop_paint_gate(true, true, false), "latched + in flight + healthy: skip attempt");
-        assert!(loop_paint_gate(true, true, true), "watchdog just cleared the stuck flip: paint now");
+        assert!(
+            !loop_paint_gate(true, true, false),
+            "latched + in flight + healthy: skip attempt"
+        );
+        assert!(
+            loop_paint_gate(true, true, true),
+            "watchdog just cleared the stuck flip: paint now"
+        );
         assert!(loop_paint_gate(true, false, false), "output free: paint");
-        assert!(!loop_paint_gate(false, false, false), "nothing pending: no paint");
-        assert!(!loop_paint_gate(false, true, true), "nothing pending stays nothing, even after a clear");
+        assert!(
+            !loop_paint_gate(false, false, false),
+            "nothing pending: no paint"
+        );
+        assert!(
+            !loop_paint_gate(false, true, true),
+            "nothing pending stays nothing, even after a clear"
+        );
     }
 
     #[test]
     fn flip_wake_arm_due_only_when_unarmed() {
         assert!(flip_wake_arm_due(false), "no wake pending: arm one");
-        assert!(!flip_wake_arm_due(true), "wake already pending: never pile a second source");
+        assert!(
+            !flip_wake_arm_due(true),
+            "wake already pending: never pile a second source"
+        );
     }
 
     /// Super+Alt+Backspace must always trigger quit (built-in, config-independent).
@@ -9843,7 +10946,6 @@ mod tests {
         assert!(builtin_shortcut(&wrong, raw).is_none());
     }
 
-
     #[test]
     fn keybind_match_uses_stored_keysym_for_shifted_number() {
         let kb = lua_state::Keybind {
@@ -9861,7 +10963,11 @@ mod tests {
             ..Default::default()
         };
         // Raw sym for the physical '1' key remains KEY_1 even when shift is held.
-        let matched = find_lua_keybind(std::slice::from_ref(&kb), &mods, xkbcommon::xkb::keysyms::KEY_1);
+        let matched = find_lua_keybind(
+            std::slice::from_ref(&kb),
+            &mods,
+            xkbcommon::xkb::keysyms::KEY_1,
+        );
         assert!(matched.is_some(), "Super+Shift+1 should match stored KEY_1");
     }
 
@@ -9882,11 +10988,16 @@ mod tests {
             num_lock: true,
             ..Default::default()
         };
-        let matched = find_lua_keybind(std::slice::from_ref(&kb), &mods, xkbcommon::xkb::keysyms::KEY_r);
-        assert!(matched.is_some(), "Caps/Num Lock must not break keybind matching");
+        let matched = find_lua_keybind(
+            std::slice::from_ref(&kb),
+            &mods,
+            xkbcommon::xkb::keysyms::KEY_r,
+        );
+        assert!(
+            matched.is_some(),
+            "Caps/Num Lock must not break keybind matching"
+        );
     }
-
-
 
     #[test]
     fn emergency_quit_super_alt_backspace_is_builtin() {
@@ -9938,20 +11049,24 @@ mod tests {
         assert_eq!(kb.action, "quit");
     }
 
-
-
     #[test]
     fn intercept_release_consumed_press_intercepts_matching_release() {
         let mut intercepted = std::collections::HashSet::new();
         let key_code = 42u32;
 
-        let press = key_filter_result(&mut intercepted, key_code, true, || FilterResult::Intercept(()));
+        let press = key_filter_result(&mut intercepted, key_code, true, || {
+            FilterResult::Intercept(())
+        });
         assert!(matches!(press, FilterResult::Intercept(())));
         assert!(intercepted.contains(&key_code));
 
-        let release = key_filter_result(&mut intercepted, key_code, false, || FilterResult::Forward);
+        let release =
+            key_filter_result(&mut intercepted, key_code, false, || FilterResult::Forward);
         assert!(matches!(release, FilterResult::Intercept(())));
-        assert!(!intercepted.contains(&key_code), "release must clear intercepted key");
+        assert!(
+            !intercepted.contains(&key_code),
+            "release must clear intercepted key"
+        );
     }
 
     #[test]
@@ -9963,20 +11078,29 @@ mod tests {
         assert!(matches!(press, FilterResult::Forward));
         assert!(intercepted.is_empty());
 
-        let release = key_filter_result(&mut intercepted, key_code, false, || FilterResult::Forward);
+        let release =
+            key_filter_result(&mut intercepted, key_code, false, || FilterResult::Forward);
         assert!(matches!(release, FilterResult::Forward));
     }
 
     // e08s01t4 — connectors reporting no modes must be skipped, not indexed.
     #[test]
     fn preferred_mode_index_none_for_empty_modes() {
-        assert_eq!(preferred_mode_index(0, |_| false), None, "no modes -> skip connector");
+        assert_eq!(
+            preferred_mode_index(0, |_| false),
+            None,
+            "no modes -> skip connector"
+        );
     }
 
     #[test]
     fn preferred_mode_index_prefers_flagged_mode() {
         assert_eq!(preferred_mode_index(3, |i| i == 2), Some(2));
-        assert_eq!(preferred_mode_index(3, |_| false), Some(0), "fallback to first mode");
+        assert_eq!(
+            preferred_mode_index(3, |_| false),
+            Some(0),
+            "fallback to first mode"
+        );
     }
 
     // e08s01t1 — dock segment/layout math must never underflow or panic,
@@ -10057,16 +11181,30 @@ mod tests {
     #[test]
     fn render_order_puts_overlay_above_dock() {
         let order = render_band_order(false, false);
-        let overlay = order.iter().position(|b| *b == RenderBand::OverlayTop).unwrap();
+        let overlay = order
+            .iter()
+            .position(|b| *b == RenderBand::OverlayTop)
+            .unwrap();
         let dock = order.iter().position(|b| *b == RenderBand::Dock).unwrap();
-        assert!(overlay < dock, "overlay/top layers must paint above the dock");
+        assert!(
+            overlay < dock,
+            "overlay/top layers must paint above the dock"
+        );
     }
 
     #[test]
     fn render_order_puts_fullscreen_above_layers_and_dock() {
         let order = render_band_order(true, false);
-        let fullscreen = order.iter().position(|b| *b == RenderBand::Fullscreen).unwrap();
-        for other in [RenderBand::OverlayTop, RenderBand::Dock, RenderBand::Windows, RenderBand::Background] {
+        let fullscreen = order
+            .iter()
+            .position(|b| *b == RenderBand::Fullscreen)
+            .unwrap();
+        for other in [
+            RenderBand::OverlayTop,
+            RenderBand::Dock,
+            RenderBand::Windows,
+            RenderBand::Background,
+        ] {
             let pos = order.iter().position(|b| *b == other).unwrap();
             assert!(fullscreen < pos, "fullscreen must paint above {other:?}");
         }
@@ -10083,10 +11221,22 @@ mod tests {
     fn render_order_puts_lock_surface_above_windows_below_cursor() {
         let order = render_band_order(false, true);
         let cursor = order.iter().position(|b| *b == RenderBand::Cursor).unwrap();
-        let lock = order.iter().position(|b| *b == RenderBand::LockSurface).unwrap();
-        let windows = order.iter().position(|b| *b == RenderBand::Windows).unwrap();
-        assert!(cursor < lock, "only the cursor may paint over a lock surface");
-        assert!(lock < windows, "a locked session must hide every client window");
+        let lock = order
+            .iter()
+            .position(|b| *b == RenderBand::LockSurface)
+            .unwrap();
+        let windows = order
+            .iter()
+            .position(|b| *b == RenderBand::Windows)
+            .unwrap();
+        assert!(
+            cursor < lock,
+            "only the cursor may paint over a lock surface"
+        );
+        assert!(
+            lock < windows,
+            "a locked session must hide every client window"
+        );
     }
 
     #[test]
@@ -10096,7 +11246,10 @@ mod tests {
 
     #[test]
     fn close_snapshot_paints_surface_without_window_decorations() {
-        assert!(draws_window_decorations(true, false), "live windows keep their frame");
+        assert!(
+            draws_window_decorations(true, false),
+            "live windows keep their frame"
+        );
         assert!(
             !draws_window_decorations(false, false),
             "a closing snapshot must still paint its surface, but not draw a border"
@@ -10144,8 +11297,8 @@ mod tests {
     #[ignore = "needs hybrid GPU + /dev/dri render nodes"]
     fn experiment_intel_ccs_import() {
         use smithay::backend::allocator::Buffer as _;
-        use smithay::backend::renderer::multigpu::ApiDevice as _;
         use smithay::backend::renderer::gles::ffi as gles_ffi;
+        use smithay::backend::renderer::multigpu::ApiDevice as _;
         let nvidia_render = DrmNode::from_path("/dev/dri/renderD129").expect("renderD129");
         let intel_render = DrmNode::from_path("/dev/dri/renderD128").expect("renderD128");
         let card0 = DrmNode::from_dev_id(libc::makedev(226, 0) as u64).expect("card0");
@@ -10162,12 +11315,10 @@ mod tests {
             code: Fourcc::Abgr8888,
             modifier: Modifier::from(0x0300000000606014u64),
         };
-        let mut gpus = GpuManager::new(
-            GbmGlesBackend::<
-                GlesRenderer,
-                smithay::backend::drm::DrmDeviceFd,
-            >::with_context_priority(ContextPriority::High),
-        )
+        let mut gpus = GpuManager::new(GbmGlesBackend::<
+            GlesRenderer,
+            smithay::backend::drm::DrmDeviceFd,
+        >::with_context_priority(ContextPriority::High))
         .expect("GpuManager");
         for (node, path) in [
             (card0, "/dev/dri/card0"),
@@ -10192,7 +11343,10 @@ mod tests {
             ("AB24+nvidia", nvidia_mod),
             (
                 "NV12+linear",
-                Format { code: Fourcc::Nv12, modifier: Modifier::Linear },
+                Format {
+                    code: Fourcc::Nv12,
+                    modifier: Modifier::Linear,
+                },
             ),
             (
                 "NV12+intel-ytile",
@@ -10203,7 +11357,10 @@ mod tests {
             ),
             (
                 "P010+linear",
-                Format { code: Fourcc::P010, modifier: Modifier::Linear },
+                Format {
+                    code: Fourcc::P010,
+                    modifier: Modifier::Linear,
+                },
             ),
         ];
         for (label, node) in [("intel", intel_render), ("nvidia", nvidia_render)] {
@@ -10269,9 +11426,7 @@ mod tests {
                 let mut r = gpus.single_renderer(&intel_render).expect("multi");
                 let ok = r.import_dmabuf(&dmabuf, Some(&damage)).is_ok();
                 let node_after = dmabuf.node();
-                eprintln!(
-                    "multi(intel) {label} hint={hint:?}: ok={ok} node_after={node_after:?}"
-                );
+                eprintln!("multi(intel) {label} hint={hint:?}: ok={ok} node_after={node_after:?}");
             }
         }
     }
@@ -10292,12 +11447,10 @@ mod tests {
             code: Fourcc::Abgr8888,
             modifier: Modifier::from(0x300000000606014u64),
         };
-        let mut gpus = GpuManager::new(
-            GbmGlesBackend::<
-                GlesRenderer,
-                smithay::backend::drm::DrmDeviceFd,
-            >::with_context_priority(ContextPriority::High),
-        )
+        let mut gpus = GpuManager::new(GbmGlesBackend::<
+            GlesRenderer,
+            smithay::backend::drm::DrmDeviceFd,
+        >::with_context_priority(ContextPriority::High))
         .expect("GpuManager");
         // Mirror device_added: register every node eswm registers.
         for (node, path) in [
@@ -10406,8 +11559,14 @@ mod tests {
     fn quit_quiesces_every_unprivileged_card() {
         // Two cards, two ERROR lines in the baseline. Neither may survive.
         let mut backends = [
-            FakeBackend { quiesced: false, drm_master: false },
-            FakeBackend { quiesced: false, drm_master: false },
+            FakeBackend {
+                quiesced: false,
+                drm_master: false,
+            },
+            FakeBackend {
+                quiesced: false,
+                drm_master: false,
+            },
         ];
         quiesce_unprivileged(backends.iter_mut());
         assert!(
@@ -10420,7 +11579,10 @@ mod tests {
     fn privileged_card_keeps_its_drop_time_restore() {
         // A real TTY did acquire master. Keeping the device active preserves
         // smithay's getty restore and the single master release in fd drop.
-        let mut backends = [FakeBackend { quiesced: false, drm_master: true }];
+        let mut backends = [FakeBackend {
+            quiesced: false,
+            drm_master: true,
+        }];
         quiesce_unprivileged(backends.iter_mut());
         assert!(
             backends.iter().all(|backend| !backend.quiesced),
@@ -10431,8 +11593,14 @@ mod tests {
     #[test]
     fn mixed_cards_quiesce_only_the_unprivileged_ones() {
         let mut backends = [
-            FakeBackend { quiesced: false, drm_master: false },
-            FakeBackend { quiesced: false, drm_master: true },
+            FakeBackend {
+                quiesced: false,
+                drm_master: false,
+            },
+            FakeBackend {
+                quiesced: false,
+                drm_master: true,
+            },
         ];
         quiesce_unprivileged(backends.iter_mut());
         assert!(backends[0].quiesced, "card0 never held master");
@@ -10445,5 +11613,4 @@ mod tests {
         let mut backends: [FakeBackend; 0] = [];
         quiesce_unprivileged(backends.iter_mut());
     }
-
 }

@@ -92,8 +92,9 @@ es.dsp.set_decoration_sheen(0.2)                   -- glass sheen on borders; 0 
 -- ride the Hyprland emphasizedDecel curve (front-loaded, snappy), moves too;
 -- workspace slides use menu_decel. The opening pop-in scale rides an
 -- overshooting bezier, so windows pass just past full size and settle.
--- es.config { animation = { open_ms = 333, close_ms = 320, move_ms = 294,
---   workspace_ms = 167, popin_open = 0.80, popin_close = 0.80 } }
+-- es.config { animation = { open_ms = 240, close_ms = 180, move_ms = 240,
+--   workspace_ms = 220, popin_open = 0.96, popin_close = 0.96,
+--   presence_curve = "ease_out" } }
 -- Closing rides the opening overshoot curve time-reversed: swell, then pop-out.
 es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px for dimmed inactive windows; 0 = off
 -- es.dsp.set_blur_app_ids({ "Alacritty" })        -- apps that always frost, even focused
@@ -172,7 +173,13 @@ es.gesture { fingers = 3, direction = "pinch", mods = "Super", action = "cursor_
 -- Optional actions for a named workspace and closing a window.
 -- es.gesture { fingers = 4, direction = "down", action = "special", workspace_name = "notes" }
 -- es.gesture { fingers = 4, direction = "up", mods = "Super", action = "close" }
--- es.config { gestures = { workspace_swipe_distance = 300, workspace_swipe_cancel_ratio = 0.5 } }
+-- es.config { gestures = { swipe_threshold = 24, workspace_swipe_distance = 180,
+--   workspace_swipe_cancel_ratio = 0.0, workspace_swipe_min_speed_to_force = 0,
+--   workspace_swipe_direction_lock_threshold = 8, workspace_swipe_create_new = false } }
+-- es.config { touchpad = { tap = true, natural_scroll = true, speed = 0.0,
+--   accel_profile = "adaptive", disable_while_typing = true, tap_drag = true,
+--   clickfinger = true, tap_button_map = "lrm", scroll_method = "two_finger",
+--   scroll_factor = 1.0 } }
 
 es.dsp.set_dock_height(0)                          -- 0 = no dock; bottom dock bar when > 0
 es.dsp.set_wm_mode("tiling")                       -- "tiling" or "floating"; default mode for new windows

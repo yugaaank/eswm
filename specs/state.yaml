@@ -1,7 +1,7 @@
-active_flow: build_epic
+active_flow: fix_bug
 active_epic_id: null
 active_story_id: null
-active_bug_id: null
+active_bug_id: BUG-wine-xrgb
 release:
   target_version: null
   last_tag: null
@@ -24,8 +24,8 @@ epic_cycle:
   next_skill: release-branch
   completed_steps: [1, 2, 3, 4, 5, 6, 7]
 bug_cycle:
-  current_step: null
-  completed_steps: [1, 2, 3, 4, 5]
+  current_step: 4
+  completed_steps: [1, 2, 3]
 git:
   branch: main
   # 2026-12-16: ALL branches merged into main — e29 touchpad gestures + dock backend fast-forwarded (incl. eswm-support), e27 image-capture merged on top (union conflict resolution); hash is the pre-merge main tip, merge commit follows. main pushed to origin.

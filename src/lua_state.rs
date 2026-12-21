@@ -3,18 +3,21 @@
 // Bridges `CompCmd` so Lua scripts can keybind, reload,
 // and query state — matching Hyprland's `hl.bind`, `hl.define_submap`, `hl.dsp.*`, `hl.config{}`.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-use std::collections::HashMap;
-use std::path::Path;
 use flume::Sender;
 use mlua::{Function, Lua, RegistryKey, Table};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use xkbcommon::xkb;
 
 use crate::control::{Event, EventKind};
-use crate::wm::{ClientMode, DecorationConfig, DockEntry, FocusCycleScope, MasterOrientation, MaximizeMode, TilingLayout, WindowManager, WindowRule, WorkspaceId, WmMode};
+use crate::wm::{
+    ClientMode, DecorationConfig, DockEntry, FocusCycleScope, MasterOrientation, MaximizeMode,
+    TilingLayout, WindowManager, WindowRule, WmMode, WorkspaceId,
+};
 
 /// Display/input settings supplied by Lua config. Shared with the compositor
 /// via Arc<Mutex<_>> so setters take effect without reloading the config file.
@@ -108,7 +111,10 @@ impl InputConfig {
     }
 
     pub fn output_scale(&self, name: &str) -> Option<smithay::output::Scale> {
-        self.output_scales.get(name).copied().and_then(output_scale_for)
+        self.output_scales
+            .get(name)
+            .copied()
+            .and_then(output_scale_for)
     }
 }
 
@@ -139,6 +145,8 @@ pub struct GlassSettings {
     /// Degrees clockwise from the top.
     pub bevel_angle: f64,
     pub slab: bool,
+    /// Filter the layer backdrop before refraction. Windows keep their own blur.
+    pub layer_blur: bool,
     /// Layer or slab window corner radius in logical pixels.
     pub corner_radius: f64,
 }
@@ -165,6 +173,7 @@ impl Default for GlassSettings {
             bevel: 0.0,
             bevel_angle: 315.0,
             slab: false,
+            layer_blur: true,
             corner_radius: 0.0,
         }
     }
@@ -183,10 +192,7 @@ pub fn resolve_glass(config: &DecorationConfig, app_id: Option<&str>) -> GlassSe
 /// through here per namespace). Layer order, later wins:
 /// defaults → globals → preset chain shared (ancestor first) →
 /// global theme variant → preset theme variant.
-pub fn resolve_glass_preset(
-    config: &DecorationConfig,
-    preset_name: Option<&str>,
-) -> GlassSettings {
+pub fn resolve_glass_preset(config: &DecorationConfig, preset_name: Option<&str>) -> GlassSettings {
     let mut out = GlassSettings {
         tint: config.glass_tint,
         brightness: config.glass_brightness as f64,
@@ -207,6 +213,7 @@ pub fn resolve_glass_preset(
         bevel: config.glass_bevel as f64,
         bevel_angle: config.glass_bevel_angle as f64,
         slab: false,
+        layer_blur: true,
         corner_radius: 0.0,
     };
     let theme = config.glass_theme;
@@ -220,7 +227,10 @@ pub fn resolve_glass_preset(
     if let Some(name) = preset_name
         && let Some(preset) = config.glass_presets.get(name)
     {
-        apply_glass_values(&mut out, glass_theme_values(theme, &preset.dark, &preset.light));
+        apply_glass_values(
+            &mut out,
+            glass_theme_values(theme, &preset.dark, &preset.light),
+        );
     }
     out
 }
@@ -316,6 +326,9 @@ fn apply_glass_values(out: &mut GlassSettings, values: &crate::wm::GlassValues) 
     }
     if let Some(v) = values.bevel_angle {
         out.bevel_angle = v as f64;
+    }
+    if let Some(v) = values.layer_blur {
+        out.layer_blur = v;
     }
     if let Some(v) = values.slab {
         out.slab = v;
@@ -463,8 +476,11 @@ pub fn resolve_pointer_for(config: &InputConfig, device_name: &str) -> PointerSe
             .unwrap_or(AccelProfileSetting::Adaptive)
     };
     PointerSettings {
-        sensitivity: pick(ov.and_then(|o| o.sensitivity).or(config.pointer_sensitivity))
-            .filter(|s| s.is_finite() && (-1.0..=1.0).contains(s)),
+        sensitivity: pick(
+            ov.and_then(|o| o.sensitivity)
+                .or(config.pointer_sensitivity),
+        )
+        .filter(|s| s.is_finite() && (-1.0..=1.0).contains(s)),
         accel_profile,
         left_handed: ov
             .and_then(|o| o.left_handed)
@@ -513,7 +529,10 @@ pub fn resolve_touchpad_for(config: &InputConfig, device_name: &str) -> Touchpad
             .unwrap_or(AccelProfileSetting::Adaptive)
     };
     TouchpadSettings {
-        tap: ov.and_then(|o| o.tap).or(config.touchpad_tap).unwrap_or(true),
+        tap: ov
+            .and_then(|o| o.tap)
+            .or(config.touchpad_tap)
+            .unwrap_or(true),
         natural_scroll: ov
             .and_then(|o| o.natural_scroll)
             .or(config.touchpad_natural_scroll)
@@ -780,22 +799,58 @@ struct ConfigValues {
     anim_workspace_ms: Option<u64>,
     anim_popin_open: Option<f64>,
     anim_popin_close: Option<f64>,
+    anim_presence_curve: Option<crate::anim::PresenceCurve>,
     workspace_swipe: Option<crate::gesture::Settings>,
     gesture_swipe_threshold: Option<f64>,
 }
 
 const CONFIG_KEYS: &[&str] = &[
-    "wm_mode", "tiling_layout", "general", "border_size", "outer_gap", "inner_gap",
-    "master_orientation", "dwindle_split_ratio",
-    "titlebar_height", "dock_height", "corner_radius", "maximize_mode", "min_window_size",
-    "border_color_focused", "border_color_unfocused", "titlebar_color_focused",
-    "titlebar_color_unfocused", "titlebar_palette_path",
-    "titlebar_palette_focused_darkening", "titlebar_palette_unfocused_darkening",
-    "output_scale", "output_position", "touchpad", "pointer", "keyboard", "devices", "glass", "glass_presets", "glass_apps", "glass_layers", "keymap",
-    "alt_tab_scope", "shadow_enabled", "shadow_blur", "shadow_offset_x", "shadow_offset_y",
-    "shadow_color", "layer_shadow_skip_namespaces", "window_opacity_inactive",
-    "decoration_sheen", "titlebar_inherit_window", "backdrop_blur", "blur_app_ids", "window_opacity_active",
-    "animation", "gestures",
+    "wm_mode",
+    "tiling_layout",
+    "general",
+    "border_size",
+    "outer_gap",
+    "inner_gap",
+    "master_orientation",
+    "dwindle_split_ratio",
+    "titlebar_height",
+    "dock_height",
+    "corner_radius",
+    "maximize_mode",
+    "min_window_size",
+    "border_color_focused",
+    "border_color_unfocused",
+    "titlebar_color_focused",
+    "titlebar_color_unfocused",
+    "titlebar_palette_path",
+    "titlebar_palette_focused_darkening",
+    "titlebar_palette_unfocused_darkening",
+    "output_scale",
+    "output_position",
+    "touchpad",
+    "pointer",
+    "keyboard",
+    "devices",
+    "glass",
+    "glass_presets",
+    "glass_apps",
+    "glass_layers",
+    "keymap",
+    "alt_tab_scope",
+    "shadow_enabled",
+    "shadow_blur",
+    "shadow_offset_x",
+    "shadow_offset_y",
+    "shadow_color",
+    "layer_shadow_skip_namespaces",
+    "window_opacity_inactive",
+    "decoration_sheen",
+    "titlebar_inherit_window",
+    "backdrop_blur",
+    "blur_app_ids",
+    "window_opacity_active",
+    "animation",
+    "gestures",
 ];
 
 fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
@@ -805,7 +860,11 @@ fn config_err(key: &str, expected: &str, value: &mlua::Value) -> mlua::Error {
     ))
 }
 
-pub(crate) fn check_config_keys(table: &Table, allowed: &[&str], scope: &str) -> Result<(), mlua::Error> {
+pub(crate) fn check_config_keys(
+    table: &Table,
+    allowed: &[&str],
+    scope: &str,
+) -> Result<(), mlua::Error> {
     for entry in table.clone().pairs::<mlua::Value, mlua::Value>() {
         let (key, _) = entry?;
         let mlua::Value::String(key) = key else {
@@ -854,19 +913,33 @@ fn config_bool(table: &Table, key: &str) -> Result<Option<bool>, mlua::Error> {
 }
 
 const GLASS_VALUE_KEYS: &[&str] = &[
-    "tint", "brightness", "contrast", "saturation", "vibrancy", "adaptive_dim",
-    "adaptive_boost", "noise", "fresnel", "specular", "specular_angle", "chromatic",
-    "refraction", "refraction_spread", "self_sample", "xray", "bevel", "bevel_angle",
-    "corner_radius", "slab",
+    "tint",
+    "brightness",
+    "contrast",
+    "saturation",
+    "vibrancy",
+    "adaptive_dim",
+    "adaptive_boost",
+    "noise",
+    "fresnel",
+    "specular",
+    "specular_angle",
+    "chromatic",
+    "refraction",
+    "refraction_spread",
+    "self_sample",
+    "xray",
+    "bevel",
+    "bevel_angle",
+    "corner_radius",
+    "slab",
+    "layer_blur",
 ];
 
 /// Optional glass values from one table (e22s03): theme variants and
 /// preset shared blocks alike. Caller allowlists keys first; this
 /// reads the known ones with the same ranges as the glass table.
-fn parse_glass_values(
-    table: &Table,
-    scope: &str,
-) -> Result<crate::wm::GlassValues, mlua::Error> {
+fn parse_glass_values(table: &Table, scope: &str) -> Result<crate::wm::GlassValues, mlua::Error> {
     let bounded = |key: &str, min: f64, max: f64| -> Result<Option<f32>, mlua::Error> {
         let value = config_number(table, key)?;
         if let Some(v) = value
@@ -904,6 +977,7 @@ fn parse_glass_values(
         self_sample: bounded("self_sample", 0.0, 1.0)?,
         xray: config_bool(table, "xray")?,
         slab: config_bool(table, "slab")?,
+        layer_blur: config_bool(table, "layer_blur")?,
         bevel: bounded("bevel", 0.0, 1.0)?,
         bevel_angle: {
             let a = config_number(table, "bevel_angle")?;
@@ -958,7 +1032,12 @@ fn parse_device_override(name: &str, table: &Table) -> Result<DeviceOverride, ml
     }
     Ok(DeviceOverride {
         sensitivity,
-        accel_profile: config_enum_field(table, "accel_profile", "\"adaptive\" or \"flat\"", accel_profile_setting)?,
+        accel_profile: config_enum_field(
+            table,
+            "accel_profile",
+            "\"adaptive\" or \"flat\"",
+            accel_profile_setting,
+        )?,
         force_no_accel: config_bool(table, "force_no_accel")?,
         left_handed: config_bool(table, "left_handed")?,
         natural_scroll: config_bool(table, "natural_scroll")?,
@@ -969,7 +1048,12 @@ fn parse_device_override(name: &str, table: &Table) -> Result<DeviceOverride, ml
         tap_drag: config_bool(table, "tap_drag")?,
         drag_lock: config_bool(table, "drag_lock")?,
         clickfinger: config_bool(table, "clickfinger")?,
-        tap_button_map: config_enum_field(table, "tap_button_map", "\"lrm\" or \"lmr\"", tap_button_map_setting)?,
+        tap_button_map: config_enum_field(
+            table,
+            "tap_button_map",
+            "\"lrm\" or \"lmr\"",
+            tap_button_map_setting,
+        )?,
         scroll_method: config_enum_field(
             table,
             "scroll_method",
@@ -1163,7 +1247,9 @@ pub(crate) fn reload_lua_config(
     let old_rules = rules.lock().unwrap().clone();
     let old_decoration = decoration.borrow().clone();
     let old_input = input.lock().unwrap().clone();
-    let path = path.to_str().ok_or_else(|| "lua config path is not UTF-8".to_string())?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| "lua config path is not UTF-8".to_string())?;
     {
         keybinds.lock().unwrap().clear();
         gestures.lock().unwrap().clear();
@@ -1196,10 +1282,14 @@ fn parse_window_rule(table: &Table) -> Result<WindowRule, mlua::Error> {
     check_config_keys(table, &["app_id", "workspace", "mode"], "window_rule.")?;
     let app_id = config_string(table, "app_id")?
         .filter(|name| !name.trim().is_empty())
-        .ok_or_else(|| mlua::Error::RuntimeError("config key 'app_id': non-empty string required".into()))?;
+        .ok_or_else(|| {
+            mlua::Error::RuntimeError("config key 'app_id': non-empty string required".into())
+        })?;
     let workspace = match config_field(table, "workspace")? {
         mlua::Value::Nil => None,
-        mlua::Value::Integer(id) if id > 0 && id <= WorkspaceId::MAX as i64 => Some(id as WorkspaceId),
+        mlua::Value::Integer(id) if id > 0 && id <= WorkspaceId::MAX as i64 => {
+            Some(id as WorkspaceId)
+        }
         value => return Err(config_err("workspace", "positive workspace id", &value)),
     };
     let mode = match config_string(table, "mode")? {
@@ -1210,7 +1300,11 @@ fn parse_window_rule(table: &Table) -> Result<WindowRule, mlua::Error> {
         })?),
         None => None,
     };
-    Ok(WindowRule { app_id, workspace, mode })
+    Ok(WindowRule {
+        app_id,
+        workspace,
+        mode,
+    })
 }
 
 /// Validate the whole declarative block before returning anything applyable.
@@ -1221,22 +1315,28 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     let mut values = ConfigValues::default();
 
     values.wm_mode = config_enum(table, "wm_mode", &["tiling", "floating"])?.map(|mode| {
-        if mode == "floating" { WmMode::Floating } else { WmMode::Tiling }
+        if mode == "floating" {
+            WmMode::Floating
+        } else {
+            WmMode::Tiling
+        }
     });
-    values.tiling_layout = config_enum(table, "tiling_layout", &["master", "equal", "dwindle"])?.map(|mode| {
-        match mode.as_str() {
+    values.tiling_layout = config_enum(table, "tiling_layout", &["master", "equal", "dwindle"])?
+        .map(|mode| match mode.as_str() {
             "equal" => TilingLayout::Equal,
             "dwindle" => TilingLayout::Dwindle,
             _ => TilingLayout::Master,
-        }
-    });
-    values.master_orientation = config_enum(table, "master_orientation", &["left", "right", "top", "bottom"])?.map(|mode| {
-        match mode.as_str() {
-            "right" => MasterOrientation::Right,
-            "top" => MasterOrientation::Top,
-            "bottom" => MasterOrientation::Bottom,
-            _ => MasterOrientation::Left,
-        }
+        });
+    values.master_orientation = config_enum(
+        table,
+        "master_orientation",
+        &["left", "right", "top", "bottom"],
+    )?
+    .map(|mode| match mode.as_str() {
+        "right" => MasterOrientation::Right,
+        "top" => MasterOrientation::Top,
+        "bottom" => MasterOrientation::Bottom,
+        _ => MasterOrientation::Left,
     });
     values.dwindle_split_ratio = config_number(table, "dwindle_split_ratio")?;
     if let Some(ratio) = values.dwindle_split_ratio
@@ -1252,25 +1352,27 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     values.titlebar_height = config_uint(table, "titlebar_height")?;
     values.dock_height = config_uint(table, "dock_height")?;
     values.corner_radius = config_uint(table, "corner_radius")?;
-    values.maximize_mode = config_enum(table, "maximize_mode", &["edge", "default"])?
-        .map(|mode| {
-            if mode == "default" {
-                MaximizeMode::Default
-            } else {
-                MaximizeMode::Edge
-            }
-        });
+    values.maximize_mode = config_enum(table, "maximize_mode", &["edge", "default"])?.map(|mode| {
+        if mode == "default" {
+            MaximizeMode::Default
+        } else {
+            MaximizeMode::Edge
+        }
+    });
     values.border_color_focused = config_color(table, "border_color_focused")?;
     values.border_color_unfocused = config_color(table, "border_color_unfocused")?;
     values.titlebar_color_focused = config_color(table, "titlebar_color_focused")?;
     values.titlebar_color_unfocused = config_color(table, "titlebar_color_unfocused")?;
     values.keymap = config_string(table, "keymap")?;
     if let Some(keymap) = &values.keymap
-        && !validate_keymap(keymap) {
-            return Err(mlua::Error::RuntimeError("config key 'keymap': empty keymap".into()));
-        }
-    values.alt_tab_scope = config_enum(table, "alt_tab_scope", &["global", "workspace"])?
-        .map(|scope| {
+        && !validate_keymap(keymap)
+    {
+        return Err(mlua::Error::RuntimeError(
+            "config key 'keymap': empty keymap".into(),
+        ));
+    }
+    values.alt_tab_scope =
+        config_enum(table, "alt_tab_scope", &["global", "workspace"])?.map(|scope| {
             if scope == "global" {
                 FocusCycleScope::Global
             } else {
@@ -1343,7 +1445,11 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
             });
         }
         if let Some(mode) = config_enum(&general, "mode", &["tiling", "floating"])? {
-            values.wm_mode = Some(if mode == "floating" { WmMode::Floating } else { WmMode::Tiling });
+            values.wm_mode = Some(if mode == "floating" {
+                WmMode::Floating
+            } else {
+                WmMode::Tiling
+            });
         }
     }
 
@@ -1358,10 +1464,23 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         check_config_keys(
             &touchpad,
             &[
-                "tap", "natural_scroll", "speed", "disable_while_typing", "tap_drag",
-                "drag_lock", "clickfinger", "tap_button_map", "middle_emulation",
-                "scroll_method", "scroll_button", "scroll_button_lock",
-                "scroll_factor", "flip_x", "flip_y", "accel_profile", "force_no_accel",
+                "tap",
+                "natural_scroll",
+                "speed",
+                "disable_while_typing",
+                "tap_drag",
+                "drag_lock",
+                "clickfinger",
+                "tap_button_map",
+                "middle_emulation",
+                "scroll_method",
+                "scroll_button",
+                "scroll_button_lock",
+                "scroll_factor",
+                "flip_x",
+                "flip_y",
+                "accel_profile",
+                "force_no_accel",
             ],
             "touchpad.",
         )?;
@@ -1369,9 +1488,14 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         values.touchpad_natural_scroll = config_bool(&touchpad, "natural_scroll")?;
         values.touchpad_speed = config_number(&touchpad, "speed")?;
         if let Some(speed) = values.touchpad_speed
-            && (!speed.is_finite() || speed < 0.0) {
-                return Err(config_err("touchpad.speed", "number >= 0", &mlua::Value::Number(speed)));
-            }
+            && (!speed.is_finite() || speed < 0.0)
+        {
+            return Err(config_err(
+                "touchpad.speed",
+                "number >= 0",
+                &mlua::Value::Number(speed),
+            ));
+        }
         values.touchpad_accel_profile = config_enum_field(
             &touchpad,
             "accel_profile",
@@ -1379,8 +1503,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
             accel_profile_setting,
         )?;
         values.touchpad_force_no_accel = config_bool(&touchpad, "force_no_accel")?;
-        values.touchpad_disable_while_typing =
-            config_bool(&touchpad, "disable_while_typing")?;
+        values.touchpad_disable_while_typing = config_bool(&touchpad, "disable_while_typing")?;
         values.touchpad_tap_drag = config_bool(&touchpad, "tap_drag")?;
         values.touchpad_drag_lock = config_bool(&touchpad, "drag_lock")?;
         values.touchpad_clickfinger = config_bool(&touchpad, "clickfinger")?;
@@ -1421,7 +1544,15 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     if let Some(animation) = config_table_field(table, "animation")? {
         check_config_keys(
             &animation,
-            &["open_ms", "close_ms", "move_ms", "workspace_ms", "popin_open", "popin_close"],
+            &[
+                "open_ms",
+                "close_ms",
+                "move_ms",
+                "workspace_ms",
+                "popin_open",
+                "popin_close",
+                "presence_curve",
+            ],
             "animation.",
         )?;
         values.anim_open_ms = config_uint(&animation, "open_ms")?.map(|v| v as u64);
@@ -1444,6 +1575,16 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         }
         values.anim_popin_open = config_number(&animation, "popin_open")?;
         values.anim_popin_close = config_number(&animation, "popin_close")?;
+        values.anim_presence_curve = config_enum(
+            &animation,
+            "presence_curve",
+            &["ease_out", "emphasized_decel", "expressive"],
+        )?
+        .map(|curve| match curve.as_str() {
+            "emphasized_decel" => crate::anim::PresenceCurve::EmphasizedDecel,
+            "expressive" => crate::anim::PresenceCurve::Expressive,
+            _ => crate::anim::PresenceCurve::EaseOut,
+        });
         for (key, value) in [
             ("animation.popin_open", values.anim_popin_open),
             ("animation.popin_close", values.anim_popin_close),
@@ -1461,27 +1602,56 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     // e29s02: gesture threshold rides its own sub-table like
     // touchpad/pointer — one knob, validated at load by name.
     if let Some(gestures) = config_table_field(table, "gestures")? {
-        check_config_keys(&gestures, &["swipe_threshold", "workspace_swipe_distance", "workspace_swipe_cancel_ratio",
-            "workspace_swipe_min_speed_to_force", "workspace_swipe_invert", "workspace_swipe_direction_lock",
-            "workspace_swipe_direction_lock_threshold", "workspace_swipe_create_new", "workspace_swipe_forever",
-            "workspace_swipe_use_r"], "gestures.")?;
+        check_config_keys(
+            &gestures,
+            &[
+                "swipe_threshold",
+                "workspace_swipe_distance",
+                "workspace_swipe_cancel_ratio",
+                "workspace_swipe_min_speed_to_force",
+                "workspace_swipe_invert",
+                "workspace_swipe_direction_lock",
+                "workspace_swipe_direction_lock_threshold",
+                "workspace_swipe_create_new",
+                "workspace_swipe_forever",
+                "workspace_swipe_use_r",
+            ],
+            "gestures.",
+        )?;
         let mut settings = crate::gesture::Settings::default();
         let number = |key: &str, default: f64, min: f64, max: f64| {
             let value = config_number(&gestures, key)?.unwrap_or(default);
             if !(min..=max).contains(&value) {
-                return Err(mlua::Error::runtime(format!("gestures.{key} outside {min}..={max}")));
+                return Err(mlua::Error::runtime(format!(
+                    "gestures.{key} outside {min}..={max}"
+                )));
             }
             Ok(value)
         };
         settings.distance = number("workspace_swipe_distance", settings.distance, 1., 2000.)?;
         settings.ratio = number("workspace_swipe_cancel_ratio", settings.ratio, 0., 1.)?;
-        settings.speed = number("workspace_swipe_min_speed_to_force", settings.speed, 0., 200.)?;
-        settings.lock_threshold = number("workspace_swipe_direction_lock_threshold", settings.lock_threshold, 0., 200.)?;
-        settings.invert = config_bool(&gestures, "workspace_swipe_invert")?.unwrap_or(settings.invert);
-        settings.lock = config_bool(&gestures, "workspace_swipe_direction_lock")?.unwrap_or(settings.lock);
-        settings.create = config_bool(&gestures, "workspace_swipe_create_new")?.unwrap_or(settings.create);
-        settings.forever = config_bool(&gestures, "workspace_swipe_forever")?.unwrap_or(settings.forever);
-        settings.numeric = config_bool(&gestures, "workspace_swipe_use_r")?.unwrap_or(settings.numeric);
+        settings.speed = number(
+            "workspace_swipe_min_speed_to_force",
+            settings.speed,
+            0.,
+            200.,
+        )?;
+        settings.lock_threshold = number(
+            "workspace_swipe_direction_lock_threshold",
+            settings.lock_threshold,
+            0.,
+            200.,
+        )?;
+        settings.invert =
+            config_bool(&gestures, "workspace_swipe_invert")?.unwrap_or(settings.invert);
+        settings.lock =
+            config_bool(&gestures, "workspace_swipe_direction_lock")?.unwrap_or(settings.lock);
+        settings.create =
+            config_bool(&gestures, "workspace_swipe_create_new")?.unwrap_or(settings.create);
+        settings.forever =
+            config_bool(&gestures, "workspace_swipe_forever")?.unwrap_or(settings.forever);
+        settings.numeric =
+            config_bool(&gestures, "workspace_swipe_use_r")?.unwrap_or(settings.numeric);
         values.workspace_swipe = Some(settings);
         values.gesture_swipe_threshold = config_number(&gestures, "swipe_threshold")?;
         if let Some(threshold) = values.gesture_swipe_threshold
@@ -1497,8 +1667,13 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         check_config_keys(
             &pointer,
             &[
-                "sensitivity", "accel_profile", "force_no_accel", "left_handed",
-                "natural_scroll", "middle_emulation", "scroll_factor",
+                "sensitivity",
+                "accel_profile",
+                "force_no_accel",
+                "left_handed",
+                "natural_scroll",
+                "middle_emulation",
+                "scroll_factor",
             ],
             "pointer.",
         )?;
@@ -1534,8 +1709,14 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         check_config_keys(
             &keyboard,
             &[
-                "layout", "variant", "model", "options", "rules", "repeat_rate",
-                "repeat_delay", "numlock_by_default",
+                "layout",
+                "variant",
+                "model",
+                "options",
+                "rules",
+                "repeat_rate",
+                "repeat_delay",
+                "numlock_by_default",
             ],
             "keyboard.",
         )?;
@@ -1576,11 +1757,25 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
     // other table — a typo'd device gets the globals, not silence
     // about the typo.
     const DEVICE_OVERRIDE_KEYS: &[&str] = &[
-        "sensitivity", "accel_profile", "force_no_accel", "left_handed",
-        "natural_scroll", "middle_emulation", "speed", "tap",
-        "disable_while_typing", "tap_drag", "drag_lock", "clickfinger",
-        "tap_button_map", "scroll_method", "scroll_button",
-        "scroll_button_lock", "scroll_factor", "flip_x", "flip_y",
+        "sensitivity",
+        "accel_profile",
+        "force_no_accel",
+        "left_handed",
+        "natural_scroll",
+        "middle_emulation",
+        "speed",
+        "tap",
+        "disable_while_typing",
+        "tap_drag",
+        "drag_lock",
+        "clickfinger",
+        "tap_button_map",
+        "scroll_method",
+        "scroll_button",
+        "scroll_button_lock",
+        "scroll_factor",
+        "flip_x",
+        "flip_y",
     ];
     if let Some(devices) = config_table_field(table, "devices")? {
         let mut parsed = HashMap::new();
@@ -1608,10 +1803,28 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         check_config_keys(
             &glass,
             &[
-                "tint", "brightness", "contrast", "saturation", "vibrancy",
-                "adaptive_dim", "adaptive_boost", "noise", "fresnel", "specular",
-                "specular_angle", "chromatic", "refraction", "refraction_spread",
-                "theme", "default_preset", "dark", "light", "self_sample", "xray", "bevel", "bevel_angle",
+                "tint",
+                "brightness",
+                "contrast",
+                "saturation",
+                "vibrancy",
+                "adaptive_dim",
+                "adaptive_boost",
+                "noise",
+                "fresnel",
+                "specular",
+                "specular_angle",
+                "chromatic",
+                "refraction",
+                "refraction_spread",
+                "theme",
+                "default_preset",
+                "dark",
+                "light",
+                "self_sample",
+                "xray",
+                "bevel",
+                "bevel_angle",
             ],
             "glass.",
         )?;
@@ -1768,7 +1981,9 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         for entry in scales.clone().pairs::<mlua::Value, mlua::Value>() {
             let (key, value) = entry?;
             let mlua::Value::String(key) = key else {
-                return Err(mlua::Error::RuntimeError("config key 'output_scale': output name must be a string".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "config key 'output_scale': output name must be a string".into(),
+                ));
             };
             let name = key.to_str()?.to_string();
             let scale = match value {
@@ -1789,7 +2004,9 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         for entry in positions.clone().pairs::<mlua::Value, mlua::Value>() {
             let (key, value) = entry?;
             let mlua::Value::String(key) = key else {
-                return Err(mlua::Error::RuntimeError("config key 'output_position': output name must be a string".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "config key 'output_position': output name must be a string".into(),
+                ));
             };
             let name = key.to_str()?.to_string();
             let mlua::Value::Table(pos) = value else {
@@ -1809,7 +2026,6 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
 
     Ok(values)
 }
-
 
 /// Cross-call glass preset reference validation (BUG-2026-12-08):
 /// runs at apply time against the merged preset map, so presets
@@ -1884,87 +2100,195 @@ fn apply_config_values(
 ) -> Result<(), mlua::Error> {
     {
         let mut dec = decoration.borrow_mut();
-        if let Some(v) = values.wm_mode { dec.wm_mode = v; }
-        if let Some(v) = values.tiling_layout { dec.tiling_layout = v; }
-        if let Some(v) = values.master_orientation { dec.master_orientation = v; }
-        if let Some(v) = values.dwindle_split_ratio { dec.dwindle_split_ratio = v; }
-        if let Some(v) = values.border_size { dec.border_size = v; }
-        if let Some(v) = values.outer_gap { dec.outer = v; }
-        if let Some(v) = values.inner_gap { dec.inner = v; }
-        if let Some(v) = values.titlebar_height { dec.titlebar_height = v; }
-        if let Some(v) = values.dock_height { dec.dock_height = v; }
-        if let Some(v) = values.corner_radius { dec.corner_radius = v; }
-        if let Some(v) = values.maximize_mode { dec.maximize_mode = v; }
-        if let Some(v) = values.shadow_enabled { dec.shadow_enabled = v; }
-        if let Some(v) = values.shadow_blur { dec.shadow_blur = v; }
-        if let Some(v) = values.shadow_offset_x { dec.shadow_offset_x = v; }
-        if let Some(v) = values.shadow_offset_y { dec.shadow_offset_y = v; }
-        if let Some(v) = values.shadow_color { dec.shadow_color = v; }
-        if let Some(v) = values.layer_shadow_skip_namespaces { dec.layer_shadow_skip_namespaces = v; }
-        if let Some(v) = values.window_opacity_inactive { dec.window_opacity_inactive = v as f32; }
-        if let Some(v) = values.window_opacity_active { dec.window_opacity_active = v as f32; }
-        if let Some(v) = values.decoration_sheen { dec.decoration_sheen = v as f32; }
-    // BUG-2026-12-08: validate preset references against the merged
-    // map (earlier es.config calls' presets stay live in dec) BEFORE
-    // writing this call's glass fields — cross-call references like
-    // glass_layers -> preset defined two calls up must resolve.
-    {
-        let mut merged_presets = dec.glass_presets.clone();
-        if let Some(new_presets) = &values.glass_presets {
-            merged_presets.extend(new_presets.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if let Some(v) = values.wm_mode {
+            dec.wm_mode = v;
         }
-        let eff_default = values.glass_default_preset.as_deref().or_else(|| {
-            if dec.glass_default_preset.is_empty() {
-                None
-            } else {
-                Some(dec.glass_default_preset.as_str())
+        if let Some(v) = values.tiling_layout {
+            dec.tiling_layout = v;
+        }
+        if let Some(v) = values.master_orientation {
+            dec.master_orientation = v;
+        }
+        if let Some(v) = values.dwindle_split_ratio {
+            dec.dwindle_split_ratio = v;
+        }
+        if let Some(v) = values.border_size {
+            dec.border_size = v;
+        }
+        if let Some(v) = values.outer_gap {
+            dec.outer = v;
+        }
+        if let Some(v) = values.inner_gap {
+            dec.inner = v;
+        }
+        if let Some(v) = values.titlebar_height {
+            dec.titlebar_height = v;
+        }
+        if let Some(v) = values.dock_height {
+            dec.dock_height = v;
+        }
+        if let Some(v) = values.corner_radius {
+            dec.corner_radius = v;
+        }
+        if let Some(v) = values.maximize_mode {
+            dec.maximize_mode = v;
+        }
+        if let Some(v) = values.shadow_enabled {
+            dec.shadow_enabled = v;
+        }
+        if let Some(v) = values.shadow_blur {
+            dec.shadow_blur = v;
+        }
+        if let Some(v) = values.shadow_offset_x {
+            dec.shadow_offset_x = v;
+        }
+        if let Some(v) = values.shadow_offset_y {
+            dec.shadow_offset_y = v;
+        }
+        if let Some(v) = values.shadow_color {
+            dec.shadow_color = v;
+        }
+        if let Some(v) = values.layer_shadow_skip_namespaces {
+            dec.layer_shadow_skip_namespaces = v;
+        }
+        if let Some(v) = values.window_opacity_inactive {
+            dec.window_opacity_inactive = v as f32;
+        }
+        if let Some(v) = values.window_opacity_active {
+            dec.window_opacity_active = v as f32;
+        }
+        if let Some(v) = values.decoration_sheen {
+            dec.decoration_sheen = v as f32;
+        }
+        // BUG-2026-12-08: validate preset references against the merged
+        // map (earlier es.config calls' presets stay live in dec) BEFORE
+        // writing this call's glass fields — cross-call references like
+        // glass_layers -> preset defined two calls up must resolve.
+        {
+            let mut merged_presets = dec.glass_presets.clone();
+            if let Some(new_presets) = &values.glass_presets {
+                merged_presets.extend(new_presets.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
-        });
-        let eff_apps = values.glass_apps.as_ref().unwrap_or(&dec.glass_apps);
-        let eff_layers = values.glass_layers.as_ref().unwrap_or(&dec.glass_layers);
-        validate_glass_references(&merged_presets, eff_default, eff_apps, eff_layers)?;
-    }
-        if let Some(v) = values.glass_tint { dec.glass_tint = v; }
-        if let Some(v) = values.glass_brightness { dec.glass_brightness = v as f32; }
-        if let Some(v) = values.glass_contrast { dec.glass_contrast = v as f32; }
-        if let Some(v) = values.glass_saturation { dec.glass_saturation = v as f32; }
-        if let Some(v) = values.glass_vibrancy { dec.glass_vibrancy = v as f32; }
-        if let Some(v) = values.glass_adaptive_dim { dec.glass_adaptive_dim = v as f32; }
-        if let Some(v) = values.glass_adaptive_boost { dec.glass_adaptive_boost = v as f32; }
-        if let Some(v) = values.glass_noise { dec.glass_noise = v as f32; }
-        if let Some(v) = values.glass_fresnel { dec.glass_fresnel = v as f32; }
-        if let Some(v) = values.glass_specular { dec.glass_specular = v as f32; }
-        if let Some(v) = values.glass_specular_angle { dec.glass_specular_angle = v as f32; }
-        if let Some(v) = values.glass_chromatic { dec.glass_chromatic = v as f32; }
-        if let Some(v) = values.glass_refraction { dec.glass_refraction = v as f32; }
-        if let Some(v) = values.glass_refraction_spread { dec.glass_refraction_spread = v as f32; }
-        if let Some(v) = values.glass_self_sample { dec.glass_self_sample = v as f32; }
-        if let Some(v) = values.glass_xray { dec.glass_xray = v; }
-    if let Some(v) = values.glass_bevel { dec.glass_bevel = v as f32; }
-    if let Some(v) = values.glass_bevel_angle { dec.glass_bevel_angle = v as f32; }
-        if let Some(v) = values.glass_theme { dec.glass_theme = v; }
-        if let Some(v) = values.glass_default_preset { dec.glass_default_preset = v; }
-        if let Some(v) = values.glass_dark { dec.glass_dark = v; }
-        if let Some(v) = values.glass_light { dec.glass_light = v; }
-        if let Some(v) = values.glass_presets { dec.glass_presets = v; }
-        if let Some(v) = values.glass_apps { dec.glass_apps = v; }
-        if let Some(v) = values.glass_layers { dec.glass_layers = v; }
-        if let Some(v) = values.titlebar_inherit_window { dec.titlebar_inherit_window = v; }
-        if let Some(v) = values.backdrop_blur { dec.backdrop_blur = v as f32; }
-        if let Some(v) = values.blur_app_ids { dec.blur_app_ids = v; }
+            let eff_default = values.glass_default_preset.as_deref().or_else(|| {
+                if dec.glass_default_preset.is_empty() {
+                    None
+                } else {
+                    Some(dec.glass_default_preset.as_str())
+                }
+            });
+            let eff_apps = values.glass_apps.as_ref().unwrap_or(&dec.glass_apps);
+            let eff_layers = values.glass_layers.as_ref().unwrap_or(&dec.glass_layers);
+            validate_glass_references(&merged_presets, eff_default, eff_apps, eff_layers)?;
+        }
+        if let Some(v) = values.glass_tint {
+            dec.glass_tint = v;
+        }
+        if let Some(v) = values.glass_brightness {
+            dec.glass_brightness = v as f32;
+        }
+        if let Some(v) = values.glass_contrast {
+            dec.glass_contrast = v as f32;
+        }
+        if let Some(v) = values.glass_saturation {
+            dec.glass_saturation = v as f32;
+        }
+        if let Some(v) = values.glass_vibrancy {
+            dec.glass_vibrancy = v as f32;
+        }
+        if let Some(v) = values.glass_adaptive_dim {
+            dec.glass_adaptive_dim = v as f32;
+        }
+        if let Some(v) = values.glass_adaptive_boost {
+            dec.glass_adaptive_boost = v as f32;
+        }
+        if let Some(v) = values.glass_noise {
+            dec.glass_noise = v as f32;
+        }
+        if let Some(v) = values.glass_fresnel {
+            dec.glass_fresnel = v as f32;
+        }
+        if let Some(v) = values.glass_specular {
+            dec.glass_specular = v as f32;
+        }
+        if let Some(v) = values.glass_specular_angle {
+            dec.glass_specular_angle = v as f32;
+        }
+        if let Some(v) = values.glass_chromatic {
+            dec.glass_chromatic = v as f32;
+        }
+        if let Some(v) = values.glass_refraction {
+            dec.glass_refraction = v as f32;
+        }
+        if let Some(v) = values.glass_refraction_spread {
+            dec.glass_refraction_spread = v as f32;
+        }
+        if let Some(v) = values.glass_self_sample {
+            dec.glass_self_sample = v as f32;
+        }
+        if let Some(v) = values.glass_xray {
+            dec.glass_xray = v;
+        }
+        if let Some(v) = values.glass_bevel {
+            dec.glass_bevel = v as f32;
+        }
+        if let Some(v) = values.glass_bevel_angle {
+            dec.glass_bevel_angle = v as f32;
+        }
+        if let Some(v) = values.glass_theme {
+            dec.glass_theme = v;
+        }
+        if let Some(v) = values.glass_default_preset {
+            dec.glass_default_preset = v;
+        }
+        if let Some(v) = values.glass_dark {
+            dec.glass_dark = v;
+        }
+        if let Some(v) = values.glass_light {
+            dec.glass_light = v;
+        }
+        if let Some(v) = values.glass_presets {
+            dec.glass_presets = v;
+        }
+        if let Some(v) = values.glass_apps {
+            dec.glass_apps = v;
+        }
+        if let Some(v) = values.glass_layers {
+            dec.glass_layers = v;
+        }
+        if let Some(v) = values.titlebar_inherit_window {
+            dec.titlebar_inherit_window = v;
+        }
+        if let Some(v) = values.backdrop_blur {
+            dec.backdrop_blur = v as f32;
+        }
+        if let Some(v) = values.blur_app_ids {
+            dec.blur_app_ids = v;
+        }
         if let Some((w, h)) = values.min_size {
             dec.min_window_width = w;
             dec.min_window_height = h;
         }
-        if let Some(v) = values.border_color_focused { dec.border_color_focused = v; }
-        if let Some(v) = values.border_color_unfocused { dec.border_color_unfocused = v; }
-        if let Some(v) = values.titlebar_color_focused { dec.titlebar_color_focused = v; }
-        if let Some(v) = values.titlebar_color_unfocused { dec.titlebar_color_unfocused = v; }
+        if let Some(v) = values.border_color_focused {
+            dec.border_color_focused = v;
+        }
+        if let Some(v) = values.border_color_unfocused {
+            dec.border_color_unfocused = v;
+        }
+        if let Some(v) = values.titlebar_color_focused {
+            dec.titlebar_color_focused = v;
+        }
+        if let Some(v) = values.titlebar_color_unfocused {
+            dec.titlebar_color_unfocused = v;
+        }
         if let Some(v) = values.titlebar_palette_path {
             dec.titlebar_palette_path = if v.is_empty() { None } else { Some(v) };
         }
-        if let Some(v) = values.titlebar_palette_focused_darkening { dec.titlebar_palette_focused_darkening = v as f32; }
-        if let Some(v) = values.titlebar_palette_unfocused_darkening { dec.titlebar_palette_unfocused_darkening = v as f32; }
+        if let Some(v) = values.titlebar_palette_focused_darkening {
+            dec.titlebar_palette_focused_darkening = v as f32;
+        }
+        if let Some(v) = values.titlebar_palette_unfocused_darkening {
+            dec.titlebar_palette_unfocused_darkening = v as f32;
+        }
         for (name, x, y) in values.output_positions {
             let _ = dec.set_output_position(&name, x, y);
         }
@@ -1973,43 +2297,117 @@ fn apply_config_values(
     for (name, scale) in values.output_scales {
         let _ = cfg.set_output_scale(&name, scale);
     }
-    if let Some(v) = values.touchpad_tap { cfg.touchpad_tap = Some(v); }
-    if let Some(v) = values.touchpad_natural_scroll { cfg.touchpad_natural_scroll = Some(v); }
-    if let Some(v) = values.touchpad_speed { cfg.touchpad_speed = Some(v); }
-    if let Some(v) = values.touchpad_accel_profile { cfg.touchpad_accel_profile = Some(v); }
-    if let Some(v) = values.touchpad_force_no_accel { cfg.touchpad_force_no_accel = Some(v); }
-    if let Some(v) = values.touchpad_disable_while_typing { cfg.touchpad_disable_while_typing = Some(v); }
-    if let Some(v) = values.touchpad_tap_drag { cfg.touchpad_tap_drag = Some(v); }
-    if let Some(v) = values.touchpad_drag_lock { cfg.touchpad_drag_lock = Some(v); }
-    if let Some(v) = values.touchpad_clickfinger { cfg.touchpad_clickfinger = Some(v); }
-    if let Some(v) = values.touchpad_tap_button_map { cfg.touchpad_tap_button_map = Some(v); }
-    if let Some(v) = values.touchpad_middle_emulation { cfg.touchpad_middle_emulation = Some(v); }
-    if let Some(v) = values.touchpad_scroll_method { cfg.touchpad_scroll_method = Some(v); }
-    if let Some(v) = values.touchpad_scroll_button { cfg.touchpad_scroll_button = Some(v); }
-    if let Some(v) = values.touchpad_scroll_button_lock { cfg.touchpad_scroll_button_lock = Some(v); }
-    if let Some(v) = values.pointer_sensitivity { cfg.pointer_sensitivity = Some(v); }
-    if let Some(v) = values.pointer_accel_profile { cfg.pointer_accel_profile = Some(v); }
-    if let Some(v) = values.pointer_force_no_accel { cfg.pointer_force_no_accel = Some(v); }
-    if let Some(v) = values.pointer_left_handed { cfg.pointer_left_handed = Some(v); }
-    if let Some(v) = values.pointer_natural_scroll { cfg.pointer_natural_scroll = Some(v); }
-    if let Some(v) = values.pointer_middle_emulation { cfg.pointer_middle_emulation = Some(v); }
-    if let Some(v) = values.keymap { cfg.keymap = Some(v); }
-    if let Some(v) = values.kb_layout { cfg.kb_layout = Some(v); }
-    if let Some(v) = values.kb_variant { cfg.kb_variant = Some(v); }
-    if let Some(v) = values.kb_model { cfg.kb_model = Some(v); }
-    if let Some(v) = values.kb_options { cfg.kb_options = Some(v); }
-    if let Some(v) = values.kb_rules { cfg.kb_rules = Some(v); }
-    if let Some(v) = values.keyboard_repeat_rate { cfg.keyboard_repeat_rate = Some(v); }
-    if let Some(v) = values.keyboard_repeat_delay { cfg.keyboard_repeat_delay = Some(v); }
-    if let Some(v) = values.keyboard_numlock_by_default { cfg.keyboard_numlock_by_default = Some(v); }
-    if let Some(v) = values.pointer_scroll_factor { cfg.pointer_scroll_factor = Some(v); }
-    if let Some(v) = values.touchpad_scroll_factor { cfg.touchpad_scroll_factor = Some(v); }
-    if let Some(v) = values.touchpad_flip_x { cfg.touchpad_flip_x = Some(v); }
-    if let Some(v) = values.touchpad_flip_y { cfg.touchpad_flip_y = Some(v); }
-    if let Some(v) = values.devices { cfg.devices = v; }
-    if let Some(v) = values.alt_tab_scope { cfg.alt_tab_scope = v; }
-    if let Some(v) = values.workspace_swipe { cfg.workspace_swipe = v; }
-    if let Some(v) = values.gesture_swipe_threshold { cfg.gesture_swipe_threshold = Some(v); }
+    if let Some(v) = values.touchpad_tap {
+        cfg.touchpad_tap = Some(v);
+    }
+    if let Some(v) = values.touchpad_natural_scroll {
+        cfg.touchpad_natural_scroll = Some(v);
+    }
+    if let Some(v) = values.touchpad_speed {
+        cfg.touchpad_speed = Some(v);
+    }
+    if let Some(v) = values.touchpad_accel_profile {
+        cfg.touchpad_accel_profile = Some(v);
+    }
+    if let Some(v) = values.touchpad_force_no_accel {
+        cfg.touchpad_force_no_accel = Some(v);
+    }
+    if let Some(v) = values.touchpad_disable_while_typing {
+        cfg.touchpad_disable_while_typing = Some(v);
+    }
+    if let Some(v) = values.touchpad_tap_drag {
+        cfg.touchpad_tap_drag = Some(v);
+    }
+    if let Some(v) = values.touchpad_drag_lock {
+        cfg.touchpad_drag_lock = Some(v);
+    }
+    if let Some(v) = values.touchpad_clickfinger {
+        cfg.touchpad_clickfinger = Some(v);
+    }
+    if let Some(v) = values.touchpad_tap_button_map {
+        cfg.touchpad_tap_button_map = Some(v);
+    }
+    if let Some(v) = values.touchpad_middle_emulation {
+        cfg.touchpad_middle_emulation = Some(v);
+    }
+    if let Some(v) = values.touchpad_scroll_method {
+        cfg.touchpad_scroll_method = Some(v);
+    }
+    if let Some(v) = values.touchpad_scroll_button {
+        cfg.touchpad_scroll_button = Some(v);
+    }
+    if let Some(v) = values.touchpad_scroll_button_lock {
+        cfg.touchpad_scroll_button_lock = Some(v);
+    }
+    if let Some(v) = values.pointer_sensitivity {
+        cfg.pointer_sensitivity = Some(v);
+    }
+    if let Some(v) = values.pointer_accel_profile {
+        cfg.pointer_accel_profile = Some(v);
+    }
+    if let Some(v) = values.pointer_force_no_accel {
+        cfg.pointer_force_no_accel = Some(v);
+    }
+    if let Some(v) = values.pointer_left_handed {
+        cfg.pointer_left_handed = Some(v);
+    }
+    if let Some(v) = values.pointer_natural_scroll {
+        cfg.pointer_natural_scroll = Some(v);
+    }
+    if let Some(v) = values.pointer_middle_emulation {
+        cfg.pointer_middle_emulation = Some(v);
+    }
+    if let Some(v) = values.keymap {
+        cfg.keymap = Some(v);
+    }
+    if let Some(v) = values.kb_layout {
+        cfg.kb_layout = Some(v);
+    }
+    if let Some(v) = values.kb_variant {
+        cfg.kb_variant = Some(v);
+    }
+    if let Some(v) = values.kb_model {
+        cfg.kb_model = Some(v);
+    }
+    if let Some(v) = values.kb_options {
+        cfg.kb_options = Some(v);
+    }
+    if let Some(v) = values.kb_rules {
+        cfg.kb_rules = Some(v);
+    }
+    if let Some(v) = values.keyboard_repeat_rate {
+        cfg.keyboard_repeat_rate = Some(v);
+    }
+    if let Some(v) = values.keyboard_repeat_delay {
+        cfg.keyboard_repeat_delay = Some(v);
+    }
+    if let Some(v) = values.keyboard_numlock_by_default {
+        cfg.keyboard_numlock_by_default = Some(v);
+    }
+    if let Some(v) = values.pointer_scroll_factor {
+        cfg.pointer_scroll_factor = Some(v);
+    }
+    if let Some(v) = values.touchpad_scroll_factor {
+        cfg.touchpad_scroll_factor = Some(v);
+    }
+    if let Some(v) = values.touchpad_flip_x {
+        cfg.touchpad_flip_x = Some(v);
+    }
+    if let Some(v) = values.touchpad_flip_y {
+        cfg.touchpad_flip_y = Some(v);
+    }
+    if let Some(v) = values.devices {
+        cfg.devices = v;
+    }
+    if let Some(v) = values.alt_tab_scope {
+        cfg.alt_tab_scope = v;
+    }
+    if let Some(v) = values.workspace_swipe {
+        cfg.workspace_swipe = v;
+    }
+    if let Some(v) = values.gesture_swipe_threshold {
+        cfg.gesture_swipe_threshold = Some(v);
+    }
     // Window animation timing/scale: merge the provided fields onto the
     // live config. Running motions keep their snapshotted values; only
     // transitions started after this reload see the new numbers.
@@ -2019,14 +2417,30 @@ fn apply_config_values(
         || values.anim_workspace_ms.is_some()
         || values.anim_popin_open.is_some()
         || values.anim_popin_close.is_some()
+        || values.anim_presence_curve.is_some()
     {
         let mut anim = crate::anim::anim_config();
-        if let Some(v) = values.anim_open_ms { anim.open_ms = v; }
-        if let Some(v) = values.anim_close_ms { anim.close_ms = v; }
-        if let Some(v) = values.anim_move_ms { anim.move_ms = v; }
-        if let Some(v) = values.anim_workspace_ms { anim.workspace_ms = v; }
-        if let Some(v) = values.anim_popin_open { anim.popin_open = v as f32; }
-        if let Some(v) = values.anim_popin_close { anim.popin_close = v as f32; }
+        if let Some(v) = values.anim_open_ms {
+            anim.open_ms = v;
+        }
+        if let Some(v) = values.anim_close_ms {
+            anim.close_ms = v;
+        }
+        if let Some(v) = values.anim_move_ms {
+            anim.move_ms = v;
+        }
+        if let Some(v) = values.anim_workspace_ms {
+            anim.workspace_ms = v;
+        }
+        if let Some(v) = values.anim_popin_open {
+            anim.popin_open = v as f32;
+        }
+        if let Some(v) = values.anim_popin_close {
+            anim.popin_close = v as f32;
+        }
+        if let Some(v) = values.anim_presence_curve {
+            anim.presence_curve = v;
+        }
         crate::anim::set_anim_config(anim);
     }
     Ok(())
@@ -2035,7 +2449,7 @@ fn apply_config_values(
 /// Initialize a new Lua state with the eswm config API pre-loaded.
 /// Registers `es` table with `bind`, `define_submap`, `dsp`, `config` submodules,
 /// plus `is_file_exists` and `safe_require` helpers.
-/// 
+///
 /// Also injects `cmd_tx` (Sender<CompCmd>)
 /// as upvalues so Lua scripts can query/compose state.
 pub fn init() -> Result<Lua, mlua::Error> {
@@ -2088,11 +2502,13 @@ pub(crate) fn parse_gesture_spec(spec: &str) -> Result<(u32, crate::udev::Gestur
         .next()
         .ok_or_else(|| format!("gesture '{spec}': missing swipe/pinch kind"))?;
     if parts.next().is_some() {
-        return Err(format!("gesture '{spec}': trailing words after gesture kind"));
+        return Err(format!(
+            "gesture '{spec}': trailing words after gesture kind"
+        ));
     }
-    let fingers_str = fingers_part.strip_suffix("-finger").ok_or_else(|| {
-        format!("gesture '{spec}': finger count must look like '4-finger'")
-    })?;
+    let fingers_str = fingers_part
+        .strip_suffix("-finger")
+        .ok_or_else(|| format!("gesture '{spec}': finger count must look like '4-finger'"))?;
     let fingers: u32 = fingers_str
         .parse()
         .map_err(|_| format!("gesture '{spec}': finger count '{fingers_str}' is not a number"))?;
@@ -2101,7 +2517,10 @@ pub(crate) fn parse_gesture_spec(spec: &str) -> Result<(u32, crate::udev::Gestur
             "gesture '{spec}': finger count {fingers} outside 2..=5"
         ));
     }
-    Ok((fingers, gesture_direction(kind_part).map_err(|e| format!("gesture '{spec}': {e}"))?))
+    Ok((
+        fingers,
+        gesture_direction(kind_part).map_err(|e| format!("gesture '{spec}': {e}"))?,
+    ))
 }
 
 pub(crate) fn gesture_direction(kind_part: &str) -> Result<crate::udev::GestureKind, String> {
@@ -2223,7 +2642,9 @@ pub(crate) fn fire_event_hooks(lua: &Lua, hooks: &EventHooks, events: &[Event]) 
 fn parse_keysym_name(name: &str) -> Result<u32, mlua::Error> {
     let sym = xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE);
     if sym.raw() == xkb::keysyms::KEY_NoSymbol {
-        return Err(mlua::Error::RuntimeError(format!("unknown key name: {name}")));
+        return Err(mlua::Error::RuntimeError(format!(
+            "unknown key name: {name}"
+        )));
     }
     Ok(sym.raw())
 }
@@ -2247,7 +2668,7 @@ fn parse_keybind_string(keybind: &str) -> (Vec<String>, String) {
 /// Register the eswm config API (`es` table) into the given Lua state.
 /// Adds the `es` table with submodules: `bind`, `define_submap`, `dsp`, `config`,
 /// plus helpers `is_file_exists` and `safe_require`.
-/// 
+///
 /// `cmd_tx` is shared with the compositor command channel.
 /// `cmd_tx` is a flume sender for CompCmd; these are injected as upvalues.
 /// `lua_keybinds` is shared with the compositor so keybinds defined in Lua
@@ -2278,61 +2699,67 @@ pub fn register_api(
     // es.bind(keybind_string, action_string, [arg]) -> registers a keybind
     // Example: es.bind("Super+Return", "spawn_terminal")
     // Example: es.bind("Super+1", "switch_workspace", 1)
-    let bind = lua.create_function(move |lua, (keybind, action, arg): (String, mlua::Value, Option<i32>)| -> Result<(), mlua::Error> {
-        let (mods, key) = parse_keybind_string(&keybind);
-        if key.is_empty() {
-            return Err(mlua::Error::RuntimeError("keybind missing key".into()));
-        }
-        let keysym = parse_keysym_name(&key)?;
-        // A function action is kept in the registry; string actions keep the
-        // old closed-list behaviour byte-for-byte.
-        let (action, callback) = match action {
-            mlua::Value::String(name) => (name.to_str()?.to_string(), None),
-            mlua::Value::Function(function) => (
-                "lua_function".to_string(),
-                Some(Arc::new(lua.create_registry_value(function)?)),
-            ),
-            other => {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "bind action must be a string or function, got {}",
-                    other.type_name()
-                )));
+    let bind = lua.create_function(
+        move |lua,
+              (keybind, action, arg): (String, mlua::Value, Option<i32>)|
+              -> Result<(), mlua::Error> {
+            let (mods, key) = parse_keybind_string(&keybind);
+            if key.is_empty() {
+                return Err(mlua::Error::RuntimeError("keybind missing key".into()));
             }
-        };
-        let kb = Keybind {
-            mods,
-            key,
-            keysym,
-            action,
-            arg,
-            cmd: None,
-            callback,
-        };
-        lua_keybinds.lock().unwrap().push(kb);
-        Ok(())
-    })?;
+            let keysym = parse_keysym_name(&key)?;
+            // A function action is kept in the registry; string actions keep the
+            // old closed-list behaviour byte-for-byte.
+            let (action, callback) = match action {
+                mlua::Value::String(name) => (name.to_str()?.to_string(), None),
+                mlua::Value::Function(function) => (
+                    "lua_function".to_string(),
+                    Some(Arc::new(lua.create_registry_value(function)?)),
+                ),
+                other => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "bind action must be a string or function, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            let kb = Keybind {
+                mods,
+                key,
+                keysym,
+                action,
+                arg,
+                cmd: None,
+                callback,
+            };
+            lua_keybinds.lock().unwrap().push(kb);
+            Ok(())
+        },
+    )?;
     es.set("bind", bind)?;
 
     // es.bind_cmd(keybind_string, command_string) -> spawns command on keypress
     // Example: es.bind_cmd("Super+R", "rofi -show drun")
-    let bind_cmd = lua.create_function(move |_, (keybind, command): (String, String)| -> Result<(), mlua::Error> {
-        let (mods, key) = parse_keybind_string(&keybind);
-        if key.is_empty() {
-            return Err(mlua::Error::RuntimeError("keybind missing key".into()));
-        }
-        let keysym = parse_keysym_name(&key)?;
-        let kb = Keybind {
-            mods,
-            key,
-            keysym,
-            action: "exec_cmd".into(),
-            arg: None,
-            cmd: Some(command),
-            callback: None,
-        };
-        lua_keybinds_cmd.lock().unwrap().push(kb);
-        Ok(())
-    })?;
+    let bind_cmd = lua.create_function(
+        move |_, (keybind, command): (String, String)| -> Result<(), mlua::Error> {
+            let (mods, key) = parse_keybind_string(&keybind);
+            if key.is_empty() {
+                return Err(mlua::Error::RuntimeError("keybind missing key".into()));
+            }
+            let keysym = parse_keysym_name(&key)?;
+            let kb = Keybind {
+                mods,
+                key,
+                keysym,
+                action: "exec_cmd".into(),
+                arg: None,
+                cmd: Some(command),
+                callback: None,
+            };
+            lua_keybinds_cmd.lock().unwrap().push(kb);
+            Ok(())
+        },
+    )?;
     es.set("bind_cmd", bind_cmd)?;
 
     // e29s02: es.gesture("4-finger swipe-left", "focus_workspace_next")
@@ -2340,14 +2767,21 @@ pub fn register_api(
     // parse_gesture_spec so a bad spec fails the load by name.
     let lua_gesture_binds = gesture_binds.clone();
     let gesture = lua.create_function(
-        move |lua, (spec, action, arg): (mlua::Value, mlua::Value, Option<i32>)| -> Result<(), mlua::Error> {
+        move |lua,
+              (spec, action, arg): (mlua::Value, mlua::Value, Option<i32>)|
+              -> Result<(), mlua::Error> {
             let spec = match spec {
-                mlua::Value::Table(table) => return crate::gesture::register(lua, &lua_gesture_binds, table),
+                mlua::Value::Table(table) => {
+                    return crate::gesture::register(lua, &lua_gesture_binds, table);
+                }
                 mlua::Value::String(s) => s.to_str()?.to_string(),
-                _ => return Err(mlua::Error::runtime("gesture expects a spec string or table")),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "gesture expects a spec string or table",
+                    ));
+                }
             };
-            let (fingers, kind) = parse_gesture_spec(&spec)
-                .map_err(mlua::Error::RuntimeError)?;
+            let (fingers, kind) = parse_gesture_spec(&spec).map_err(mlua::Error::RuntimeError)?;
             let (action, callback) = match action {
                 mlua::Value::String(name) => (name.to_str()?.to_string(), None),
                 mlua::Value::Function(function) => (
@@ -2380,8 +2814,7 @@ pub fn register_api(
     let lua_gesture_binds_cmd = gesture_binds.clone();
     let gesture_cmd = lua.create_function(
         move |_, (spec, command): (String, String)| -> Result<(), mlua::Error> {
-            let (fingers, kind) =
-                parse_gesture_spec(&spec).map_err(mlua::Error::RuntimeError)?;
+            let (fingers, kind) = parse_gesture_spec(&spec).map_err(mlua::Error::RuntimeError)?;
             lua_gesture_binds_cmd.lock().unwrap().push(GestureBind {
                 options: Default::default(),
                 fingers,
@@ -2398,14 +2831,18 @@ pub fn register_api(
 
     // es.on(event_kind, fn) -> registers a hook for one flat e09s03 event.
     // Unknown names fail here, at config load, instead of at first event.
-    let on = lua.create_function(move |lua, (kind, callback): (String, Function)| -> Result<(), mlua::Error> {
-        let kind = EventKind::from_name(&kind).ok_or_else(|| {
-            mlua::Error::RuntimeError(format!("unknown event kind: {kind}"))
-        })?;
-        let key = Arc::new(lua.create_registry_value(callback)?);
-        lua_hooks.lock().unwrap().push(EventHook { kind, callback: key });
-        Ok(())
-    })?;
+    let on = lua.create_function(
+        move |lua, (kind, callback): (String, Function)| -> Result<(), mlua::Error> {
+            let kind = EventKind::from_name(&kind)
+                .ok_or_else(|| mlua::Error::RuntimeError(format!("unknown event kind: {kind}")))?;
+            let key = Arc::new(lua.create_registry_value(callback)?);
+            lua_hooks.lock().unwrap().push(EventHook {
+                kind,
+                callback: key,
+            });
+            Ok(())
+        },
+    )?;
     es.set("on", on)?;
 
     // es.window_rule { app_id = "...", workspace = 2, mode = "floating" }
@@ -2423,9 +2860,11 @@ pub fn register_api(
     }
 
     // es.define_submap(map_name, keys) -> explicit error
-    let define_submap = lua.create_function(move |_, (_name, _keys): (String, mlua::Value)| -> Result<(), mlua::Error> {
-        Err(not_implemented("define_submap"))
-    })?;
+    let define_submap = lua.create_function(
+        move |_, (_name, _keys): (String, mlua::Value)| -> Result<(), mlua::Error> {
+            Err(not_implemented("define_submap"))
+        },
+    )?;
     es.set("define_submap", define_submap)?;
 
     // es.dsp.global("quickshell:...") -> explicit error
@@ -2439,12 +2878,16 @@ pub fn register_api(
     // config mistakes surface early instead of silently poisoning the seat.
     {
         let cfg = input_config.clone();
-        let setter = lua.create_function(move |_, (name, value): (String, f64)| -> Result<(), mlua::Error> {
-            if !cfg.lock().unwrap().set_output_scale(&name, value) {
-                return Err(mlua::Error::RuntimeError(format!("invalid scale for output {name}")));
-            }
-            Ok(())
-        })?;
+        let setter = lua.create_function(
+            move |_, (name, value): (String, f64)| -> Result<(), mlua::Error> {
+                if !cfg.lock().unwrap().set_output_scale(&name, value) {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "invalid scale for output {name}"
+                    )));
+                }
+                Ok(())
+            },
+        )?;
         dsp_table.set("set_output_scale", setter)?;
     }
     {
@@ -2488,20 +2931,48 @@ pub fn register_api(
             })?;
             dsp_table.set(name, setter)
         };
-        bool_setter(&dsp_table, "set_pointer_force_no_accel", |c, v| c.pointer_force_no_accel = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_force_no_accel", |c, v| c.touchpad_force_no_accel = Some(v))?;
-        bool_setter(&dsp_table, "set_pointer_left_handed", |c, v| c.pointer_left_handed = Some(v))?;
-        bool_setter(&dsp_table, "set_pointer_natural_scroll", |c, v| c.pointer_natural_scroll = Some(v))?;
-        bool_setter(&dsp_table, "set_pointer_middle_emulation", |c, v| c.pointer_middle_emulation = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_disable_while_typing", |c, v| c.touchpad_disable_while_typing = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_tap_drag", |c, v| c.touchpad_tap_drag = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_drag_lock", |c, v| c.touchpad_drag_lock = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_clickfinger", |c, v| c.touchpad_clickfinger = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_middle_emulation", |c, v| c.touchpad_middle_emulation = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_scroll_button_lock", |c, v| c.touchpad_scroll_button_lock = Some(v))?;
-        bool_setter(&dsp_table, "set_numlock_by_default", |c, v| c.keyboard_numlock_by_default = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_flip_x", |c, v| c.touchpad_flip_x = Some(v))?;
-        bool_setter(&dsp_table, "set_touchpad_flip_y", |c, v| c.touchpad_flip_y = Some(v))?;
+        bool_setter(&dsp_table, "set_pointer_force_no_accel", |c, v| {
+            c.pointer_force_no_accel = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_force_no_accel", |c, v| {
+            c.touchpad_force_no_accel = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_pointer_left_handed", |c, v| {
+            c.pointer_left_handed = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_pointer_natural_scroll", |c, v| {
+            c.pointer_natural_scroll = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_pointer_middle_emulation", |c, v| {
+            c.pointer_middle_emulation = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_disable_while_typing", |c, v| {
+            c.touchpad_disable_while_typing = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_tap_drag", |c, v| {
+            c.touchpad_tap_drag = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_drag_lock", |c, v| {
+            c.touchpad_drag_lock = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_clickfinger", |c, v| {
+            c.touchpad_clickfinger = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_middle_emulation", |c, v| {
+            c.touchpad_middle_emulation = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_scroll_button_lock", |c, v| {
+            c.touchpad_scroll_button_lock = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_numlock_by_default", |c, v| {
+            c.keyboard_numlock_by_default = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_flip_x", |c, v| {
+            c.touchpad_flip_x = Some(v)
+        })?;
+        bool_setter(&dsp_table, "set_touchpad_flip_y", |c, v| {
+            c.touchpad_flip_y = Some(v)
+        })?;
     }
     {
         let cfg = input_config.clone();
@@ -2572,7 +3043,9 @@ pub fn register_api(
         let cfg = input_config.clone();
         let setter = lua.create_function(move |_, value: i32| -> Result<(), mlua::Error> {
             if value < 0 {
-                return Err(mlua::Error::RuntimeError("touchpad scroll button must be >= 0".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "touchpad scroll button must be >= 0".into(),
+                ));
             }
             cfg.lock().unwrap().touchpad_scroll_button = Some(value);
             Ok(())
@@ -2585,7 +3058,9 @@ pub fn register_api(
         let cfg = input_config.clone();
         let setter = lua.create_function(move |_, value: f64| -> Result<(), mlua::Error> {
             if !value.is_finite() || value < 0.0 {
-                return Err(mlua::Error::RuntimeError("pointer scroll_factor must be a finite number >= 0".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "pointer scroll_factor must be a finite number >= 0".into(),
+                ));
             }
             cfg.lock().unwrap().pointer_scroll_factor = Some(value);
             Ok(())
@@ -2596,7 +3071,9 @@ pub fn register_api(
         let cfg = input_config.clone();
         let setter = lua.create_function(move |_, value: f64| -> Result<(), mlua::Error> {
             if !value.is_finite() || value < 0.0 {
-                return Err(mlua::Error::RuntimeError("touchpad scroll_factor must be a finite number >= 0".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "touchpad scroll_factor must be a finite number >= 0".into(),
+                ));
             }
             cfg.lock().unwrap().touchpad_scroll_factor = Some(value);
             Ok(())
@@ -2650,22 +3127,118 @@ pub fn register_api(
             })?;
             dsp_table.set(set_name, setter)
         };
-        glass_num_setter(&dsp_table, "set_glass_brightness", |d, v| d.glass_brightness = v, 0.0, 4.0)?;
-        glass_num_setter(&dsp_table, "set_glass_contrast", |d, v| d.glass_contrast = v, 0.0, 4.0)?;
-        glass_num_setter(&dsp_table, "set_glass_saturation", |d, v| d.glass_saturation = v, 0.0, 4.0)?;
-        glass_num_setter(&dsp_table, "set_glass_vibrancy", |d, v| d.glass_vibrancy = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_adaptive_dim", |d, v| d.glass_adaptive_dim = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_adaptive_boost", |d, v| d.glass_adaptive_boost = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_noise", |d, v| d.glass_noise = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_fresnel", |d, v| d.glass_fresnel = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_specular", |d, v| d.glass_specular = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_specular_angle", |d, v| d.glass_specular_angle = v, -360.0, 720.0)?;
-        glass_num_setter(&dsp_table, "set_glass_chromatic", |d, v| d.glass_chromatic = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_refraction", |d, v| d.glass_refraction = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_refraction_spread", |d, v| d.glass_refraction_spread = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_self_sample", |d, v| d.glass_self_sample = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_bevel", |d, v| d.glass_bevel = v, 0.0, 1.0)?;
-        glass_num_setter(&dsp_table, "set_glass_bevel_angle", |d, v| d.glass_bevel_angle = v, -360.0, 720.0)?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_brightness",
+            |d, v| d.glass_brightness = v,
+            0.0,
+            4.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_contrast",
+            |d, v| d.glass_contrast = v,
+            0.0,
+            4.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_saturation",
+            |d, v| d.glass_saturation = v,
+            0.0,
+            4.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_vibrancy",
+            |d, v| d.glass_vibrancy = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_adaptive_dim",
+            |d, v| d.glass_adaptive_dim = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_adaptive_boost",
+            |d, v| d.glass_adaptive_boost = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_noise",
+            |d, v| d.glass_noise = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_fresnel",
+            |d, v| d.glass_fresnel = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_specular",
+            |d, v| d.glass_specular = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_specular_angle",
+            |d, v| d.glass_specular_angle = v,
+            -360.0,
+            720.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_chromatic",
+            |d, v| d.glass_chromatic = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_refraction",
+            |d, v| d.glass_refraction = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_refraction_spread",
+            |d, v| d.glass_refraction_spread = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_self_sample",
+            |d, v| d.glass_self_sample = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_bevel",
+            |d, v| d.glass_bevel = v,
+            0.0,
+            1.0,
+        )?;
+        glass_num_setter(
+            &dsp_table,
+            "set_glass_bevel_angle",
+            |d, v| d.glass_bevel_angle = v,
+            -360.0,
+            720.0,
+        )?;
     }
     {
         let decoration = decoration.clone();
@@ -2680,11 +3253,13 @@ pub fn register_api(
     for (name, apply) in [
         (
             "set_kb_layout",
-            (|c: &mut InputConfig, v: String| c.kb_layout = Some(v)) as fn(&mut InputConfig, String),
+            (|c: &mut InputConfig, v: String| c.kb_layout = Some(v))
+                as fn(&mut InputConfig, String),
         ),
         (
             "set_kb_variant",
-            (|c: &mut InputConfig, v: String| c.kb_variant = Some(v)) as fn(&mut InputConfig, String),
+            (|c: &mut InputConfig, v: String| c.kb_variant = Some(v))
+                as fn(&mut InputConfig, String),
         ),
         (
             "set_kb_model",
@@ -2692,7 +3267,8 @@ pub fn register_api(
         ),
         (
             "set_kb_options",
-            (|c: &mut InputConfig, v: String| c.kb_options = Some(v)) as fn(&mut InputConfig, String),
+            (|c: &mut InputConfig, v: String| c.kb_options = Some(v))
+                as fn(&mut InputConfig, String),
         ),
         (
             "set_kb_rules",
@@ -2702,7 +3278,9 @@ pub fn register_api(
         let cfg = input_config.clone();
         let setter = lua.create_function(move |_, value: String| -> Result<(), mlua::Error> {
             if name == "set_kb_layout" && value.is_empty() {
-                return Err(mlua::Error::RuntimeError("kb layout must not be empty".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "kb layout must not be empty".into(),
+                ));
             }
             apply(&mut cfg.lock().unwrap(), value);
             Ok(())
@@ -2713,7 +3291,9 @@ pub fn register_api(
         let cfg = input_config.clone();
         let setter = lua.create_function(move |_, value: i32| -> Result<(), mlua::Error> {
             if !(0..=200).contains(&value) {
-                return Err(mlua::Error::RuntimeError("repeat rate must be within 0..=200".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "repeat rate must be within 0..=200".into(),
+                ));
             }
             cfg.lock().unwrap().keyboard_repeat_rate = Some(value);
             Ok(())
@@ -2724,7 +3304,9 @@ pub fn register_api(
         let cfg = input_config.clone();
         let setter = lua.create_function(move |_, value: i32| -> Result<(), mlua::Error> {
             if !(0..=2000).contains(&value) {
-                return Err(mlua::Error::RuntimeError("repeat delay must be within 0..=2000".into()));
+                return Err(mlua::Error::RuntimeError(
+                    "repeat delay must be within 0..=2000".into(),
+                ));
             }
             cfg.lock().unwrap().keyboard_repeat_delay = Some(value);
             Ok(())
@@ -2763,7 +3345,9 @@ pub fn register_api(
             return Ok(());
         }
         if argv.is_empty() {
-            return Err(mlua::Error::RuntimeError("exec requires non-empty argv".into()));
+            return Err(mlua::Error::RuntimeError(
+                "exec requires non-empty argv".into(),
+            ));
         }
         let refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
         crate::spawn_argv_command(&refs)
@@ -2880,7 +3464,10 @@ pub fn register_api(
             Ok(())
         }
     })?;
-    dsp_table.set("set_titlebar_inherit_window", dsp_set_titlebar_inherit_window)?;
+    dsp_table.set(
+        "set_titlebar_inherit_window",
+        dsp_set_titlebar_inherit_window,
+    )?;
 
     // es.dsp.set_shadow_blur(n) -> shadow softness in px.
     let dsp_set_shadow_blur = lua.create_function({
@@ -2952,10 +3539,7 @@ pub fn register_api(
             Ok(())
         }
     })?;
-    dsp_table.set(
-        "set_window_opacity_active",
-        dsp_set_window_opacity_active,
-    )?;
+    dsp_table.set("set_window_opacity_active", dsp_set_window_opacity_active)?;
 
     // es.dsp.set_decoration_sheen(x) -> titlebar/border glass sheen 0..=1.
     let dsp_set_decoration_sheen = lua.create_function({
@@ -3024,7 +3608,11 @@ pub fn register_api(
             let wm_mode = match mode.as_str() {
                 "tiling" | "tiled" => WmMode::Tiling,
                 "floating" | "float" => WmMode::Floating,
-                _ => return Err(mlua::Error::RuntimeError("wm mode must be 'tiling' or 'floating'".into())),
+                _ => {
+                    return Err(mlua::Error::RuntimeError(
+                        "wm mode must be 'tiling' or 'floating'".into(),
+                    ));
+                }
             };
             decoration.borrow_mut().wm_mode = wm_mode;
             Ok(())
@@ -3040,7 +3628,11 @@ pub fn register_api(
                 "master" => TilingLayout::Master,
                 "equal" => TilingLayout::Equal,
                 "dwindle" => TilingLayout::Dwindle,
-                _ => return Err(mlua::Error::RuntimeError("tiling layout must be 'master', 'equal' or 'dwindle'".into())),
+                _ => {
+                    return Err(mlua::Error::RuntimeError(
+                        "tiling layout must be 'master', 'equal' or 'dwindle'".into(),
+                    ));
+                }
             };
             decoration.borrow_mut().tiling_layout = tiling;
             Ok(())
@@ -3085,13 +3677,16 @@ pub fn register_api(
     dsp_table.set("set_dwindle_split_ratio", dsp_set_dwindle_split_ratio)?;
 
     // es.dsp.set_terminal("kitty") -> terminal program for spawn_terminal and TERMINAL env
-    let dsp_set_terminal = lua.create_function(move |_, name: String| -> Result<(), mlua::Error> {
-        if name.trim().is_empty() {
-            return Err(mlua::Error::RuntimeError("terminal name must not be empty".into()));
-        }
-        crate::set_spawn_terminal(name.trim());
-        Ok(())
-    })?;
+    let dsp_set_terminal =
+        lua.create_function(move |_, name: String| -> Result<(), mlua::Error> {
+            if name.trim().is_empty() {
+                return Err(mlua::Error::RuntimeError(
+                    "terminal name must not be empty".into(),
+                ));
+            }
+            crate::set_spawn_terminal(name.trim());
+            Ok(())
+        })?;
     dsp_table.set("set_terminal", dsp_set_terminal)?;
 
     // es.dsp.set_border_color_focused(r, g, b, a) -> focused border color (RGBA 0-255)
@@ -3132,7 +3727,10 @@ pub fn register_api(
             Ok(())
         }
     })?;
-    dsp_table.set("set_titlebar_color_unfocused", dsp_set_titlebar_color_unfocused)?;
+    dsp_table.set(
+        "set_titlebar_color_unfocused",
+        dsp_set_titlebar_color_unfocused,
+    )?;
 
     // es.dsp.set_titlebar_palette_path(path) -> wallpaper palette file
     // the titlebar colours inherit from (e30s01); "" clears the opt-in
@@ -3224,14 +3822,19 @@ pub fn register_api(
 
     let dsp_set_output_dock_height = {
         let decoration = decoration.clone();
-        lua.create_function(move |_, (name, height): (String, u32)| -> Result<(), mlua::Error> {
-            if !decoration.borrow_mut().set_output_dock_height(&name, height) {
-                return Err(mlua::Error::RuntimeError(
-                    "output dock height must be 0..=256".into(),
-                ));
-            }
-            Ok(())
-        })?
+        lua.create_function(
+            move |_, (name, height): (String, u32)| -> Result<(), mlua::Error> {
+                if !decoration
+                    .borrow_mut()
+                    .set_output_dock_height(&name, height)
+                {
+                    return Err(mlua::Error::RuntimeError(
+                        "output dock height must be 0..=256".into(),
+                    ));
+                }
+                Ok(())
+            },
+        )?
     };
     dsp_table.set("set_output_dock_height", dsp_set_output_dock_height)?;
 
@@ -3239,10 +3842,11 @@ pub fn register_api(
     // the primary output (e10s02t8). Routed through the command channel so the
     // same action serves Lua, keybinds, and the control socket.
     let cmd_reset_splits = cmd_tx.clone();
-    let dsp_reset_tiling_splits = lua.create_function(move |_, _: ()| -> Result<(), mlua::Error> {
-        let _ = cmd_reset_splits.send(crate::control::CompCmd::ResetTilingSplits);
-        Ok(())
-    })?;
+    let dsp_reset_tiling_splits =
+        lua.create_function(move |_, _: ()| -> Result<(), mlua::Error> {
+            let _ = cmd_reset_splits.send(crate::control::CompCmd::ResetTilingSplits);
+            Ok(())
+        })?;
     dsp_table.set("reset_tiling_splits", dsp_reset_tiling_splits)?;
 
     // es.dock — pluggable dock frontend contract.
@@ -3289,16 +3893,25 @@ pub fn register_api(
     // es.config{} -> returns table of config values (stub)
     // Create config table outside closures to avoid lifetime issues
     let config = lua.create_table()?;
-    config.set("reload", lua.create_function(move |_, _: ()| -> Result<(), mlua::Error> {
-        let _ = reload_tx.send(crate::control::CompCmd::Reload);
-        Ok(())
-    })?)?;
-    config.set("notify", lua.create_function(move |_, _msg: String| -> Result<(), mlua::Error> {
-        Err(not_implemented("config.notify"))
-    })?)?;
-    config.set("setcursor", lua.create_function(move |_, _name: String| -> Result<(), mlua::Error> {
-        Err(not_implemented("config.setcursor"))
-    })?)?;
+    config.set(
+        "reload",
+        lua.create_function(move |_, _: ()| -> Result<(), mlua::Error> {
+            let _ = reload_tx.send(crate::control::CompCmd::Reload);
+            Ok(())
+        })?,
+    )?;
+    config.set(
+        "notify",
+        lua.create_function(move |_, _msg: String| -> Result<(), mlua::Error> {
+            Err(not_implemented("config.notify"))
+        })?,
+    )?;
+    config.set(
+        "setcursor",
+        lua.create_function(move |_, _name: String| -> Result<(), mlua::Error> {
+            Err(not_implemented("config.setcursor"))
+        })?,
+    )?;
     // `es.config { ... }` calls the table through __call. Validation happens
     // on a temporary copy so a rejected key leaves live state untouched.
     let config_call_meta = lua.create_table()?;
@@ -3318,21 +3931,25 @@ pub fn register_api(
 
     // is_file_exists(path) -> bool. Real filesystem check: a config that
     // branches on a file must not live in a world where nothing exists.
-    let is_file_exists = lua.create_function(move |_, path: String| -> Result<bool, mlua::Error> {
-        Ok(Path::new(&path).exists())
-    })?;
+    let is_file_exists =
+        lua.create_function(move |_, path: String| -> Result<bool, mlua::Error> {
+            Ok(Path::new(&path).exists())
+        })?;
     es.set("is_file_exists", is_file_exists)?;
 
     // safe_require(path, ...) -> explicit error; no fake module object.
-    let safe_require = lua.create_function(move |_, _path: String| -> Result<mlua::Value, mlua::Error> {
-        Err(not_implemented("safe_require"))
-    })?;
+    let safe_require = lua.create_function(
+        move |_, _path: String| -> Result<mlua::Value, mlua::Error> {
+            Err(not_implemented("safe_require"))
+        },
+    )?;
     es.set("safe_require", safe_require)?;
 
     // es.layer_rule { ... } -> explicit error; layer rules are not in scope.
-    let layer_rule = lua.create_function(move |_, _rule: mlua::Value| -> Result<(), mlua::Error> {
-        Err(not_implemented("layer_rule"))
-    })?;
+    let layer_rule =
+        lua.create_function(move |_, _rule: mlua::Value| -> Result<(), mlua::Error> {
+            Err(not_implemented("layer_rule"))
+        })?;
     es.set("layer_rule", layer_rule)?;
 
     lua.globals().set("es", es)?;
@@ -3341,14 +3958,14 @@ pub fn register_api(
 }
 
 /// Do a Lua script file, with API already registered.
-/// 
+///
 pub fn _do_file(lua: &Lua, script_path: &str) -> Result<(), mlua::Error> {
     let source = std::fs::read_to_string(script_path)?;
     lua.load(&source).exec()
 }
 
 /// Do a Lua chunk (string), with API already registered.
-/// 
+///
 pub fn _do_chunk(lua: &Lua, source: &str) -> Result<(), mlua::Error> {
     lua.load(source).exec()
 }
@@ -3358,9 +3975,19 @@ mod tests {
     use crate::control::{Event, EventKind};
     use crate::wm::{ClientMode, GlassPreset, GlassTheme, GlassValues, Rect, WindowManager};
     use serde_json::json;
-    use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex}};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{Arc, Mutex},
+    };
 
-    type TestApi = (Lua, Arc<Mutex<Vec<Keybind>>>, Arc<Mutex<InputConfig>>, Rc<RefCell<DecorationConfig>>, flume::Receiver<crate::control::CompCmd>);
+    type TestApi = (
+        Lua,
+        Arc<Mutex<Vec<Keybind>>>,
+        Arc<Mutex<InputConfig>>,
+        Rc<RefCell<DecorationConfig>>,
+        flume::Receiver<crate::control::CompCmd>,
+    );
     fn test_api() -> TestApi {
         test_api_with_extras().0
     }
@@ -3375,7 +4002,12 @@ mod tests {
         (api, hooks, rules)
     }
 
-    fn test_api_with_reload() -> (TestApi, EventHooks, WindowRules, flume::Sender<crate::control::CompCmd>) {
+    fn test_api_with_reload() -> (
+        TestApi,
+        EventHooks,
+        WindowRules,
+        flume::Sender<crate::control::CompCmd>,
+    ) {
         let lua = init().expect("lua init");
         let (cmd_tx, cmd_rx) = flume::unbounded();
         let keybinds = Arc::new(Mutex::new(Vec::new()));
@@ -3396,7 +4028,12 @@ mod tests {
             Arc::new(Mutex::new(Vec::new())),
         )
         .expect("register api");
-        ((lua, keybinds, input_config, decoration, cmd_rx), hooks, rules, cmd_tx)
+        (
+            (lua, keybinds, input_config, decoration, cmd_rx),
+            hooks,
+            rules,
+            cmd_tx,
+        )
     }
 
     fn reload_config_path(name: &str) -> std::path::PathBuf {
@@ -3411,7 +4048,9 @@ mod tests {
     fn desktop_zoom_shortcuts_load_from_default_config() {
         use xkbcommon::xkb::keysyms::*;
         let (lua, binds, _, _, _rx) = test_api();
-        lua.load(include_str!("../config.default.lua")).exec().unwrap();
+        lua.load(include_str!("../config.default.lua"))
+            .exec()
+            .unwrap();
         let binds = binds.lock().unwrap();
         for (key, shift, action) in [
             (KEY_equal, false, "zoom_in"),
@@ -3421,7 +4060,8 @@ mod tests {
             (KEY_KP_Add, false, "zoom_in"),
             (KEY_KP_Subtract, false, "zoom_out"),
         ] {
-            assert!(binds.iter().any(|b| b.keysym == key && b.action == action
+            assert!(binds.iter().any(|b| b.keysym == key
+                && b.action == action
                 && b.mods.iter().any(|m| m == "logo")
                 && b.mods.iter().any(|m| m == "shift") == shift));
         }
@@ -3451,7 +4091,10 @@ mod tests {
         lua.load("es.dsp.reset_tiling_splits()")
             .exec()
             .expect("reset tiling splits");
-        assert!(matches!(cmd_rx.try_recv(), Ok(crate::control::CompCmd::ResetTilingSplits)));
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(crate::control::CompCmd::ResetTilingSplits)
+        ));
     }
 
     #[test]
@@ -3515,7 +4158,10 @@ mod tests {
     #[test]
     fn pointer_config_defaults_and_overrides() {
         let d = resolve_pointer(&InputConfig::default());
-        assert_eq!(d.sensitivity, None, "unset sensitivity leaves the device default alone");
+        assert_eq!(
+            d.sensitivity, None,
+            "unset sensitivity leaves the device default alone"
+        );
         assert_eq!(d.accel_profile, AccelProfileSetting::Adaptive);
         assert!(!d.left_handed && !d.natural_scroll && !d.middle_emulation);
 
@@ -3652,13 +4298,19 @@ mod tests {
             let cfg = input_config.lock().unwrap();
             assert_eq!(cfg.pointer_accel_profile, Some(AccelProfileSetting::Flat));
             assert_eq!(cfg.pointer_force_no_accel, Some(true));
-            assert_eq!(cfg.touchpad_accel_profile, Some(AccelProfileSetting::Adaptive));
+            assert_eq!(
+                cfg.touchpad_accel_profile,
+                Some(AccelProfileSetting::Adaptive)
+            );
             assert_eq!(cfg.touchpad_force_no_accel, Some(false));
             assert_eq!(cfg.touchpad_speed, Some(0.3));
         }
 
         for (source, key) in [
-            (r#"es.config { touchpad = { accel_profile = "bogus" } }"#, "accel_profile"),
+            (
+                r#"es.config { touchpad = { accel_profile = "bogus" } }"#,
+                "accel_profile",
+            ),
             (r#"es.config { touchpad = { bogus = true } }"#, "bogus"),
         ] {
             let err = lua
@@ -3690,7 +4342,9 @@ mod tests {
             assert_eq!(cfg.touchpad_force_no_accel, Some(true));
         }
         assert!(
-            lua.load(r#"es.dsp.set_touchpad_accel_profile("bogus")"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_touchpad_accel_profile("bogus")"#)
+                .exec()
+                .is_err(),
             "dsp touchpad accel profile validates the enum"
         );
     }
@@ -3703,6 +4357,7 @@ mod tests {
                 animation = {
                     open_ms = 333, close_ms = 320, move_ms = 294, workspace_ms = 167,
                     popin_open = 0.80, popin_close = 0.80,
+                    presence_curve = "ease_out",
                 },
             }"#,
         )
@@ -3716,6 +4371,7 @@ mod tests {
             assert_eq!(cfg.workspace_ms, 167);
             assert_eq!(cfg.popin_open, 0.80);
             assert_eq!(cfg.popin_close, 0.80);
+            assert_eq!(cfg.presence_curve, crate::anim::PresenceCurve::EaseOut);
         }
 
         // A partial block merges onto the live values, it does not reset them.
@@ -3727,7 +4383,14 @@ mod tests {
 
         for (source, key) in [
             (r#"es.config { animation = { open_ms = 0 } }"#, "open_ms"),
-            (r#"es.config { animation = { popin_open = 2.0 } }"#, "popin_open"),
+            (
+                r#"es.config { animation = { popin_open = 2.0 } }"#,
+                "popin_open",
+            ),
+            (
+                r#"es.config { animation = { presence_curve = "bounce" } }"#,
+                "presence_curve",
+            ),
             (r#"es.config { animation = { bogus = 1 } }"#, "bogus"),
         ] {
             let err = lua
@@ -3792,11 +4455,23 @@ mod tests {
 
         // Bad values fail by key name and change nothing.
         for (source, key) in [
-            (r#"es.config { pointer = { sensitivity = 2.0 } }"#, "sensitivity"),
-            (r#"es.config { pointer = { accel_profile = "bogus" } }"#, "accel_profile"),
+            (
+                r#"es.config { pointer = { sensitivity = 2.0 } }"#,
+                "sensitivity",
+            ),
+            (
+                r#"es.config { pointer = { accel_profile = "bogus" } }"#,
+                "accel_profile",
+            ),
             (r#"es.config { pointer = { bogus = true } }"#, "bogus"),
-            (r#"es.config { touchpad = { scroll_method = "bogus" } }"#, "scroll_method"),
-            (r#"es.config { touchpad = { tap_button_map = "bogus" } }"#, "tap_button_map"),
+            (
+                r#"es.config { touchpad = { scroll_method = "bogus" } }"#,
+                "scroll_method",
+            ),
+            (
+                r#"es.config { touchpad = { tap_button_map = "bogus" } }"#,
+                "tap_button_map",
+            ),
         ] {
             let err = lua
                 .load(source)
@@ -3824,7 +4499,10 @@ mod tests {
         {
             let cfg = input_config.lock().unwrap();
             assert_eq!(cfg.pointer_sensitivity, Some(0.3));
-            assert_eq!(cfg.pointer_accel_profile, Some(AccelProfileSetting::Adaptive));
+            assert_eq!(
+                cfg.pointer_accel_profile,
+                Some(AccelProfileSetting::Adaptive)
+            );
             assert_eq!(cfg.pointer_left_handed, Some(false));
             assert_eq!(cfg.touchpad_clickfinger, Some(false));
             assert_eq!(
@@ -3833,11 +4511,15 @@ mod tests {
             );
         }
         assert!(
-            lua.load(r#"es.dsp.set_pointer_sensitivity(9)"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_pointer_sensitivity(9)"#)
+                .exec()
+                .is_err(),
             "dsp sensitivity enforces the same range"
         );
         assert!(
-            lua.load(r#"es.dsp.set_touchpad_scroll_method("bogus")"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_touchpad_scroll_method("bogus")"#)
+                .exec()
+                .is_err(),
             "dsp scroll method validates the enum"
         );
     }
@@ -3881,20 +4563,30 @@ mod tests {
     fn xkb_parts_compile_to_keymap_text() {
         let us = resolve_keyboard(&InputConfig::default());
         let text = compile_xkb_parts(&us).expect("us layout must compile");
-        assert!(text.contains("xkb_keymap"), "compiled text, got: {text:.40}");
+        assert!(
+            text.contains("xkb_keymap"),
+            "compiled text, got: {text:.40}"
+        );
 
         let de = KeyboardSettings {
             layout: "de".to_string(),
             variant: "nodeadkeys".to_string(),
             ..us.clone()
         };
-        assert!(compile_xkb_parts(&de).is_some(), "de/nodeadkeys must compile");
+        assert!(
+            compile_xkb_parts(&de).is_some(),
+            "de/nodeadkeys must compile"
+        );
 
         let bogus = KeyboardSettings {
             layout: "xx-bogus-999".to_string(),
             ..us
         };
-        assert_eq!(compile_xkb_parts(&bogus), None, "bogus layout must not compile");
+        assert_eq!(
+            compile_xkb_parts(&bogus),
+            None,
+            "bogus layout must not compile"
+        );
     }
 
     #[test]
@@ -3929,10 +4621,22 @@ mod tests {
         }
 
         for (source, key) in [
-            (r#"es.config { keyboard = { repeat_rate = 201 } }"#, "repeat_rate"),
-            (r#"es.config { keyboard = { repeat_delay = 2001 } }"#, "repeat_delay"),
-            (r#"es.config { keyboard = { repeat_rate = -1 } }"#, "repeat_rate"),
-            (r#"es.config { keyboard = { numlock_by_default = "yes" } }"#, "numlock_by_default"),
+            (
+                r#"es.config { keyboard = { repeat_rate = 201 } }"#,
+                "repeat_rate",
+            ),
+            (
+                r#"es.config { keyboard = { repeat_delay = 2001 } }"#,
+                "repeat_delay",
+            ),
+            (
+                r#"es.config { keyboard = { repeat_rate = -1 } }"#,
+                "repeat_rate",
+            ),
+            (
+                r#"es.config { keyboard = { numlock_by_default = "yes" } }"#,
+                "numlock_by_default",
+            ),
             (r#"es.config { keyboard = { bogus = true } }"#, "bogus"),
             (r#"es.config { keyboard = { layout = "" } }"#, "layout"),
         ] {
@@ -3940,7 +4644,10 @@ mod tests {
                 .load(source)
                 .exec()
                 .expect_err(&format!("expected rejection: {source}"));
-            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
         }
         assert_eq!(input_config.lock().unwrap().keyboard_repeat_rate, Some(40));
 
@@ -4024,7 +4731,10 @@ mod tests {
         }
 
         for (source, key) in [
-            (r#"es.config { glass = { brightness = 9.0 } }"#, "brightness"),
+            (
+                r#"es.config { glass = { brightness = 9.0 } }"#,
+                "brightness",
+            ),
             (r#"es.config { glass = { fresnel = 2.0 } }"#, "fresnel"),
             (r#"es.config { glass = { bogus = 1 } }"#, "bogus"),
             (r#"es.config { glass = { tint = { 1, 2, 3 } } }"#, "tint"),
@@ -4033,7 +4743,10 @@ mod tests {
                 .load(source)
                 .exec()
                 .expect_err(&format!("expected rejection: {source}"));
-            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
         }
         assert!((decoration.borrow().glass_brightness - 0.8).abs() < 1e-6);
 
@@ -4111,14 +4824,29 @@ mod tests {
         dec.glass_default_preset = "clear".to_string();
 
         let kitty = resolve_glass(&dec, Some("kitty"));
-        assert!((kitty.refraction - 0.6).abs() < 1e-6, "inherited from clear");
+        assert!(
+            (kitty.refraction - 0.6).abs() < 1e-6,
+            "inherited from clear"
+        );
         assert!((kitty.contrast - 0.9).abs() < 1e-6, "own shared value");
-        assert!((kitty.brightness - 0.7).abs() < 1e-6, "preset dark theme wins last");
-        assert!((kitty.saturation - 0.8).abs() < 1e-6, "global dark fills the rest");
+        assert!(
+            (kitty.brightness - 0.7).abs() < 1e-6,
+            "preset dark theme wins last"
+        );
+        assert!(
+            (kitty.saturation - 0.8).abs() < 1e-6,
+            "global dark fills the rest"
+        );
 
         let other = resolve_glass(&dec, Some("alacritty"));
-        assert!((other.refraction - 0.6).abs() < 1e-6, "default preset = clear");
-        assert!((other.brightness - 0.95).abs() < 1e-6, "no preset dark override");
+        assert!(
+            (other.refraction - 0.6).abs() < 1e-6,
+            "default preset = clear"
+        );
+        assert!(
+            (other.brightness - 0.95).abs() < 1e-6,
+            "no preset dark override"
+        );
         assert_eq!(other.contrast, 1.0);
 
         // Light theme picks the light variants instead.
@@ -4130,6 +4858,34 @@ mod tests {
         let light = resolve_glass(&dec, Some("kitty"));
         assert!((light.brightness - 1.12).abs() < 1e-6);
         assert_eq!(light.saturation, 1.0, "dark table does not leak into light");
+    }
+
+    #[test]
+    fn kit_clear_inherits_kitty_optics_without_layer_blur() {
+        let (lua, _, _, decoration, _) = test_api();
+        lua.load(
+            r#"es.config {
+            glass_presets = {
+                kitty_glass = { refraction = 1, specular = 0.95 },
+                kit_clear = { inherits = "kitty_glass", layer_blur = false },
+            },
+            glass_apps = { kitty = "kitty_glass" },
+            glass_layers = { ["quickshell:island"] = "kit_clear" },
+        }"#,
+        )
+        .exec()
+        .unwrap();
+        let d = decoration.borrow();
+        let kit = resolve_glass_preset(&d, d.glass_layers["quickshell:island"].as_deref());
+        let kitty = resolve_glass(&d, Some("kitty"));
+        assert!(kitty.layer_blur);
+        assert_eq!(
+            kit,
+            GlassSettings {
+                layer_blur: false,
+                ..kitty
+            }
+        );
     }
 
     #[test]
@@ -4195,7 +4951,10 @@ mod tests {
                 .load(source)
                 .exec()
                 .expect_err(&format!("expected rejection: {source}"));
-            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
         }
         // Rejections changed nothing.
         assert!(decoration.borrow().glass_presets.contains_key("clear"));
@@ -4228,7 +4987,10 @@ mod tests {
             .load(r#"es.config { glass_apps = { ["kitty"] = "nope" } }"#)
             .exec()
             .expect_err("unknown preset in later call must reject");
-        assert!(err.to_string().contains("nope"), "error must name preset: {err}");
+        assert!(
+            err.to_string().contains("nope"),
+            "error must name preset: {err}"
+        );
         assert_eq!(decoration.borrow().glass_apps["kitty"], "clear");
     }
 
@@ -4255,14 +5017,20 @@ mod tests {
         }
 
         for (source, key) in [
-            (r#"es.config { glass = { self_sample = 1.5 } }"#, "self_sample"),
+            (
+                r#"es.config { glass = { self_sample = 1.5 } }"#,
+                "self_sample",
+            ),
             (r#"es.config { glass = { xray = "yes" } }"#, "xray"),
         ] {
             let err = lua
                 .load(source)
                 .exec()
                 .expect_err(&format!("expected rejection: {source}"));
-            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
         }
         assert!(decoration.borrow().glass_xray, "rejections changed nothing");
 
@@ -4324,9 +5092,15 @@ mod tests {
         assert_eq!(other.accel_profile, AccelProfileSetting::Adaptive);
 
         let pad = resolve_touchpad_for(&config, "My Pad");
-        assert!((pad.speed - 1.1).abs() < f64::EPSILON, "device pad speed wins");
+        assert!(
+            (pad.speed - 1.1).abs() < f64::EPSILON,
+            "device pad speed wins"
+        );
         assert!(pad.flip_y && !pad.flip_x);
-        assert_eq!(pad.scroll_factor, 2.0, "device factor wins over pointer global");
+        assert_eq!(
+            pad.scroll_factor, 2.0,
+            "device factor wins over pointer global"
+        );
         let other_pad = resolve_touchpad_for(&config, "Other Pad");
         assert!((other_pad.speed - 0.9).abs() < f64::EPSILON);
         assert_eq!(other_pad.scroll_factor, 1.0, "defaults to unscaled");
@@ -4361,18 +5135,36 @@ mod tests {
         }
 
         for (source, key) in [
-            (r#"es.config { devices = { ["X"] = { bogus = 1 } } }"#, "bogus"),
+            (
+                r#"es.config { devices = { ["X"] = { bogus = 1 } } }"#,
+                "bogus",
+            ),
             (r#"es.config { devices = { [1] = {} } }"#, "devices"),
-            (r#"es.config { pointer = { scroll_factor = -1.0 } }"#, "scroll_factor"),
-            (r#"es.config { devices = { ["X"] = { sensitivity = 5.0 } } }"#, "sensitivity"),
+            (
+                r#"es.config { pointer = { scroll_factor = -1.0 } }"#,
+                "scroll_factor",
+            ),
+            (
+                r#"es.config { devices = { ["X"] = { sensitivity = 5.0 } } }"#,
+                "sensitivity",
+            ),
         ] {
             let err = lua
                 .load(source)
                 .exec()
                 .expect_err(&format!("expected rejection: {source}"));
-            assert!(err.to_string().contains(key), "error must name '{key}': {err}");
+            assert!(
+                err.to_string().contains(key),
+                "error must name '{key}': {err}"
+            );
         }
-        assert!(input_config.lock().unwrap().devices.contains_key("My Mouse"));
+        assert!(
+            input_config
+                .lock()
+                .unwrap()
+                .devices
+                .contains_key("My Mouse")
+        );
 
         lua.load(
             r#"
@@ -4398,7 +5190,10 @@ mod tests {
     fn output_scale_config_stores_and_looks_up_by_name() {
         let mut config = InputConfig::default();
         assert!(config.set_output_scale("eDP-1", 2.0));
-        assert!(!config.set_output_scale("eDP-1", 0.0), "invalid scale rejected");
+        assert!(
+            !config.set_output_scale("eDP-1", 0.0),
+            "invalid scale rejected"
+        );
         assert_eq!(
             config.output_scale("eDP-1").map(|s| s.fractional_scale()),
             Some(2.0)
@@ -4423,7 +5218,10 @@ mod tests {
         .exec()
         .expect("setters");
         let cfg = input_config.lock().unwrap();
-        assert_eq!(cfg.output_scale("eDP-1").map(|s| s.fractional_scale()), Some(2.0));
+        assert_eq!(
+            cfg.output_scale("eDP-1").map(|s| s.fractional_scale()),
+            Some(2.0)
+        );
         assert_eq!(cfg.touchpad_tap, Some(false));
         assert_eq!(cfg.touchpad_natural_scroll, Some(true));
         assert_eq!(cfg.touchpad_speed, Some(1.2));
@@ -4434,7 +5232,11 @@ mod tests {
     fn keymap_config_rejects_invalid_values() {
         let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
         assert!(lua.load(r#"es.dsp.set_keymap("")"#).exec().is_err());
-        assert!(lua.load(r#"es.dsp.set_output_scale("eDP-1", 0)"#).exec().is_err());
+        assert!(
+            lua.load(r#"es.dsp.set_output_scale("eDP-1", 0)"#)
+                .exec()
+                .is_err()
+        );
         assert!(input_config.lock().unwrap().output_scales.is_empty());
         assert!(input_config.lock().unwrap().keymap.is_none());
     }
@@ -4450,7 +5252,10 @@ mod tests {
             err.to_string().to_lowercase().contains("unknown key"),
             "unexpected error: {err}"
         );
-        assert!(keybinds.lock().unwrap().is_empty(), "failed bind must not register");
+        assert!(
+            keybinds.lock().unwrap().is_empty(),
+            "failed bind must not register"
+        );
     }
 
     // e09s02t3 — output geometry is config, not a hardcoded (0,0) for every
@@ -4461,18 +5266,34 @@ mod tests {
         assert_eq!(cfg.output_position("HDMI-A-1"), None);
         assert!(cfg.set_output_position("HDMI-A-1", 1920, 0));
         assert_eq!(cfg.output_position("HDMI-A-1"), Some((1920, 0)));
-        assert!(!cfg.set_output_position("HDMI-A-1", 1920, 0), "no-op is not a change");
-        assert!(!cfg.set_output_position("", 0, 0), "nameless output is rejected");
-        assert!(!cfg.set_output_position("HDMI-A-1", 1 << 20, 0), "absurd coord");
+        assert!(
+            !cfg.set_output_position("HDMI-A-1", 1920, 0),
+            "no-op is not a change"
+        );
+        assert!(
+            !cfg.set_output_position("", 0, 0),
+            "nameless output is rejected"
+        );
+        assert!(
+            !cfg.set_output_position("HDMI-A-1", 1 << 20, 0),
+            "absurd coord"
+        );
 
         assert_eq!(cfg.dock_height_for("HDMI-A-1"), 0);
         assert!(cfg.set_output_dock_height("HDMI-A-1", 48));
         assert_eq!(cfg.dock_height_for("HDMI-A-1"), 48);
         assert_eq!(cfg.dock_height_for("eDP-1"), 0);
         cfg.dock_height = 24;
-        assert_eq!(cfg.dock_height_for("eDP-1"), 24, "global setter is the default");
+        assert_eq!(
+            cfg.dock_height_for("eDP-1"),
+            24,
+            "global setter is the default"
+        );
         assert_eq!(cfg.dock_height_for("HDMI-A-1"), 48, "per-output wins");
-        assert!(!cfg.set_output_dock_height("eDP-1", 257), "dock height capped");
+        assert!(
+            !cfg.set_output_dock_height("eDP-1", 257),
+            "dock height capped"
+        );
     }
 
     #[test]
@@ -4494,11 +5315,27 @@ mod tests {
             assert_eq!(cfg.dock_height_for("eDP-1"), 24);
         }
 
-        assert!(lua.load(r#"es.dsp.set_output_dock_height("HDMI-A-1", 999)"#).exec().is_err());
-        assert!(lua.load(r#"es.dsp.set_output_position("HDMI-A-1", 1e20, 0)"#).exec().is_err());
+        assert!(
+            lua.load(r#"es.dsp.set_output_dock_height("HDMI-A-1", 999)"#)
+                .exec()
+                .is_err()
+        );
+        assert!(
+            lua.load(r#"es.dsp.set_output_position("HDMI-A-1", 1e20, 0)"#)
+                .exec()
+                .is_err()
+        );
         let cfg = decoration.borrow();
-        assert_eq!(cfg.output_position("HDMI-A-1"), Some((1920, 0)), "invalid Lua left config untouched");
-        assert_eq!(cfg.dock_height_for("HDMI-A-1"), 40, "invalid Lua left dock untouched");
+        assert_eq!(
+            cfg.output_position("HDMI-A-1"),
+            Some((1920, 0)),
+            "invalid Lua left config untouched"
+        );
+        assert_eq!(
+            cfg.dock_height_for("HDMI-A-1"),
+            40,
+            "invalid Lua left dock untouched"
+        );
     }
 
     // e32s03t1: master orientation + dwindle keys parse, validate by name,
@@ -4529,7 +5366,10 @@ mod tests {
             .exec()
             .expect_err("bad orientation must fail");
         assert!(err.to_string().contains("master_orientation"), "{err}");
-        assert_eq!(decoration.borrow().master_orientation, MasterOrientation::Right);
+        assert_eq!(
+            decoration.borrow().master_orientation,
+            MasterOrientation::Right
+        );
         // Out-of-range ratio names the key too.
         let err = lua
             .load(r#"es.config { dwindle_split_ratio = 4.0 }"#)
@@ -4541,11 +5381,20 @@ mod tests {
     #[test]
     fn e32_lua_dsp_setters_and_general_layout() {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
-        lua.load(r#"es.dsp.set_master_orientation("top")"#).exec().expect("setter");
-        assert_eq!(decoration.borrow().master_orientation, MasterOrientation::Top);
-        lua.load(r#"es.dsp.set_dwindle_split_ratio(0.5)"#).exec().expect("setter");
+        lua.load(r#"es.dsp.set_master_orientation("top")"#)
+            .exec()
+            .expect("setter");
+        assert_eq!(
+            decoration.borrow().master_orientation,
+            MasterOrientation::Top
+        );
+        lua.load(r#"es.dsp.set_dwindle_split_ratio(0.5)"#)
+            .exec()
+            .expect("setter");
         assert!((decoration.borrow().dwindle_split_ratio - 0.5).abs() < f64::EPSILON);
-        lua.load(r#"es.dsp.set_tiling_layout("dwindle")"#).exec().expect("setter");
+        lua.load(r#"es.dsp.set_tiling_layout("dwindle")"#)
+            .exec()
+            .expect("setter");
         assert_eq!(decoration.borrow().tiling_layout, TilingLayout::Dwindle);
         lua.load(r#"es.config { general = { layout = "dwindle" } }"#)
             .exec()
@@ -4604,7 +5453,10 @@ mod tests {
             .load(r#"es.config { border_size = 9, totally_bogus_key = 1 }"#)
             .exec()
             .expect_err("unknown key must error");
-        assert!(err.to_string().contains("totally_bogus_key"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("totally_bogus_key"),
+            "unexpected error: {err}"
+        );
         assert_eq!(
             decoration.borrow().border_size,
             DecorationConfig::standard().border_size,
@@ -4619,14 +5471,24 @@ mod tests {
             .load(r#"es.config { outer_gap = 7, border_size = "wide" }"#)
             .exec()
             .expect_err("wrong type must error");
-        assert!(err.to_string().contains("border_size"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("border_size"),
+            "unexpected error: {err}"
+        );
         let nested = lua
             .load(r#"es.config { general = { mode = "sideways" } }"#)
             .exec()
             .expect_err("bad nested value must error");
-        assert!(nested.to_string().contains("mode"), "unexpected error: {nested}");
+        assert!(
+            nested.to_string().contains("mode"),
+            "unexpected error: {nested}"
+        );
         let cfg = decoration.borrow();
-        assert_eq!(cfg.outer, DecorationConfig::standard().outer, "no partial application");
+        assert_eq!(
+            cfg.outer,
+            DecorationConfig::standard().outer,
+            "no partial application"
+        );
         assert_eq!(cfg.wm_mode, WmMode::Tiling, "no partial nested application");
     }
 
@@ -4704,7 +5566,9 @@ mod tests {
             .expect("edge maximize mode");
         assert_eq!(decoration.borrow().maximize_mode, MaximizeMode::Edge);
         assert!(
-            lua.load(r#"es.dsp.set_maximize_mode("bogus")"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_maximize_mode("bogus")"#)
+                .exec()
+                .is_err(),
             "unknown dsp maximize mode must error"
         );
     }
@@ -4812,7 +5676,9 @@ mod tests {
             .expect("dsp inherit setter");
         assert!(decoration.borrow().titlebar_inherit_window);
         assert!(
-            lua.load(r#"es.dsp.set_titlebar_inherit_window("yes")"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_titlebar_inherit_window("yes")"#)
+                .exec()
+                .is_err(),
             "dsp setter takes a boolean"
         );
         assert!(decoration.borrow().titlebar_inherit_window);
@@ -4821,9 +5687,16 @@ mod tests {
     #[test]
     fn config_titlebar_palette_config_validates_and_applies() {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
-        assert_eq!(decoration.borrow().titlebar_palette_path, None, "opt-in like the clone");
+        assert_eq!(
+            decoration.borrow().titlebar_palette_path,
+            None,
+            "opt-in like the clone"
+        );
         assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.70);
-        assert_eq!(decoration.borrow().titlebar_palette_unfocused_darkening, 0.52);
+        assert_eq!(
+            decoration.borrow().titlebar_palette_unfocused_darkening,
+            0.52
+        );
 
         lua.load(
             r#"es.config {
@@ -4839,7 +5712,10 @@ mod tests {
             Some("~/colors.json")
         );
         assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.6);
-        assert_eq!(decoration.borrow().titlebar_palette_unfocused_darkening, 0.4);
+        assert_eq!(
+            decoration.borrow().titlebar_palette_unfocused_darkening,
+            0.4
+        );
 
         // Out-of-range darkening fails by key name and changes nothing.
         let err = lua
@@ -4847,7 +5723,8 @@ mod tests {
             .exec()
             .expect_err("darkening over 1.0 is a brightening, not a config");
         assert!(
-            err.to_string().contains("titlebar_palette_focused_darkening"),
+            err.to_string()
+                .contains("titlebar_palette_focused_darkening"),
             "error must name the key: {err}"
         );
         assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.6);
@@ -4880,7 +5757,10 @@ mod tests {
             Some("/tmp/colors.json")
         );
         assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.8);
-        assert_eq!(decoration.borrow().titlebar_palette_unfocused_darkening, 0.5);
+        assert_eq!(
+            decoration.borrow().titlebar_palette_unfocused_darkening,
+            0.5
+        );
         assert!(
             lua.load(r#"es.dsp.set_titlebar_palette_focused_darkening(2.0)"#)
                 .exec()
@@ -4888,7 +5768,9 @@ mod tests {
             "dsp setter enforces the same 0.0..=1.0 range"
         );
         assert!(
-            lua.load(r#"es.dsp.set_titlebar_palette_path(42)"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_titlebar_palette_path(42)"#)
+                .exec()
+                .is_err(),
             "dsp path setter takes a string"
         );
         assert_eq!(decoration.borrow().titlebar_palette_focused_darkening, 0.8);
@@ -4907,11 +5789,9 @@ mod tests {
             "the default skip list ships in standard()"
         );
 
-        lua.load(
-            r#"es.config { layer_shadow_skip_namespaces = { "waybar", "  panel  " } }"#,
-        )
-        .exec()
-        .expect("a replacement skip list must apply");
+        lua.load(r#"es.config { layer_shadow_skip_namespaces = { "waybar", "  panel  " } }"#)
+            .exec()
+            .expect("a replacement skip list must apply");
         assert_eq!(
             decoration.borrow().layer_shadow_skip_namespaces,
             vec!["waybar".to_string(), "panel".to_string()],
@@ -4955,15 +5835,16 @@ mod tests {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
         {
             let d = decoration.borrow();
-            assert_eq!(d.window_opacity_inactive, 1.0, "inactive opacity defaults off");
+            assert_eq!(
+                d.window_opacity_inactive, 1.0,
+                "inactive opacity defaults off"
+            );
             assert_eq!(d.decoration_sheen, 0.2, "sheen defaults to a subtle glow");
         }
 
-        lua.load(
-            r#"es.config { window_opacity_inactive = 0.85, decoration_sheen = 0.35 }"#,
-        )
-        .exec()
-        .expect("glass config");
+        lua.load(r#"es.config { window_opacity_inactive = 0.85, decoration_sheen = 0.35 }"#)
+            .exec()
+            .expect("glass config");
         {
             let d = decoration.borrow();
             assert_eq!(d.window_opacity_inactive, 0.85);
@@ -4973,23 +5854,44 @@ mod tests {
         // Out-of-range and wrong-type values fail by key name and
         // leave the live config untouched.
         for (source, key) in [
-            (r#"es.config { window_opacity_inactive = -0.5 }"#, "window_opacity_inactive"),
-            (r#"es.config { window_opacity_inactive = 1.5 }"#, "window_opacity_inactive"),
-            (r#"es.config { window_opacity_inactive = "dim" }"#, "window_opacity_inactive"),
-            (r#"es.config { decoration_sheen = -0.1 }"#, "decoration_sheen"),
+            (
+                r#"es.config { window_opacity_inactive = -0.5 }"#,
+                "window_opacity_inactive",
+            ),
+            (
+                r#"es.config { window_opacity_inactive = 1.5 }"#,
+                "window_opacity_inactive",
+            ),
+            (
+                r#"es.config { window_opacity_inactive = "dim" }"#,
+                "window_opacity_inactive",
+            ),
+            (
+                r#"es.config { decoration_sheen = -0.1 }"#,
+                "decoration_sheen",
+            ),
             (r#"es.config { decoration_sheen = 2 }"#, "decoration_sheen"),
-            (r#"es.config { decoration_sheen = "sheeny" }"#, "decoration_sheen"),
+            (
+                r#"es.config { decoration_sheen = "sheeny" }"#,
+                "decoration_sheen",
+            ),
         ] {
             let err = lua
                 .load(source)
                 .exec()
                 .expect_err("expected rejection")
                 .to_string();
-            assert!(err.contains(key), "error must name the key: {source} -> {err}");
+            assert!(
+                err.contains(key),
+                "error must name the key: {source} -> {err}"
+            );
         }
         {
             let d = decoration.borrow();
-            assert_eq!(d.window_opacity_inactive, 0.85, "failed configs changed nothing");
+            assert_eq!(
+                d.window_opacity_inactive, 0.85,
+                "failed configs changed nothing"
+            );
             assert_eq!(d.decoration_sheen, 0.35);
         }
 
@@ -5008,11 +5910,15 @@ mod tests {
             assert_eq!(d.decoration_sheen, 0.0);
         }
         assert!(
-            lua.load(r#"es.dsp.set_window_opacity_inactive(1.5)"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_window_opacity_inactive(1.5)"#)
+                .exec()
+                .is_err(),
             "dsp setter enforces the same range"
         );
         assert!(
-            lua.load(r#"es.dsp.set_decoration_sheen(-1)"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_decoration_sheen(-1)"#)
+                .exec()
+                .is_err(),
             "dsp setter enforces the same range"
         );
 
@@ -5030,8 +5936,15 @@ mod tests {
             .exec()
             .expect_err("expected rejection")
             .to_string();
-        assert!(err.contains("backdrop_blur"), "error must name the key: {err}");
-        assert_eq!(decoration.borrow().backdrop_blur, 24.0, "failed config changed nothing");
+        assert!(
+            err.contains("backdrop_blur"),
+            "error must name the key: {err}"
+        );
+        assert_eq!(
+            decoration.borrow().backdrop_blur,
+            24.0,
+            "failed config changed nothing"
+        );
 
         lua.load(
             r#"
@@ -5055,7 +5968,9 @@ mod tests {
             "dsp setter enforces the same range"
         );
         assert!(
-            lua.load(r#"es.dsp.set_blur_app_ids({ "  " })"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_blur_app_ids({ "  " })"#)
+                .exec()
+                .is_err(),
             "blank app ids are rejected"
         );
 
@@ -5078,7 +5993,9 @@ mod tests {
             .expect("dsp active opacity setter");
         assert_eq!(decoration.borrow().window_opacity_active, 0.85);
         assert!(
-            lua.load(r#"es.dsp.set_window_opacity_active(-0.1)"#).exec().is_err(),
+            lua.load(r#"es.dsp.set_window_opacity_active(-0.1)"#)
+                .exec()
+                .is_err(),
             "dsp setter enforces the same range"
         );
     }
@@ -5110,7 +6027,10 @@ mod tests {
             assert_eq!(cfg.output_position("HDMI-A-1"), Some((1920, 0)));
         }
         let input = input_config.lock().unwrap();
-        assert_eq!(input.output_scale("HDMI-A-1").map(|s| s.fractional_scale()), Some(2.0));
+        assert_eq!(
+            input.output_scale("HDMI-A-1").map(|s| s.fractional_scale()),
+            Some(2.0)
+        );
         assert_eq!(input.touchpad_tap, Some(false));
         assert_eq!(input.touchpad_natural_scroll, Some(true));
         assert_eq!(input.touchpad_speed, Some(1.25));
@@ -5132,7 +6052,10 @@ mod tests {
         let kbs = keybinds.lock().unwrap();
         assert_eq!(kbs.len(), 2);
         assert_eq!(kbs[0].action, "spawn_terminal");
-        assert!(kbs[0].callback.is_none(), "string binds keep their old shape");
+        assert!(
+            kbs[0].callback.is_none(),
+            "string binds keep their old shape"
+        );
         assert_eq!(kbs[1].action, "lua_function");
         assert!(kbs[1].callback.is_some());
         assert_eq!(kbs[1].arg, Some(42));
@@ -5165,16 +6088,30 @@ mod tests {
     #[test]
     fn gesture_default_bindings_load() {
         let (lua, _) = test_api_refcell();
-        lua.load(include_str!("../config.default.lua")).exec().unwrap();
-        lua.load(r#"es.config { gestures = {
+        lua.load(include_str!("../config.default.lua"))
+            .exec()
+            .unwrap();
+        lua.load(
+            r#"es.config { gestures = {
             workspace_swipe_distance = 350, workspace_swipe_cancel_ratio = 0.6,
             workspace_swipe_invert = false, workspace_swipe_create_new = false,
             workspace_swipe_direction_lock = true, workspace_swipe_direction_lock_threshold = 12,
             workspace_swipe_min_speed_to_force = 0, workspace_swipe_forever = true,
             workspace_swipe_use_r = true
-        } }"#).exec().unwrap();
-        assert!(lua.load("es.config { gestures = { workspace_swipe_distance = 0 } }").exec().is_err());
-        assert!(lua.load("es.config { gestures = { workspace_swipe_cancel_ratio = 2 } }").exec().is_err());
+        } }"#,
+        )
+        .exec()
+        .unwrap();
+        assert!(
+            lua.load("es.config { gestures = { workspace_swipe_distance = 0 } }")
+                .exec()
+                .is_err()
+        );
+        assert!(
+            lua.load("es.config { gestures = { workspace_swipe_cancel_ratio = 2 } }")
+                .exec()
+                .is_err()
+        );
     }
 
     #[test]
@@ -5218,7 +6155,10 @@ mod tests {
             assert_eq!(binds[2].kind, crate::udev::GestureKind::SwipeUp);
             assert_eq!(binds[2].cmd.as_deref(), Some("true"));
         }
-        assert_eq!(input_config.lock().unwrap().gesture_swipe_threshold, Some(150.0));
+        assert_eq!(
+            input_config.lock().unwrap().gesture_swipe_threshold,
+            Some(150.0)
+        );
 
         lua.load(r#"
             es.gesture { fingers=3, direction="horizontal", mods="Super+Shift", scale=-2, action="workspace" }
@@ -5236,14 +6176,21 @@ mod tests {
             r#"es.gesture("4-finger swipe-up", 42)"#,
             r#"es.config { gestures = { swipe_threshold = -5.0 } }"#,
         ] {
-            let err = lua.load(bad).exec().expect_err("bad gesture spec must fail load");
+            let err = lua
+                .load(bad)
+                .exec()
+                .expect_err("bad gesture spec must fail load");
             let text = err.to_string();
             assert!(
                 text.contains("finger") || text.contains("swipe_threshold"),
                 "error must name the bad gesture spec, got: {err}"
             );
         }
-        assert_eq!(gestures.lock().unwrap().len(), 4, "rejected specs must not register");
+        assert_eq!(
+            gestures.lock().unwrap().len(),
+            4,
+            "rejected specs must not register"
+        );
     }
 
     // e29s02t4: reload replaces gesture binds like keybinds — a
@@ -5271,22 +6218,43 @@ mod tests {
         )
         .expect("register api");
         let path = reload_config_path("gesture-reload");
-        std::fs::write(&path, r#"es.gesture("4-finger swipe-left", "focus_workspace_next")"#)
-            .expect("write config");
+        std::fs::write(
+            &path,
+            r#"es.gesture("4-finger swipe-left", "focus_workspace_next")"#,
+        )
+        .expect("write config");
         reload_lua_config(
-            &lua, &path, &cmd_tx,
-            &keybinds, &hooks, &rules, &decoration, &input_config, &gestures,
+            &lua,
+            &path,
+            &cmd_tx,
+            &keybinds,
+            &hooks,
+            &rules,
+            &decoration,
+            &input_config,
+            &gestures,
         )
         .expect("first load");
         assert_eq!(gestures.lock().unwrap().len(), 1);
 
         std::fs::write(&path, "-- no gestures anymore").expect("rewrite config");
         reload_lua_config(
-            &lua, &path, &cmd_tx,
-            &keybinds, &hooks, &rules, &decoration, &input_config, &gestures,
+            &lua,
+            &path,
+            &cmd_tx,
+            &keybinds,
+            &hooks,
+            &rules,
+            &decoration,
+            &input_config,
+            &gestures,
         )
         .expect("second load");
-        assert_eq!(gestures.lock().unwrap().len(), 0, "old gesture bind was cleared");
+        assert_eq!(
+            gestures.lock().unwrap().len(),
+            0,
+            "old gesture bind was cleared"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -5298,7 +6266,10 @@ mod tests {
             .expect("function bind");
         let bind = keybinds.lock().unwrap()[0].clone();
         let err = call_keybind_callback(&lua, &bind).expect_err("callback error must surface");
-        assert!(err.to_string().contains("callback exploded"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("callback exploded"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -5308,8 +6279,14 @@ mod tests {
             .load(r#"es.bind("Super+H", 123)"#)
             .exec()
             .expect_err("a number is not an action");
-        assert!(err.to_string().contains("string or function"), "unexpected error: {err}");
-        assert!(keybinds.lock().unwrap().is_empty(), "failed bind must not register");
+        assert!(
+            err.to_string().contains("string or function"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            keybinds.lock().unwrap().is_empty(),
+            "failed bind must not register"
+        );
     }
 
     // e09s04t3: hooks receive the event's JSON data as a Lua table after flush.
@@ -5345,8 +6322,14 @@ mod tests {
             .load(r#"es.on("key_press", function() end)"#)
             .exec()
             .expect_err("key content is not an event kind");
-        assert!(err.to_string().contains("key_press"), "unexpected error: {err}");
-        assert!(hooks.lock().unwrap().is_empty(), "bad kind must not register");
+        assert!(
+            err.to_string().contains("key_press"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            hooks.lock().unwrap().is_empty(),
+            "bad kind must not register"
+        );
         lua.load(r#"es.on("config_reloaded", function() end)"#)
             .exec()
             .expect("known kind still registers");
@@ -5412,7 +6395,10 @@ mod tests {
         let errors = fire_event_hooks(&lua, &hooks, &events);
         assert_eq!(errors.len(), 1, "only the bad hook errors");
         assert!(errors[0].contains("window_open"), "error names the event");
-        assert!(errors[0].contains("hook exploded"), "error keeps Lua message");
+        assert!(
+            errors[0].contains("hook exploded"),
+            "error keeps Lua message"
+        );
         let survivor: i32 = lua.globals().get("survivor").expect("survivor");
         assert_eq!(survivor, 1, "a bad hook must not silence the next one");
     }
@@ -5420,15 +6406,22 @@ mod tests {
     // e09s04t4: config rules are staged, then installed before windows appear.
     #[test]
     fn lua_window_rule_registers_and_installs_before_add_window() {
-        let ((lua, _keybinds, _input_config, _decoration, _cmd_rx), _hooks, rules) = test_api_with_extras();
-        lua.load(
-            r#"es.window_rule { app_id = "foot", workspace = 2, mode = "floating" }"#,
-        )
-        .exec()
-        .expect("window rule registration");
+        let ((lua, _keybinds, _input_config, _decoration, _cmd_rx), _hooks, rules) =
+            test_api_with_extras();
+        lua.load(r#"es.window_rule { app_id = "foot", workspace = 2, mode = "floating" }"#)
+            .exec()
+            .expect("window rule registration");
         assert_eq!(rules.lock().unwrap().len(), 1);
         let mut wm = WindowManager::new();
-        let output = wm.add_output("eDP-1", Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let output = wm.add_output(
+            "eDP-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         assert!(wm.add_workspace(output, 2, "2"));
         drain_window_rules(&mut wm, &rules);
         assert!(rules.lock().unwrap().is_empty(), "drained rules are gone");
@@ -5440,23 +6433,34 @@ mod tests {
 
     #[test]
     fn lua_window_rule_validates_app_id_mode_and_workspace() {
-        let ((lua, _keybinds, _input_config, _decoration, _cmd_rx), _hooks, rules) = test_api_with_extras();
+        let ((lua, _keybinds, _input_config, _decoration, _cmd_rx), _hooks, rules) =
+            test_api_with_extras();
         for (source, expected) in [
             (r#"es.window_rule { mode = "floating" }"#, "app_id"),
             (r#"es.window_rule { app_id = "" }"#, "app_id"),
-            (r#"es.window_rule { app_id = "foot", mode = "sideways" }"#, "mode"),
-            (r#"es.window_rule { app_id = "foot", workspace = "two" }"#, "workspace"),
+            (
+                r#"es.window_rule { app_id = "foot", mode = "sideways" }"#,
+                "mode",
+            ),
+            (
+                r#"es.window_rule { app_id = "foot", workspace = "two" }"#,
+                "workspace",
+            ),
             (r#"es.window_rule { app_id = "foot", bogus = 1 }"#, "bogus"),
         ] {
             let err = lua.load(source).exec().expect_err("bad rule must error");
-            assert!(err.to_string().contains(expected), "source: {source}; error: {err}");
+            assert!(
+                err.to_string().contains(expected),
+                "source: {source}; error: {err}"
+            );
         }
         assert!(rules.lock().unwrap().is_empty(), "no bad rule is staged");
     }
 
     #[test]
     fn lua_window_rule_replaces_on_second_load() {
-        let ((lua, _keybinds, _input_config, _decoration, _cmd_rx), _hooks, rules) = test_api_with_extras();
+        let ((lua, _keybinds, _input_config, _decoration, _cmd_rx), _hooks, rules) =
+            test_api_with_extras();
         lua.load(r#"es.window_rule { app_id = "one", workspace = 2 }"#)
             .exec()
             .expect("first load");
@@ -5471,7 +6475,15 @@ mod tests {
             assert_eq!(staged[0].app_id, "two");
         }
         let mut wm = WindowManager::new();
-        let output = wm.add_output("eDP-1", Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let output = wm.add_output(
+            "eDP-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         assert!(wm.add_workspace(output, 2, "2"));
         drain_window_rules(&mut wm, &rules);
         let old = wm.add_window(output, "one", "old").expect("old app");
@@ -5483,7 +6495,8 @@ mod tests {
     // e09s04t5: reload re-executes the file and replaces all staged shapes.
     #[test]
     fn config_reload_second_load_replaces_binds_hooks_and_rules() {
-        let ((lua, keybinds, input_config, decoration, _cmd_rx), hooks, rules, cmd_tx) = test_api_with_reload();
+        let ((lua, keybinds, input_config, decoration, _cmd_rx), hooks, rules, cmd_tx) =
+            test_api_with_reload();
         let path = reload_config_path("replace");
         std::fs::write(
             &path,
@@ -5495,9 +6508,14 @@ mod tests {
         )
         .expect("write first config");
         reload_lua_config(
-            &lua, &path,
+            &lua,
+            &path,
             &cmd_tx,
-            &keybinds, &hooks, &rules, &decoration, &input_config,
+            &keybinds,
+            &hooks,
+            &rules,
+            &decoration,
+            &input_config,
             &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("first load");
@@ -5515,9 +6533,14 @@ mod tests {
         )
         .expect("write second config");
         reload_lua_config(
-            &lua, &path,
+            &lua,
+            &path,
             &cmd_tx,
-            &keybinds, &hooks, &rules, &decoration, &input_config,
+            &keybinds,
+            &hooks,
+            &rules,
+            &decoration,
+            &input_config,
             &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("second load");
@@ -5532,7 +6555,8 @@ mod tests {
 
     #[test]
     fn config_reload_failed_load_restores_previous_config() {
-        let ((lua, keybinds, input_config, decoration, _cmd_rx), hooks, rules, cmd_tx) = test_api_with_reload();
+        let ((lua, keybinds, input_config, decoration, _cmd_rx), hooks, rules, cmd_tx) =
+            test_api_with_reload();
         let path = reload_config_path("rollback");
         std::fs::write(
             &path,
@@ -5545,9 +6569,14 @@ mod tests {
         )
         .expect("write good config");
         reload_lua_config(
-            &lua, &path,
+            &lua,
+            &path,
             &cmd_tx,
-            &keybinds, &hooks, &rules, &decoration, &input_config,
+            &keybinds,
+            &hooks,
+            &rules,
+            &decoration,
+            &input_config,
             &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("first load");
@@ -5562,9 +6591,14 @@ mod tests {
         )
         .expect("write bad config");
         let err = reload_lua_config(
-            &lua, &path,
+            &lua,
+            &path,
             &cmd_tx,
-            &keybinds, &hooks, &rules, &decoration, &input_config,
+            &keybinds,
+            &hooks,
+            &rules,
+            &decoration,
+            &input_config,
             &Arc::new(Mutex::new(Vec::new())),
         )
         .expect_err("bad config must fail");
@@ -5573,7 +6607,11 @@ mod tests {
         assert_eq!(keybinds.lock().unwrap()[0].keysym, xkb::keysyms::KEY_a);
         assert_eq!(hooks.lock().unwrap().len(), 1);
         assert_eq!(rules.lock().unwrap()[0].app_id, "one");
-        assert_eq!(decoration.borrow().border_size, 5, "failed config changed nothing");
+        assert_eq!(
+            decoration.borrow().border_size,
+            5,
+            "failed config changed nothing"
+        );
         std::fs::remove_file(&path).ok();
     }
 
@@ -5622,9 +6660,14 @@ mod tests {
         // Reload (watcher / IPC path) re-executes the file but must
         // not re-run the spawns.
         reload_lua_config(
-            &lua, &path,
+            &lua,
+            &path,
             &cmd_tx,
-            &keybinds, &hooks, &rules, &decoration, &input_config,
+            &keybinds,
+            &hooks,
+            &rules,
+            &decoration,
+            &input_config,
             &Arc::new(Mutex::new(Vec::new())),
         )
         .expect("reload");
@@ -5640,9 +6683,15 @@ mod tests {
 
     #[test]
     fn config_reload_lua_command_queues_reload() {
-        let ((lua, _keybinds, _input_config, _decoration, cmd_rx), _hooks, _rules, _cmd_tx) = test_api_with_reload();
-        lua.load("es.config.reload()").exec().expect("reload command");
-        assert!(matches!(cmd_rx.try_recv(), Ok(crate::control::CompCmd::Reload)));
+        let ((lua, _keybinds, _input_config, _decoration, cmd_rx), _hooks, _rules, _cmd_tx) =
+            test_api_with_reload();
+        lua.load("es.config.reload()")
+            .exec()
+            .expect("reload command");
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(crate::control::CompCmd::Reload)
+        ));
     }
 
     // e09s04t6: unimplemented Lua names must fail loudly, not smile and lie.
@@ -5659,7 +6708,10 @@ mod tests {
         ] {
             let err = lua.load(source).exec().expect_err("stub must raise");
             let message = err.to_string();
-            assert!(message.contains("not implemented"), "source: {source}; error: {message}");
+            assert!(
+                message.contains("not implemented"),
+                "source: {source}; error: {message}"
+            );
             assert!(message.contains(name), "source: {source}; error: {message}");
         }
     }
@@ -5670,13 +6722,19 @@ mod tests {
         let path = reload_config_path("stub-file");
         std::fs::write(&path, "-- a real file").expect("write temp file");
         let exists: bool = lua
-            .load(format!("return es.is_file_exists({:?})", path.to_str().expect("utf8 path")))
+            .load(format!(
+                "return es.is_file_exists({:?})",
+                path.to_str().expect("utf8 path")
+            ))
             .eval()
             .expect("is_file_exists call");
         std::fs::remove_file(&path).ok();
         assert!(exists, "a real file must exist");
         let missing: bool = lua
-            .load(format!("return es.is_file_exists({:?})", path.to_str().expect("utf8 path")))
+            .load(format!(
+                "return es.is_file_exists({:?})",
+                path.to_str().expect("utf8 path")
+            ))
             .eval()
             .expect("is_file_exists call");
         assert!(!missing, "a removed file must not exist");
@@ -5685,8 +6743,14 @@ mod tests {
     #[test]
     fn lua_stub_example_config_uses_registered_mode_setter() {
         let source = include_str!("../config.example.lua");
-        assert!(source.contains("es.dsp.set_wm_mode("), "example must use the registered setter");
-        assert!(!source.contains("set_layout_mode"), "stale setter would break startup");
+        assert!(
+            source.contains("es.dsp.set_wm_mode("),
+            "example must use the registered setter"
+        );
+        assert!(
+            !source.contains("set_layout_mode"),
+            "stale setter would break startup"
+        );
     }
 
     // e09s04t7: the compositor and Lua share one single-threaded config cell.

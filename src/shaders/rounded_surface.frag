@@ -50,6 +50,10 @@ void main() {
     }
 
     vec4 color = texture2D(tex, v_coords);
+    // XRGB padding has no vote on whether Wine gets to show its text.
+#ifdef NO_ALPHA
+    color.a = 1.0;
+#endif
     if (color.a <= 0.0) {
         discard;
     }

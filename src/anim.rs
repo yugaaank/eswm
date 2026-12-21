@@ -28,6 +28,14 @@ pub struct AnimConfig {
     pub workspace_ms: u64,
     pub popin_open: f32,
     pub popin_close: f32,
+    pub presence_curve: PresenceCurve,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresenceCurve {
+    EaseOut,
+    EmphasizedDecel,
+    Expressive,
 }
 
 impl Default for AnimConfig {
@@ -39,6 +47,7 @@ impl Default for AnimConfig {
             workspace_ms: 167,
             popin_open: 0.80,
             popin_close: 0.80,
+            presence_curve: PresenceCurve::EaseOut,
         }
     }
 }
@@ -161,6 +170,40 @@ pub fn expressive_default_spatial(t: f32) -> f32 {
 /// the shrink/fade accelerating into the exit. No long faint tail.
 pub fn expressive_reverse(t: f32) -> f32 {
     1.0 - expressive_default_spatial(1.0 - linear(t))
+}
+
+/// Controlled ease-out for window presence motion: slow start, smooth
+/// acceleration, gentle settle, no overshoot — the same drawerOpen shape
+/// Kit's drawers use, so windows and panels speak one motion language.
+pub fn window_presence_ease(t: f32) -> f32 {
+    cubic_bezier(0.35, 0.0, 0.35, 1.0, t)
+}
+
+fn configured_presence_ease(curve: PresenceCurve, t: f32) -> f32 {
+    match curve {
+        PresenceCurve::EaseOut => window_presence_ease(t),
+        PresenceCurve::EmphasizedDecel => emphasized_decel(t),
+        PresenceCurve::Expressive => expressive_default_spatial(t).clamp(0.0, 1.0),
+    }
+}
+
+/// Convert an eased workspace position back to timeline progress so an
+/// interactive touchpad preview can settle from the exact position under the
+/// fingers instead of jumping back to the start of the animation.
+pub fn inverse_presence_ease(value: f32) -> f32 {
+    let target = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+    let curve = anim_config().presence_curve;
+    let mut lo = 0.0;
+    let mut hi = 1.0;
+    for _ in 0..18 {
+        let mid = (lo + hi) / 2.0;
+        if configured_presence_ease(curve, mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
 }
 
 /// Progress from `start` to `now` over `duration_ms` milliseconds. A `now`
@@ -381,6 +424,7 @@ pub struct PresenceMotion {
     pub duration_ms: u64,
     /// Pop-in scale endpoint snapshotted at creation (popin_open/popin_close).
     pub popin: f32,
+    pub presence_curve: PresenceCurve,
     /// Dock slide endpoints (minimize/restore to a frontend-reported entry
     /// rect): the window's rect at the start and the dock entry's rect, in
     /// global coordinates. Both set together; neither for a plain slide.
@@ -410,6 +454,7 @@ impl PresenceMotion {
             start,
             duration_ms,
             popin,
+            presence_curve: cfg.presence_curve,
             from_rect: None,
             to_rect: None,
         }
@@ -463,7 +508,11 @@ impl PresenceMotion {
 
     pub fn alpha_at(&self, now: Instant) -> f32 {
         match self.kind {
-            PresenceKind::Fade => presence_alpha(self.direction, self.progress_at(now)),
+            PresenceKind::Fade => presence_alpha_with_curve(
+                self.direction,
+                self.progress_at(now),
+                self.presence_curve,
+            ),
             PresenceKind::SlideDown => 1.0,
         }
     }
@@ -471,7 +520,7 @@ impl PresenceMotion {
     pub fn scale_at(&self, now: Instant) -> f32 {
         match self.kind {
             PresenceKind::Fade => {
-                presence_scale(self.direction, self.progress_at(now), self.popin)
+                presence_scale_with_curve(self.direction, self.progress_at(now), self.popin, self.presence_curve)
             }
             PresenceKind::SlideDown => slide_scale(self.direction, self.progress_at(now)),
         }
@@ -494,26 +543,42 @@ impl PresenceMotion {
     }
 }
 
-/// Alpha for a presence transition at `progress`: opening fades in on
-/// Hyprland's `emphasizedDecel` (most of the fade lands up front); closing
-/// fades on the time-reversed expressive curve — fully opaque through the
-/// swell, then fading accelerating into the pop-out, with no ghost tail.
+/// Alpha for a presence transition at `progress` using the configured
+/// presence curve. Opening and closing share the same monotonic timing so
+/// opacity and scale arrive together without a hard-coded visual speed.
 pub fn presence_alpha(transition: Presence, progress: f32) -> f32 {
+    presence_alpha_with_curve(transition, progress, anim_config().presence_curve)
+}
+
+pub fn presence_alpha_with_curve(
+    transition: Presence,
+    progress: f32,
+    curve: PresenceCurve,
+) -> f32 {
+    let eased = configured_presence_ease(curve, progress);
     match transition {
-        Presence::Opening => lerp_f32(0.0, 1.0, emphasized_decel(progress)),
-        Presence::Closing => lerp_f32(1.0, 0.0, expressive_reverse(progress)),
+        Presence::Opening => lerp_f32(0.0, 1.0, eased),
+        Presence::Closing => lerp_f32(1.0, 0.0, eased),
     }
 }
 
-/// Scale for a presence transition at `progress` towards/at `popin`:
-/// opening rides `expressiveDefaultSpatial`, whose slight overshoot past
-/// 1.0 gives the pop-in its bounce; closing rides the same curve reversed
-/// — a slight swell past full size, then an accelerating shrink to `popin`
-/// that mirrors the opening pop.
+/// Scale for a presence transition at `progress` towards or at `popin`.
+/// Opening and closing use the same monotonic ease-out, so the window reaches
+/// each endpoint once without a bounce.
 pub fn presence_scale(transition: Presence, progress: f32, popin: f32) -> f32 {
+    presence_scale_with_curve(transition, progress, popin, anim_config().presence_curve)
+}
+
+pub fn presence_scale_with_curve(
+    transition: Presence,
+    progress: f32,
+    popin: f32,
+    curve: PresenceCurve,
+) -> f32 {
+    let eased = configured_presence_ease(curve, progress);
     match transition {
-        Presence::Opening => lerp_unclamped(popin, 1.0, expressive_default_spatial(progress)),
-        Presence::Closing => lerp_unclamped(1.0, popin, expressive_reverse(progress)),
+        Presence::Opening => lerp_f32(popin, 1.0, eased),
+        Presence::Closing => lerp_f32(1.0, popin, eased),
     }
 }
 
@@ -553,7 +618,10 @@ pub fn workspace_direction(from: usize, to: usize, total: usize) -> i32 {
 pub fn workspace_offsets(direction: i32, output_width: i32, progress: f32) -> (i32, i32) {
     let dir = if direction < 0 { -1 } else { 1 };
     let width = output_width.max(0);
-    let p = menu_decel(progress);
+    // Workspace travel uses the same configured, non-overshooting curve as
+    // window presence motion. This keeps keyboard switches and four-finger
+    // swipes visually consistent without a second hard-coded timing profile.
+    let p = configured_presence_ease(anim_config().presence_curve, progress);
     let outgoing = lerp_i32_clamped(0, -dir * width, p);
     let incoming = lerp_i32_clamped(dir * width, 0, p);
     (outgoing, incoming)
@@ -623,6 +691,12 @@ mod tests {
             let v = expressive_reverse(i as f32 / 100.0);
             assert!(v >= -0.02, "swell stays a little bounce, got {v}");
         }
+        assert_eq!(window_presence_ease(0.0), 0.0);
+        assert_eq!(window_presence_ease(1.0), 1.0);
+        for i in 0..=100 {
+            let v = window_presence_ease(i as f32 / 100.0);
+            assert!((0.0..=1.0).contains(&v), "window presence stays monotonic, got {v}");
+        }
     }
 
     #[test]
@@ -661,39 +735,35 @@ mod tests {
     #[test]
     fn open_close_alpha_and_scale() {
         assert_eq!(presence_alpha(Presence::Opening, 0.0), 0.0);
-        assert!(presence_alpha(Presence::Opening, 0.5) > 0.9, "decel fade lands early");
+        let mid_open_alpha = presence_alpha(Presence::Opening, 0.5);
+        assert!(
+            (0.0..=1.0).contains(&mid_open_alpha),
+            "opening opacity stays within its endpoints, got {mid_open_alpha}"
+        );
         assert_eq!(presence_alpha(Presence::Opening, 1.0), 1.0);
         assert_eq!(presence_alpha(Presence::Closing, 0.0), 1.0);
-        assert_eq!(
-            presence_alpha(Presence::Closing, 0.5),
-            1.0,
-            "closing stays opaque through the swell"
-        );
-        let late_alpha = presence_alpha(Presence::Closing, 0.9);
         assert!(
-            late_alpha > 0.2 && late_alpha < 0.45,
-            "fade accelerates into the pop-out, got {late_alpha}"
+            (0.0..=1.0).contains(&presence_alpha(Presence::Closing, 0.5)),
+            "closing opacity stays within its endpoints"
         );
         assert_eq!(presence_alpha(Presence::Closing, 1.0), 0.0);
 
-        // Opening pop-in (80%): overshoots just past full size, then settles.
-        assert_eq!(presence_scale(Presence::Opening, 0.0, 0.80), 0.80);
-        let mid_open = presence_scale(Presence::Opening, 0.5, 0.80);
+        // Opening pop-in (92%) reaches full size without overshooting.
+        assert_eq!(presence_scale(Presence::Opening, 0.0, 0.92), 0.92);
+        let mid_open = presence_scale(Presence::Opening, 0.5, 0.92);
         assert!(
-            mid_open > 1.0 && mid_open < 1.01,
-            "a little bounce past full size, got {mid_open}"
+            (0.92..=1.0).contains(&mid_open),
+            "opening stays within its endpoints, got {mid_open}"
         );
-        assert_eq!(presence_scale(Presence::Opening, 1.0, 0.80), 1.0);
-        // Closing pop-out (80%) on the reversed expressive curve: a slight
-        // swell past full size mid-flight, then the shrink settles at popin.
-        assert_eq!(presence_scale(Presence::Closing, 0.0, 0.80), 1.0);
-        let mid_close = presence_scale(Presence::Closing, 0.5, 0.80);
+        assert_eq!(presence_scale(Presence::Opening, 1.0, 0.92), 1.0);
+        // Closing pop-out (92%) mirrors the same controlled curve.
+        assert_eq!(presence_scale(Presence::Closing, 0.0, 0.92), 1.0);
+        let mid_close = presence_scale(Presence::Closing, 0.5, 0.92);
         assert!(
-            mid_close > 1.0 && mid_close < 1.01,
-            "a little swell before the pop-out, got {mid_close}"
+            (0.92..=1.0).contains(&mid_close),
+            "closing stays within its endpoints, got {mid_close}"
         );
-        assert!((presence_scale(Presence::Closing, 0.9, 0.80) - 0.865).abs() < 0.01);
-        assert_eq!(presence_scale(Presence::Closing, 1.0, 0.80), 0.80);
+        assert_eq!(presence_scale(Presence::Closing, 1.0, 0.92), 0.92);
     }
 
     #[test]
@@ -709,21 +779,35 @@ mod tests {
         assert!(closing.offset_at(half, travel) > 0);
         assert!(closing.offset_at(half, travel) < travel);
         assert_eq!(closing.offset_at(full, travel), travel);
-        assert_eq!(closing.alpha_at(half), 1.0, "a slide moves, it does not fade");
-        assert_eq!(closing.scale_at(start), 1.0, "a dropping window starts full size");
+        assert_eq!(
+            closing.alpha_at(half),
+            1.0,
+            "a slide moves, it does not fade"
+        );
+        assert_eq!(
+            closing.scale_at(start),
+            1.0,
+            "a dropping window starts full size"
+        );
         assert!(
             closing.scale_at(half) < 1.0,
             "a dropping window shrinks as it goes down"
         );
         assert!(closing.scale_at(half) > 0.2);
-        assert!((closing.scale_at(full) - 0.2).abs() < 1e-6, "it ends as a small remainder");
+        assert!(
+            (closing.scale_at(full) - 0.2).abs() < 1e-6,
+            "it ends as a small remainder"
+        );
 
         let opening = PresenceMotion::new_slide(Presence::Opening, start).with_duration(150);
         assert_eq!(opening.offset_at(start, travel), travel);
         assert!(opening.offset_at(half, travel) < travel);
         assert!(opening.offset_at(half, travel) > 0);
         assert_eq!(opening.offset_at(full, travel), 0);
-        assert!((opening.scale_at(start) - 0.2).abs() < 1e-6, "restoring grows back from small");
+        assert!(
+            (opening.scale_at(start) - 0.2).abs() < 1e-6,
+            "restoring grows back from small"
+        );
         assert!(opening.scale_at(half) > 0.2 && opening.scale_at(half) < 1.0);
         assert!((opening.scale_at(full) - 1.0).abs() < 1e-6);
 

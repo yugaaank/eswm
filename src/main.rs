@@ -361,6 +361,7 @@ impl XdgShellHandler for State {
             geometry,
             screen_rect,
             mapped: false,
+            xdg_offset: (0, 0),
         });
 
         // Send the initial configure with the positioned geometry, exactly like
@@ -813,6 +814,16 @@ pub(crate) fn popup_screen_rect(state: &State, popup: &PopupSurface) -> Option<w
         .iter()
         .find(|p| p.surface == *popup)
         .map(|p| p.screen_rect)
+}
+
+/// Screen origin of a popup's surface (buffer origin): the window-geometry
+/// rect origin minus the client's geometry inset. Pointer motion must use
+/// this origin so smithay computes the surface-local coordinates the client
+/// expects — passing the geometry origin instead shifts every click by the
+/// inset (Chromium's shadow margin), like addressing mail to the house
+/// next door and wondering why the parcel came back.
+pub(crate) fn popup_origin(rect: wm::Rect, xdg_offset: (i32, i32)) -> Point<f64, Logical> {
+    Point::from(((rect.x - xdg_offset.0) as f64, (rect.y - xdg_offset.1) as f64))
 }
 
 /// Toplevel that owns a popup; keyboard focus returns here on dismissal.
@@ -2702,6 +2713,13 @@ impl State {
         // Popup lifecycle evidence: log the map/unmap transition so a run from
         // a TTY proves whether the client actually attached a buffer.
         if let Some(i) = self.popups.iter().position(|p| p.surface.wl_surface() == surface) {
+            // Track the client's window-geometry inset like toplevels do, so
+            // pointer hit-testing uses the surface origin the client draws
+            // against (Chromium insets popups by their shadow margin).
+            let geometry = with_states(surface, |states| {
+                states.cached_state.get::<SurfaceCachedState>().current().geometry
+            });
+            self.popups[i].xdg_offset = window_geometry_offset(geometry);
             let has_buffer = with_renderer_surface_state(surface, |state| state.buffer().is_some())
                 .unwrap_or(false);
             if has_buffer != self.popups[i].mapped {
@@ -3081,6 +3099,9 @@ pub struct PopupData {
     pub screen_rect: wm::Rect,
     /// Whether the client has committed a buffer (popup is visible).
     pub mapped: bool,
+    /// Client window-geometry inset (xdg_surface geometry loc), tracked like
+    /// toplevel xdg_offset so pointer coordinates stay surface-relative.
+    pub xdg_offset: (i32, i32),
 }
 
 fn log_dir() -> std::path::PathBuf {
@@ -8262,6 +8283,21 @@ mod tests {
         assert!(rect_contains(geo, center.0, center.1), "geometry rect contains center");
         // The hit test in pointer_focus for non-grabbed popups checks only
         // alive() and rect_contains(screen_rect, pos) — not mapped().
+    }
+
+    // Browser extension popups inset their window geometry by the shadow
+    // margin (buffer 435x322 for a 387x274 rect). Pointer origin must be the
+    // surface (buffer) origin — rect origin minus the inset — or every click
+    // lands shifted by the margin and edge clicks fall outside the widget.
+    #[test]
+    fn popup_origin_subtracts_geometry_inset() {
+        let rect = wm::Rect { x: 790, y: 518, width: 387, height: 274 };
+        let origin = popup_origin(rect, (24, 24));
+        assert_eq!((origin.x, origin.y), (766.0, 494.0));
+        let center = (790.0 + 387.0 / 2.0, 518.0 + 274.0 / 2.0);
+        let local = (center.0 - origin.x, center.1 - origin.y);
+        assert_eq!(local, (217.5, 161.0));
+        assert!(local.0 >= 24.0 && local.1 >= 24.0, "center click inside client geometry");
     }
 
     // e06s03t1: prefer interactive layer over toplevel, but follow focused

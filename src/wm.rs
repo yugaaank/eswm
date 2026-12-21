@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::anim::{self, Presence};
 use crate::control::{EventBus, EventKind};
@@ -45,14 +45,25 @@ pub struct ClientMode {
 
 impl ClientMode {
     pub fn new(placement: Placement, presentation: Presentation) -> Self {
-        Self { placement, presentation }
+        Self {
+            placement,
+            presentation,
+        }
     }
 
     /// Legacy constructors used while call sites migrate (e09s01t2).
-    pub fn tiled() -> Self { Self::new(Placement::Tiled, Presentation::Normal) }
-    pub fn floating() -> Self { Self::new(Placement::Floating, Presentation::Normal) }
-    pub fn maximized() -> Self { Self::new(Placement::Tiled, Presentation::Maximized) }
-    pub fn fullscreen() -> Self { Self::new(Placement::Tiled, Presentation::Fullscreen) }
+    pub fn tiled() -> Self {
+        Self::new(Placement::Tiled, Presentation::Normal)
+    }
+    pub fn floating() -> Self {
+        Self::new(Placement::Floating, Presentation::Normal)
+    }
+    pub fn maximized() -> Self {
+        Self::new(Placement::Tiled, Presentation::Maximized)
+    }
+    pub fn fullscreen() -> Self {
+        Self::new(Placement::Tiled, Presentation::Fullscreen)
+    }
 
     /// The same mode with presentation cleared — for restore transitions.
     pub fn without_presentation(self) -> Self {
@@ -156,13 +167,26 @@ impl DwindleTree {
     /// half. Axis follows the target leaf's aspect in `rects`: wider than
     /// tall splits vertically, like Hyprland's default dwindle.
     #[allow(dead_code)] // public tree API; prod reconcile uses insert_with_axis
-    pub fn insert(self, id: WindowId, focused: Option<WindowId>, share: f64, rects: &std::collections::BTreeMap<WindowId, Rect>) -> Self {
+    pub fn insert(
+        self,
+        id: WindowId,
+        focused: Option<WindowId>,
+        share: f64,
+        rects: &std::collections::BTreeMap<WindowId, Rect>,
+    ) -> Self {
         self.insert_with_axis(id, focused, share, rects, None)
     }
 
     /// e32s05: like `insert`, but `axis_override` (Hyprland `preselect`)
     /// forces the split axis instead of the aspect rule.
-    pub fn insert_with_axis(self, id: WindowId, focused: Option<WindowId>, share: f64, rects: &std::collections::BTreeMap<WindowId, Rect>, axis_override: Option<SplitAxis>) -> Self {
+    pub fn insert_with_axis(
+        self,
+        id: WindowId,
+        focused: Option<WindowId>,
+        share: f64,
+        rects: &std::collections::BTreeMap<WindowId, Rect>,
+        axis_override: Option<SplitAxis>,
+    ) -> Self {
         if self.contains(id) {
             return self;
         }
@@ -201,7 +225,12 @@ impl DwindleTree {
                     second: Box::new(DwindleTree::Leaf(id)),
                 },
                 DwindleTree::Leaf(leaf) => DwindleTree::Leaf(leaf),
-                DwindleTree::Split { axis: a, share: s, first, second } => DwindleTree::Split {
+                DwindleTree::Split {
+                    axis: a,
+                    share: s,
+                    first,
+                    second,
+                } => DwindleTree::Split {
                     axis: a,
                     share: s,
                     first: Box::new(split_leaf(*first, target, id, axis, share)),
@@ -217,7 +246,12 @@ impl DwindleTree {
     pub fn toggle_split(&mut self, id: WindowId) -> bool {
         match self {
             DwindleTree::Leaf(_) => false,
-            DwindleTree::Split { axis, first, second, .. } => {
+            DwindleTree::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
                 if is_leaf_child(first, id) || is_leaf_child(second, id) {
                     *axis = match axis {
                         SplitAxis::Vertical => SplitAxis::Horizontal,
@@ -255,7 +289,12 @@ impl DwindleTree {
         }
         match self {
             DwindleTree::Leaf(_) => false,
-            DwindleTree::Split { share, first, second, .. } => {
+            DwindleTree::Split {
+                share,
+                first,
+                second,
+                ..
+            } => {
                 if is_leaf_child(first, id) || is_leaf_child(second, id) {
                     *share = (*share + delta).clamp(0.05, 0.95);
                     true
@@ -279,7 +318,12 @@ impl DwindleTree {
                     Some(DwindleTree::Leaf(leaf))
                 }
             }
-            DwindleTree::Split { axis, share, first, second } => {
+            DwindleTree::Split {
+                axis,
+                share,
+                first,
+                second,
+            } => {
                 if first.contains(id) {
                     match first.remove(id) {
                         None => Some(*second),
@@ -301,7 +345,12 @@ impl DwindleTree {
                         }),
                     }
                 } else {
-                    Some(DwindleTree::Split { axis, share, first, second })
+                    Some(DwindleTree::Split {
+                        axis,
+                        share,
+                        first,
+                        second,
+                    })
                 }
             }
         }
@@ -376,10 +425,7 @@ impl InputRegion {
         };
         let mut inside = false;
         for &(add, r) in rects {
-            let hit = x >= r.x
-                && y >= r.y
-                && x < r.x + r.width as i32
-                && y < r.y + r.height as i32;
+            let hit = x >= r.x && y >= r.y && x < r.x + r.width as i32 && y < r.y + r.height as i32;
             if hit {
                 inside = add;
             }
@@ -580,7 +626,11 @@ pub fn size_action(
         return SizeAction::None;
     }
     if buffer.0 == target.width && buffer.1 == target.height {
-        return if resends > 0 { SizeAction::ResetBudget } else { SizeAction::None };
+        return if resends > 0 {
+            SizeAction::ResetBudget
+        } else {
+            SizeAction::None
+        };
     }
     // No buffer committed yet but we already have a target rect: the client
     // needs to be asked to commit a sized surface. GTK's first commit may carry
@@ -625,7 +675,10 @@ pub fn fill_scale(target: Rect, buffer: (u32, u32)) -> (f64, f64) {
     }
     // The compositor equivalent of stretching a sticker over a wider box;
     // the adhesive is not our problem.
-    (target.width as f64 / buffer.0 as f64, target.height as f64 / buffer.1 as f64)
+    (
+        target.width as f64 / buffer.0 as f64,
+        target.height as f64 / buffer.1 as f64,
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -1109,7 +1162,6 @@ pub fn titlebar_button_at_point(
     titlebar_buttons(rect, titlebar_height)?.at(point)
 }
 
-
 /// Which frame edge a resize drag grabbed (e10s01). One enum drives hit
 /// testing, rect math, cursor choice and their tests, so none can drift.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1198,14 +1250,8 @@ pub fn tiling_split_edge_at(
         for j in (i + 1)..rects.len() {
             let (id_a, a) = rects[i];
             let (id_b, b) = rects[j];
-            let (a_right, b_right) = (
-                a.x as f64 + a.width as f64,
-                b.x as f64 + b.width as f64,
-            );
-            let (a_bottom, b_bottom) = (
-                a.y as f64 + a.height as f64,
-                b.y as f64 + b.height as f64,
-            );
+            let (a_right, b_right) = (a.x as f64 + a.width as f64, b.x as f64 + b.width as f64);
+            let (a_bottom, b_bottom) = (a.y as f64 + a.height as f64, b.y as f64 + b.height as f64);
             let (b_left, b_top) = (b.x as f64, b.y as f64);
             let (px, py) = point;
 
@@ -1221,9 +1267,17 @@ pub fn tiling_split_edge_at(
                 let dist = (px - mid).abs();
                 if dist <= pad {
                     let edge = if a_right <= b_left {
-                        TilingSplitEdge { axis: SplitAxis::Vertical, first: id_a, second: id_b }
+                        TilingSplitEdge {
+                            axis: SplitAxis::Vertical,
+                            first: id_a,
+                            second: id_b,
+                        }
                     } else {
-                        TilingSplitEdge { axis: SplitAxis::Vertical, first: id_b, second: id_a }
+                        TilingSplitEdge {
+                            axis: SplitAxis::Vertical,
+                            first: id_b,
+                            second: id_a,
+                        }
                     };
                     if best.is_none_or(|(d, _)| dist < d) {
                         best = Some((dist, edge));
@@ -1243,9 +1297,17 @@ pub fn tiling_split_edge_at(
                 let dist = (py - mid).abs();
                 if dist <= pad {
                     let edge = if a_bottom <= b_top {
-                        TilingSplitEdge { axis: SplitAxis::Horizontal, first: id_a, second: id_b }
+                        TilingSplitEdge {
+                            axis: SplitAxis::Horizontal,
+                            first: id_a,
+                            second: id_b,
+                        }
                     } else {
-                        TilingSplitEdge { axis: SplitAxis::Horizontal, first: id_b, second: id_a }
+                        TilingSplitEdge {
+                            axis: SplitAxis::Horizontal,
+                            first: id_b,
+                            second: id_a,
+                        }
                     };
                     if best.is_none_or(|(d, _)| dist < d) {
                         best = Some((dist, edge));
@@ -1327,11 +1389,7 @@ pub fn outer_frame(target: Rect, border_size: u32, titlebar_height: u32) -> Rect
 /// The frame extends `border_size` pixels outward on all sides, plus
 /// `titlebar_height` pixels upward from the top edge.
 /// All four edges meet at corners with no gap.
-pub fn border_frame(
-    target: Rect,
-    border_size: u32,
-    titlebar_height: u32,
-) -> BorderFrame {
+pub fn border_frame(target: Rect, border_size: u32, titlebar_height: u32) -> BorderFrame {
     let bp = border_size as i32;
     let tb = titlebar_height as i32;
     // Frame bounds: extends bp left/right, bp+tb up, bp down from target_rect
@@ -1541,6 +1599,7 @@ pub struct GlassValues {
     pub bevel: Option<f32>,
     pub bevel_angle: Option<f32>,
     pub slab: Option<bool>,
+    pub layer_blur: Option<bool>,
     /// Layer or slab window corner radius in logical pixels.
     pub corner_radius: Option<f32>,
 }
@@ -1603,8 +1662,7 @@ impl DecorationConfig {
             decoration_sheen: 0.2,
             titlebar_inherit_window: false,
             titlebar_palette_path: None,
-            titlebar_palette_focused_darkening:
-                crate::titlebar_palette::DEFAULT_FOCUSED_DARKENING,
+            titlebar_palette_focused_darkening: crate::titlebar_palette::DEFAULT_FOCUSED_DARKENING,
             titlebar_palette_unfocused_darkening:
                 crate::titlebar_palette::DEFAULT_UNFOCUSED_DARKENING,
             backdrop_blur: 0.0,
@@ -1739,10 +1797,8 @@ impl WindowManager {
         self.next_output += 1;
         let workspace = self.first_workspace_for_new_output(id);
         let name = name.into();
-        self.events.queue(
-            EventKind::MonitorAdded,
-            json!({"id": id, "name": name}),
-        );
+        self.events
+            .queue(EventKind::MonitorAdded, json!({"id": id, "name": name}));
         self.outputs.insert(
             id,
             Output {
@@ -1806,7 +1862,8 @@ impl WindowManager {
         if self.outputs.remove(&id).is_none() {
             return false;
         }
-        self.events.queue(EventKind::MonitorRemoved, json!({"id": id}));
+        self.events
+            .queue(EventKind::MonitorRemoved, json!({"id": id}));
         let survivor = self.outputs.keys().next().copied();
         let orphaned: Vec<WorkspaceId> = self
             .workspaces
@@ -1854,9 +1911,10 @@ impl WindowManager {
                 .values()
                 .find(|workspace| workspace.output == survivor && !workspace.windows.is_empty())
                 .map(|workspace| workspace.id)
-                && let Some(output) = self.outputs.get_mut(&survivor) {
-                    output.active_workspace = workspace;
-                }
+            && let Some(output) = self.outputs.get_mut(&survivor)
+        {
+            output.active_workspace = workspace;
+        }
         if let Some(active) = self.outputs.get(&survivor).map(|o| o.active_workspace) {
             self.focus_workspace(survivor, active);
         }
@@ -1881,7 +1939,8 @@ impl WindowManager {
         if before != after
             && let Some(id) = after
         {
-            self.events.queue(EventKind::MonitorActive, json!({"id": id}));
+            self.events
+                .queue(EventKind::MonitorActive, json!({"id": id}));
         }
     }
 
@@ -1934,7 +1993,10 @@ impl WindowManager {
     }
 
     pub fn dock_height_for_output(&self, id: OutputId) -> u32 {
-        self.outputs.get(&id).map(|output| output.dock_height).unwrap_or(0)
+        self.outputs
+            .get(&id)
+            .map(|output| output.dock_height)
+            .unwrap_or(0)
     }
 
     /// Set one output's dock height. The work area follows by the height delta
@@ -1991,7 +2053,12 @@ impl WindowManager {
         let right = self
             .outputs
             .values()
-            .map(|output| output.geometry.x.saturating_add(output.geometry.width as i32))
+            .map(|output| {
+                output
+                    .geometry
+                    .x
+                    .saturating_add(output.geometry.width as i32)
+            })
             .max()
             .unwrap_or(0);
         (right, first.geometry.y)
@@ -2007,7 +2074,10 @@ impl WindowManager {
         let (mut min_x, mut min_y) = (first.geometry.x, first.geometry.y);
         let (mut max_right, mut max_bottom) = (
             first.geometry.x.saturating_add(first.geometry.width as i32),
-            first.geometry.y.saturating_add(first.geometry.height as i32),
+            first
+                .geometry
+                .y
+                .saturating_add(first.geometry.height as i32),
         );
         for output in outputs {
             let geometry = output.geometry;
@@ -2093,9 +2163,15 @@ impl WindowManager {
         preferred_workspace: Option<WorkspaceId>,
     ) {
         let is_candidate = |manager: &Self, id: WindowId| {
-            if Some(id) == exclude { return false; }
-            let Some(w) = manager.windows.get(&id) else { return false; };
-            if w.minimized { return false; }
+            if Some(id) == exclude {
+                return false;
+            }
+            let Some(w) = manager.windows.get(&id) else {
+                return false;
+            };
+            if w.minimized {
+                return false;
+            }
             manager
                 .outputs
                 .get(&w.output)
@@ -2104,13 +2180,14 @@ impl WindowManager {
         };
         let candidate = preferred_workspace
             .and_then(|workspace| {
-                self.focus_history
-                    .iter()
-                    .copied()
-                    .find(|id| {
-                        is_candidate(self, *id)
-                            && self.windows.get(id).map(|w| w.workspace == workspace).unwrap_or(false)
-                    })
+                self.focus_history.iter().copied().find(|id| {
+                    is_candidate(self, *id)
+                        && self
+                            .windows
+                            .get(id)
+                            .map(|w| w.workspace == workspace)
+                            .unwrap_or(false)
+                })
             })
             .or_else(|| {
                 self.focus_history
@@ -2122,7 +2199,9 @@ impl WindowManager {
             self.focus_window(id);
         } else {
             self.focused = None;
-            for w in self.windows.values_mut() { w.focused = false; }
+            for w in self.windows.values_mut() {
+                w.focused = false;
+            }
         }
     }
 
@@ -2206,14 +2285,22 @@ impl WindowManager {
         };
         // Clients commit metadata on every frame; only changes are events.
         if title_changed {
-            let title = self.windows.get(&id).map(|w| w.title.clone()).unwrap_or_default();
+            let title = self
+                .windows
+                .get(&id)
+                .map(|w| w.title.clone())
+                .unwrap_or_default();
             self.events.queue(
                 EventKind::WindowTitle,
                 self.window_state_data(id, json!({"id": id, "title": title})),
             );
         }
         if class_changed {
-            let class = self.windows.get(&id).map(|w| w.app_id.clone()).unwrap_or_default();
+            let class = self
+                .windows
+                .get(&id)
+                .map(|w| w.app_id.clone())
+                .unwrap_or_default();
             self.events.queue(
                 EventKind::WindowClass,
                 self.window_state_data(id, json!({"id": id, "class": class})),
@@ -2225,7 +2312,10 @@ impl WindowManager {
     // Create the workspace if missing (binding Super+N), return true if usable on `output`.
     pub fn ensure_workspace(&mut self, output: OutputId, workspace: WorkspaceId) -> bool {
         if self.workspaces.contains_key(&workspace) {
-            return self.workspace(workspace).map(|w| w.output == output).unwrap_or(false);
+            return self
+                .workspace(workspace)
+                .map(|w| w.output == output)
+                .unwrap_or(false);
         }
         self.add_workspace(output, workspace, workspace.to_string())
     }
@@ -2240,10 +2330,8 @@ impl WindowManager {
             return false;
         }
         let name = name.into();
-        self.events.queue(
-            EventKind::WorkspaceCreated,
-            json!({"id": id, "name": name}),
-        );
+        self.events
+            .queue(EventKind::WorkspaceCreated, json!({"id": id, "name": name}));
         self.workspaces.insert(
             id,
             Workspace {
@@ -2279,7 +2367,10 @@ impl WindowManager {
                 .map(|w| w.id)
                 .collect();
             ws_ids.sort_unstable();
-            let from_idx = ws_ids.iter().position(|&id| id == prev_workspace).unwrap_or(0);
+            let from_idx = ws_ids
+                .iter()
+                .position(|&id| id == prev_workspace)
+                .unwrap_or(0);
             let to_idx = ws_ids.iter().position(|&id| id == workspace).unwrap_or(0);
             let direction = anim::workspace_direction(from_idx, to_idx, ws_ids.len());
             Some(WorkspaceSwitchMotion {
@@ -2300,7 +2391,8 @@ impl WindowManager {
             output_state.workspace_motion = Some(motion);
         }
         self.dirty = true;
-        self.events.queue(EventKind::WorkspaceActive, json!({"id": workspace}));
+        self.events
+            .queue(EventKind::WorkspaceActive, json!({"id": workspace}));
         self.clear_focus_on_output(output);
         if self.focused.is_none() {
             self.focus_from_mru(None);
@@ -2381,7 +2473,11 @@ impl WindowManager {
     /// e32s06: partition a workspace's tiled ids into (leaders, stack).
     /// Explicit `master_ids` filtered to the tiled set win; empty (or all
     /// stale) falls back to the implicit single leader, `tiled[0]`.
-    fn master_partition(&self, workspace: &Workspace, tiled: &[WindowId]) -> (Vec<WindowId>, Vec<WindowId>) {
+    fn master_partition(
+        &self,
+        workspace: &Workspace,
+        tiled: &[WindowId],
+    ) -> (Vec<WindowId>, Vec<WindowId>) {
         let explicit: Vec<WindowId> = workspace
             .master_ids
             .iter()
@@ -2389,7 +2485,11 @@ impl WindowManager {
             .filter(|id| tiled.contains(id))
             .collect();
         let leaders = if explicit.is_empty() {
-            tiled.first().copied().map(|id| vec![id]).unwrap_or_default()
+            tiled
+                .first()
+                .copied()
+                .map(|id| vec![id])
+                .unwrap_or_default()
         } else {
             explicit
         };
@@ -2663,7 +2763,15 @@ impl WindowManager {
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
         };
+        let was_mapped = window.mapped;
         window.mapped = mapped;
+        if mapped && !was_mapped {
+            if let Some(presence) = window.presence.as_mut()
+                && presence.direction == crate::anim::Presence::Opening
+            {
+                presence.start = Instant::now();
+            }
+        }
         self.dirty = true;
         true
     }
@@ -2702,12 +2810,13 @@ impl WindowManager {
         workspace.focused.hash(&mut hasher);
         for id in &workspace.windows {
             if let Some(w) = self.windows.get(id)
-                && w.output == output {
-                    id.hash(&mut hasher);
-                    w.app_id.hash(&mut hasher);
-                    w.title.hash(&mut hasher);
-                    w.minimized.hash(&mut hasher);
-                }
+                && w.output == output
+            {
+                id.hash(&mut hasher);
+                w.app_id.hash(&mut hasher);
+                w.title.hash(&mut hasher);
+                w.minimized.hash(&mut hasher);
+            }
         }
         hasher.finish()
     }
@@ -2793,8 +2902,7 @@ impl WindowManager {
         let idx = peers.iter().position(|wid| *wid == id)?;
         let strip = self.dock_strip(window.output).unwrap_or(Rect {
             x: output.geometry.x,
-            y: output.geometry.y + output.geometry.height as i32
-                - VIRTUAL_DOCK_HEIGHT as i32,
+            y: output.geometry.y + output.geometry.height as i32 - VIRTUAL_DOCK_HEIGHT as i32,
             width: output.geometry.width,
             height: VIRTUAL_DOCK_HEIGHT,
         });
@@ -2826,7 +2934,9 @@ impl WindowManager {
         let Some(window) = self.windows.get(&id) else {
             return false;
         };
-        let mode = if window.mode.placement == Placement::Tiled && window.mode.presentation == Presentation::Normal {
+        let mode = if window.mode.placement == Placement::Tiled
+            && window.mode.presentation == Presentation::Normal
+        {
             ClientMode::floating()
         } else {
             ClientMode::tiled()
@@ -2839,12 +2949,18 @@ impl WindowManager {
     /// centering subtraction (or wrap into a gigantic offset in release builds).
     fn floating_target(&mut self, geometry: Rect) -> Rect {
         let width = ((geometry.width as u64 * 62 / 100).max(640) as u32).min(geometry.width.max(1));
-        let height = ((geometry.height as u64 * 68 / 100).max(480) as u32).min(geometry.height.max(1));
+        let height =
+            ((geometry.height as u64 * 68 / 100).max(480) as u32).min(geometry.height.max(1));
         let offset = ((self.cascade_count % 6) * 28) as i32;
         self.cascade_count = self.cascade_count.wrapping_add(1);
         let x = geometry.x + (geometry.width.saturating_sub(width) / 2) as i32 + offset;
         let y = geometry.y + (geometry.height.saturating_sub(height) / 2) as i32 + offset;
-        Rect { x, y, width, height }
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     /// Find the topmost mapped window whose client surface accepts pointer
@@ -2868,8 +2984,14 @@ impl WindowManager {
         }
         ordered.sort_by_key(|id| self.focus_rank(*id));
         for id in ordered {
-            let Some(window) = self.windows.get(&id) else { continue };
-            if !window.mapped || window.minimized || window.target_rect.width == 0 || window.target_rect.height == 0 {
+            let Some(window) = self.windows.get(&id) else {
+                continue;
+            };
+            if !window.mapped
+                || window.minimized
+                || window.target_rect.width == 0
+                || window.target_rect.height == 0
+            {
                 continue;
             }
             let r = window.target_rect;
@@ -2915,7 +3037,9 @@ impl WindowManager {
         }
         ordered.sort_by_key(|id| self.focus_rank(*id));
         for id in ordered {
-            let Some(window) = self.windows.get(&id) else { continue };
+            let Some(window) = self.windows.get(&id) else {
+                continue;
+            };
             if !window.mapped || window.minimized {
                 continue;
             }
@@ -2977,50 +3101,71 @@ impl WindowManager {
     /// it finishes, then stops.
     pub fn presence_animations_going(&self) -> bool {
         let now = Instant::now();
-        self.windows
-            .values()
-            .any(|window| window.presence.is_some_and(|presence| !presence.is_done(now)))
+        self.windows.values().any(|window| {
+            window
+                .presence
+                .is_some_and(|presence| !presence.is_done(now))
+        })
     }
 
     /// The render-only geometry motion on one window, if any.
     #[allow(dead_code)] // read by e15s03 tests and render-only inspection
     pub fn geometry_motion(&self, id: WindowId) -> Option<anim::Animation<Rect>> {
-        self.windows.get(&id).and_then(|window| window.geometry_motion)
+        self.windows
+            .get(&id)
+            .and_then(|window| window.geometry_motion)
     }
 
     /// Current render-only visual rect for one window at `now`.
     #[allow(dead_code)] // read by e15s03 tests and render placement
     pub fn visual_rect_at(&self, id: WindowId, now: Instant) -> Option<Rect> {
-        self.windows.get(&id).map(|window| window.visual_rect_at(now))
+        self.windows
+            .get(&id)
+            .map(|window| window.visual_rect_at(now))
     }
 
     /// True while any window still has a live geometry transition.
     pub fn geometry_animations_going(&self) -> bool {
         let now = Instant::now();
-        self.windows
-            .values()
-            .any(|window| window.geometry_motion.is_some_and(|motion| !motion.is_done(now)))
+        self.windows.values().any(|window| {
+            window
+                .geometry_motion
+                .is_some_and(|motion| !motion.is_done(now))
+        })
     }
 
     /// The active workspace switch animation on `output`, if any.
     /// Continue the existing easing curve at the offset already shown under the fingers.
-    pub fn resume_swipe(&mut self, output: OutputId, from: WorkspaceId, to: WorkspaceId, fraction: f64, commit: bool) {
-        let Some(out) = self.outputs.get_mut(&output) else { return };
+    pub fn resume_swipe(
+        &mut self,
+        output: OutputId,
+        from: WorkspaceId,
+        to: WorkspaceId,
+        fraction: f64,
+        commit: bool,
+    ) {
+        let Some(out) = self.outputs.get_mut(&output) else {
+            return;
+        };
         let (from, to, direction, progress) = if commit {
             (from, to, fraction.signum(), fraction.abs())
         } else {
             (to, from, -fraction.signum(), 1. - fraction.abs())
         };
-        let (mut lo, mut hi) = (0., 1.);
-        for _ in 0..14 {
-            let mid = (lo + hi) / 2.;
-            if anim::menu_decel(mid) < progress as f32 { lo = mid; } else { hi = mid; }
-        }
+        // `progress` is the eased position already shown under the fingers.
+        // Convert it back to timeline time before backdating the animation.
+        // Otherwise the release would restart from the wrong visual position.
+        let timeline = anim::inverse_presence_ease(progress as f32);
         let duration_ms = anim::anim_config().workspace_ms;
-        let elapsed = std::time::Duration::from_millis((duration_ms as f64 * hi as f64) as u64);
+        let elapsed =
+            std::time::Duration::from_millis((duration_ms as f64 * timeline as f64) as u64);
         let now = Instant::now();
         out.workspace_motion = Some(WorkspaceSwitchMotion {
-            from, to, direction: direction as i32, duration_ms, start: now.checked_sub(elapsed).unwrap_or(now),
+            from,
+            to,
+            direction: direction as i32,
+            duration_ms,
+            start: now.checked_sub(elapsed).unwrap_or(now),
         });
     }
 
@@ -3033,9 +3178,10 @@ impl WindowManager {
     /// True while any output still has a live workspace switch animation.
     pub fn workspace_animations_going(&self) -> bool {
         let now = Instant::now();
-        self.outputs
-            .values()
-            .any(|out| out.workspace_motion.is_some_and(|motion| !motion.is_done(now)))
+        self.outputs.values().any(|out| {
+            out.workspace_motion
+                .is_some_and(|motion| !motion.is_done(now))
+        })
     }
 
     pub fn bump_surface_commit_seq(&mut self, id: WindowId) {
@@ -3061,7 +3207,11 @@ impl WindowManager {
         }
         if window.rect.width != rect.width || window.rect.height != rect.height {
             // force a size configure next apply_layout (width 0 sentinel)
-            window.rect = Rect { width: 0, height: 0, ..window.rect };
+            window.rect = Rect {
+                width: 0,
+                height: 0,
+                ..window.rect
+            };
         } else {
             window.rect = rect;
         }
@@ -3120,7 +3270,9 @@ impl WindowManager {
         // over panels like a cat on a warm keyboard).
         self.outputs.get(&output)?;
         let floating_rect = match mode {
-            m if m.placement == Placement::Floating => Some(self.floating_target(self.work_area_for_output(output))),
+            m if m.placement == Placement::Floating => {
+                Some(self.floating_target(self.work_area_for_output(output)))
+            }
             _ => None,
         };
         self.windows.insert(
@@ -3162,8 +3314,10 @@ impl WindowManager {
         self.workspaces.get_mut(&workspace)?.focused = Some(id);
         // One open stage only: a later mapped commit has the same id and
         // coalesces into this frame rather than shouting twice.
-        self.events
-            .queue(EventKind::WindowOpen, self.window_state_data(id, json!({"id": id})));
+        self.events.queue(
+            EventKind::WindowOpen,
+            self.window_state_data(id, json!({"id": id})),
+        );
         self.focus_window(id);
         self.arrange_output(output);
         Some(id)
@@ -3264,7 +3418,8 @@ impl WindowManager {
         if let Some(active) = self.focused_output_id()
             && Some(active) != before_output
         {
-            self.events.queue(EventKind::MonitorActive, json!({"id": active}));
+            self.events
+                .queue(EventKind::MonitorActive, json!({"id": active}));
         }
         true
     }
@@ -3355,22 +3510,23 @@ impl WindowManager {
                 // its previous position (Windows-like maximise/unmaximise).
                 let mut restored_mode = None;
                 if let Some(w) = self.windows.get_mut(&id)
-                    && let Some(saved) = w.saved_rect.take() {
-                        w.mode = w.mode.without_presentation();
-                        restored_mode = Some(w.mode.mode_name());
-                        w.maximize_motion = Some(MaximizeMotion {
-                            start: Instant::now(),
-                            maximizing: false,
-                            duration_ms: anim::anim_config().move_ms,
-                        });
-                        w.animate_target_rect(saved, Instant::now());
-                        // Deliberately leave `rect` at the maximized size: it is
-                        // the "already applied" marker apply_layout compares
-                        // against. Setting it here makes layout think the
-                        // restore is done, sends no configure, and the client
-                        // stays enormous inside a shrunken frame.
-                        // (BUG-2026-11-19T235000: the window kept its old suit.)
-                    }
+                    && let Some(saved) = w.saved_rect.take()
+                {
+                    w.mode = w.mode.without_presentation();
+                    restored_mode = Some(w.mode.mode_name());
+                    w.maximize_motion = Some(MaximizeMotion {
+                        start: Instant::now(),
+                        maximizing: false,
+                        duration_ms: anim::anim_config().move_ms,
+                    });
+                    w.animate_target_rect(saved, Instant::now());
+                    // Deliberately leave `rect` at the maximized size: it is
+                    // the "already applied" marker apply_layout compares
+                    // against. Setting it here makes layout think the
+                    // restore is done, sends no configure, and the client
+                    // stays enormous inside a shrunken frame.
+                    // (BUG-2026-11-19T235000: the window kept its old suit.)
+                }
                 // This branch mutates mode directly instead of going
                 // through set_mode, so it must queue the event itself:
                 // without it, event subscribers (smart-hide bar/dock)
@@ -3431,7 +3587,14 @@ impl WindowManager {
         // e15s02: minimize/restore are presence transitions, not instant
         // visibility flips. A slide, not a fade: the window drops below the
         // output and returns.
-        self.start_presence_slide(id, if minimized { Presence::Closing } else { Presence::Opening });
+        self.start_presence_slide(
+            id,
+            if minimized {
+                Presence::Closing
+            } else {
+                Presence::Opening
+            },
+        );
 
         if minimized && was_focused {
             // An invisible window must not keep the keyboard hostage.
@@ -3469,11 +3632,10 @@ impl WindowManager {
         // BUG-2026-11-24-DOCK-RESTORE: checking `mapped` here left the window
         // hidden forever after a dock click. `mapped` was living a double life
         // and the window paid the rent.
-        if was_minimized
-            && let Some(w) = self.windows.get_mut(&id) {
-                w.minimized = false;
+        if was_minimized && let Some(w) = self.windows.get_mut(&id) {
+            w.minimized = false;
             self.start_presence_slide(id, Presence::Opening);
-            }
+        }
 
         self.focus_window(id);
 
@@ -3687,7 +3849,10 @@ impl WindowManager {
         Some(Rect {
             x: base.x + self.outer as i32 + bp,
             y: base.y + self.outer as i32 + bp + tb_h,
-            width: base.width.saturating_sub(2 * self.outer).saturating_sub(2 * self.border_size),
+            width: base
+                .width
+                .saturating_sub(2 * self.outer)
+                .saturating_sub(2 * self.border_size),
             height: base
                 .height
                 .saturating_sub(2 * self.outer)
@@ -3839,19 +4004,27 @@ impl WindowManager {
         let Some(workspace) = self.workspaces.get(&output_state.active_workspace).cloned() else {
             return;
         };
-        let maximized = workspace
+        let fullscreen = workspace
             .windows
             .iter()
             .filter_map(|id| self.windows.get(id))
-            .find(|window| matches!(window.mode.presentation, Presentation::Fullscreen | Presentation::Maximized));
-        if let Some(window) = maximized {
+            .find(|window| window.mode.presentation == Presentation::Fullscreen)
+            .map(|window| window.id);
+        let maximized: Vec<_> = workspace
+            .windows
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .filter(|window| window.mode.presentation == Presentation::Maximized)
+            .map(|window| window.id)
+            .collect();
+        if fullscreen.is_some() || !maximized.is_empty() {
             // Fullscreen takes the entire output. A maximized window depends
             // on the configured maximize mode: `Edge` ignores outer/inner gaps
             // and this window's border and fills the work area edge-to-edge;
             // `Default` keeps the normal decoration rules (gap + border), the
             // same geometry it had before the edge mode existed. The titlebar
             // still occupies the top strip inside the work area either way.
-            let rect = if window.mode.presentation == Presentation::Fullscreen {
+            let rect = if fullscreen.is_some() {
                 output_state.geometry
             } else {
                 let base = self.work_area_for_output(output);
@@ -3881,14 +4054,25 @@ impl WindowManager {
                     }
                 }
             };
-            self.set_target_rect(window.id, rect);
+            if let Some(id) = fullscreen {
+                self.set_target_rect(id, rect);
+            } else {
+                for id in maximized {
+                    self.set_target_rect(id, rect);
+                }
+            }
             return;
         }
         let tiled: Vec<_> = workspace
             .windows
             .iter()
             .filter_map(|id| self.windows.get(id))
-            .filter(|window| window.mapped && !window.minimized && window.mode.placement == Placement::Tiled && window.mode.presentation == Presentation::Normal)
+            .filter(|window| {
+                window.mapped
+                    && !window.minimized
+                    && window.mode.placement == Placement::Tiled
+                    && window.mode.presentation == Presentation::Normal
+            })
             .map(|window| window.id)
             .collect();
 
@@ -3909,7 +4093,10 @@ impl WindowManager {
         let inner = Rect {
             x: base.x + outer as i32 + bp,
             y: base.y + outer as i32 + bp + tb_h,
-            width: base.width.saturating_sub(2 * outer).saturating_sub(2 * bp as u32),
+            width: base
+                .width
+                .saturating_sub(2 * outer)
+                .saturating_sub(2 * bp as u32),
             height: base
                 .height
                 .saturating_sub(2 * outer)
@@ -3990,7 +4177,8 @@ impl WindowManager {
                             let heights = if output_state.splits.stack_weights.is_empty() {
                                 // Keep the pre-e10 integer-division layout byte-for-byte:
                                 // it drops the remainder instead of handing it out.
-                                let cell_h = (inner.height as i32 - gap_v * (stack.len() - 1) as i32)
+                                let cell_h = (inner.height as i32
+                                    - gap_v * (stack.len() - 1) as i32)
                                     / stack.len() as i32;
                                 vec![cell_h as u32; stack.len()]
                             } else {
@@ -4061,7 +4249,8 @@ impl WindowManager {
                             // titlebar inset already lives inside inner.y).
                             let gap_h = inner_gap as i32;
                             let widths = if output_state.splits.stack_weights.is_empty() {
-                                let cell_w = (inner.width as i32 - gap_h * (stack.len() - 1) as i32)
+                                let cell_w = (inner.width as i32
+                                    - gap_h * (stack.len() - 1) as i32)
                                     / stack.len() as i32;
                                 vec![cell_w as u32; stack.len()]
                             } else {
@@ -4143,7 +4332,9 @@ impl WindowManager {
                     }
                     let axis_override = preselect.take();
                     tree = Some(match tree {
-                        Some(existing) => existing.insert_with_axis(*id, focused, share, &rects, axis_override),
+                        Some(existing) => {
+                            existing.insert_with_axis(*id, focused, share, &rects, axis_override)
+                        }
                         None => DwindleTree::Leaf(*id),
                     });
                 }
@@ -4313,7 +4504,9 @@ impl WindowManager {
                         Direction::Up => (bottom, cur_right.min(right) - current.x.max(rect.x)),
                         Direction::Down => (-rect.y, cur_right.min(right) - current.x.max(rect.x)),
                         Direction::Left => (right, cur_bottom.min(bottom) - current.y.max(rect.y)),
-                        Direction::Right => (-rect.x, cur_bottom.min(bottom) - current.y.max(rect.y)),
+                        Direction::Right => {
+                            (-rect.x, cur_bottom.min(bottom) - current.y.max(rect.y))
+                        }
                     };
                     let better = match wrapped {
                         None => true,
@@ -4418,12 +4611,7 @@ impl WindowManager {
         // are the only ones skipped.
         let windows: Vec<WindowId> = candidates
             .into_iter()
-            .filter(|id| {
-                self.windows
-                    .get(id)
-                    .map(|w| w.mapped)
-                    .unwrap_or(false)
-            })
+            .filter(|id| self.windows.get(id).map(|w| w.mapped).unwrap_or(false))
             .collect();
         if windows.is_empty() {
             return false;
@@ -4514,7 +4702,11 @@ pub fn maximized_decoration(
     if !maximized || mode == MaximizeMode::Default {
         return (border_size, corner_radius);
     }
-    let scale = if bottom_scale.is_finite() { bottom_scale.clamp(0.0, 1.0) } else { 0.0 };
+    let scale = if bottom_scale.is_finite() {
+        bottom_scale.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let radius = (corner_radius as f32 * scale).round() as u32;
     (0, radius.min(corner_radius))
 }
@@ -4547,11 +4739,25 @@ pub fn dwindle_walk(
 ) {
     match tree {
         DwindleTree::Leaf(id) => out.push((*id, rect)),
-        DwindleTree::Split { axis, share, first, second } => match axis {
+        DwindleTree::Split {
+            axis,
+            share,
+            first,
+            second,
+        } => match axis {
             SplitAxis::Vertical => {
                 let available = rect.width.saturating_sub(gap_vertical);
                 let first_w = ((available as f64 * share).floor() as u64) as u32;
-                dwindle_walk(first, Rect { width: first_w, ..rect }, gap_vertical, gap_horizontal, out);
+                dwindle_walk(
+                    first,
+                    Rect {
+                        width: first_w,
+                        ..rect
+                    },
+                    gap_vertical,
+                    gap_horizontal,
+                    out,
+                );
                 dwindle_walk(
                     second,
                     Rect {
@@ -4567,7 +4773,16 @@ pub fn dwindle_walk(
             SplitAxis::Horizontal => {
                 let available = rect.height.saturating_sub(gap_horizontal);
                 let first_h = ((available as f64 * share).floor() as u64) as u32;
-                dwindle_walk(first, Rect { height: first_h, ..rect }, gap_vertical, gap_horizontal, out);
+                dwindle_walk(
+                    first,
+                    Rect {
+                        height: first_h,
+                        ..rect
+                    },
+                    gap_vertical,
+                    gap_horizontal,
+                    out,
+                );
                 dwindle_walk(
                     second,
                     Rect {
@@ -4609,17 +4824,13 @@ pub fn equal_split(
     let gap_v = gap + titlebar_height;
     // Empty or stale weight vectors fall back to the original integer split,
     // so an unchanged session keeps the exact pre-e10 geometry.
-    let axis_sizes = |total: u32, count: usize, axis_gap: u32, weights: Option<&[f64]>| {
-        match weights {
+    let axis_sizes =
+        |total: u32, count: usize, axis_gap: u32, weights: Option<&[f64]>| match weights {
             Some(w) if w.len() >= count && !w.is_empty() => {
                 weighted_split(total, axis_gap, &w[..count], MIN_SPLIT_SHARE)
             }
-            _ => vec![
-                total.saturating_sub(axis_gap * (count - 1) as u32) / count as u32;
-                count
-            ],
-        }
-    };
+            _ => vec![total.saturating_sub(axis_gap * (count - 1) as u32) / count as u32; count],
+        };
     let col_sizes = axis_sizes(rect.width, best_cols, gap, col_weights);
     let row_sizes = axis_sizes(rect.height, best_rows, gap_v, row_weights);
     for (i, &id) in window_ids.iter().enumerate() {
@@ -4649,10 +4860,18 @@ pub fn equal_split(
 
 #[cfg(test)]
 mod tests {
-    use super::{maximized_decoration, Direction, DwindleTree, MasterOrientation, MaximizeMode, Rect, TilingLayout, WindowId, WindowManager, WindowRule, equal_split, titlebar_button_at_point, titlebar_buttons, TitlebarButton, ClientMode, Placement, Presentation, size_action, SizeAction, fill_scale, client_size, MAX_SIZE_RESENDS, SIZE_RESEND_INTERVAL, ResizeEdge, resize_edge_at, resize_rect, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, TilingSplits, clamp_master_ratio, clamp_point_to_bounds, normalize_weights, MIN_SPLIT_SHARE, weighted_split, SplitAxis, TilingSplitEdge, tiling_split_edge_at, FocusCycleScope};
-    use std::collections::BTreeMap;
+    use super::{
+        ClientMode, Direction, DwindleTree, FocusCycleScope, MAX_SIZE_RESENDS, MIN_SPLIT_SHARE,
+        MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MasterOrientation, MaximizeMode, Placement,
+        Presentation, Rect, ResizeEdge, SIZE_RESEND_INTERVAL, SizeAction, SplitAxis, TilingLayout,
+        TilingSplitEdge, TilingSplits, TitlebarButton, WindowId, WindowManager, WindowRule,
+        clamp_master_ratio, clamp_point_to_bounds, client_size, equal_split, fill_scale,
+        maximized_decoration, normalize_weights, resize_edge_at, resize_rect, size_action,
+        tiling_split_edge_at, titlebar_button_at_point, titlebar_buttons, weighted_split,
+    };
     use crate::control::EventKind;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
     use std::time::Duration;
 
     // e10s02t1: splits live on the output so they survive re-arrangement.
@@ -4673,19 +4892,37 @@ mod tests {
     // available space — no drifting one-pixel gaps after repeated drags.
     #[test]
     fn weighted_split_allocates_equal_skewed_and_clamped() {
-        assert_eq!(weighted_split(1000, 0, &[1.0, 1.0, 1.0], MIN_SPLIT_SHARE), vec![334, 333, 333]);
-        assert_eq!(weighted_split(1000, 10, &[1.0, 1.0], MIN_SPLIT_SHARE), vec![495, 495]);
-        assert_eq!(weighted_split(1000, 0, &[3.0, 1.0], MIN_SPLIT_SHARE), vec![750, 250]);
+        assert_eq!(
+            weighted_split(1000, 0, &[1.0, 1.0, 1.0], MIN_SPLIT_SHARE),
+            vec![334, 333, 333]
+        );
+        assert_eq!(
+            weighted_split(1000, 10, &[1.0, 1.0], MIN_SPLIT_SHARE),
+            vec![495, 495]
+        );
+        assert_eq!(
+            weighted_split(1000, 0, &[3.0, 1.0], MIN_SPLIT_SHARE),
+            vec![750, 250]
+        );
         // A zero weight is lifted to the floor instead of collapsing a cell.
-        assert_eq!(weighted_split(1000, 0, &[1000.0, 0.0], MIN_SPLIT_SHARE), vec![850, 150]);
+        assert_eq!(
+            weighted_split(1000, 0, &[1000.0, 0.0], MIN_SPLIT_SHARE),
+            vec![850, 150]
+        );
     }
 
     #[test]
     fn weighted_split_handles_degenerate_inputs() {
         assert!(weighted_split(1000, 0, &[], MIN_SPLIT_SHARE).is_empty());
-        assert_eq!(weighted_split(0, 0, &[1.0, 1.0], MIN_SPLIT_SHARE), vec![0, 0]);
+        assert_eq!(
+            weighted_split(0, 0, &[1.0, 1.0], MIN_SPLIT_SHARE),
+            vec![0, 0]
+        );
         // Gaps larger than the total must not underflow into a huge u32.
-        assert_eq!(weighted_split(5, 10, &[1.0, 1.0], MIN_SPLIT_SHARE), vec![0, 0]);
+        assert_eq!(
+            weighted_split(5, 10, &[1.0, 1.0], MIN_SPLIT_SHARE),
+            vec![0, 0]
+        );
         let parts = weighted_split(100, 0, &[f64::NAN, 1.0], MIN_SPLIT_SHARE);
         assert_eq!(parts.len(), 2);
         assert_eq!(parts.iter().sum::<u32>(), 100);
@@ -4705,7 +4942,10 @@ mod tests {
         assert_eq!(w.len(), 4);
         assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-9);
         assert!(w.iter().all(|v| *v >= 0.0));
-        assert!(w[1] > w[0], "explicit small weight must still shrink its cell");
+        assert!(
+            w[1] > w[0],
+            "explicit small weight must still shrink its cell"
+        );
 
         // A zero/NaN weight gets the floor, not a zero-width cell.
         let w = normalize_weights(&[0.0, f64::NAN, 1.0], 3, MIN_SPLIT_SHARE);
@@ -4726,25 +4966,66 @@ mod tests {
     // otherwise grabbing the titlebar would silently resize the window.
     #[test]
     fn resize_edge_at_maps_frame_edges_corners_and_padding() {
-        let frame = Rect { x: 100, y: 50, width: 200, height: 100 };
+        let frame = Rect {
+            x: 100,
+            y: 50,
+            width: 200,
+            height: 100,
+        };
         let pad = 6;
         let (mx, my) = (200.0, 100.0);
 
-        assert_eq!(resize_edge_at(frame, (mx, 50.0), pad), Some(ResizeEdge::North));
-        assert_eq!(resize_edge_at(frame, (mx, 150.0), pad), Some(ResizeEdge::South));
-        assert_eq!(resize_edge_at(frame, (100.0, my), pad), Some(ResizeEdge::West));
-        assert_eq!(resize_edge_at(frame, (300.0, my), pad), Some(ResizeEdge::East));
+        assert_eq!(
+            resize_edge_at(frame, (mx, 50.0), pad),
+            Some(ResizeEdge::North)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (mx, 150.0), pad),
+            Some(ResizeEdge::South)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (100.0, my), pad),
+            Some(ResizeEdge::West)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (300.0, my), pad),
+            Some(ResizeEdge::East)
+        );
 
-        assert_eq!(resize_edge_at(frame, (100.0, 50.0), pad), Some(ResizeEdge::NorthWest));
-        assert_eq!(resize_edge_at(frame, (300.0, 50.0), pad), Some(ResizeEdge::NorthEast));
-        assert_eq!(resize_edge_at(frame, (100.0, 150.0), pad), Some(ResizeEdge::SouthWest));
-        assert_eq!(resize_edge_at(frame, (300.0, 150.0), pad), Some(ResizeEdge::SouthEast));
+        assert_eq!(
+            resize_edge_at(frame, (100.0, 50.0), pad),
+            Some(ResizeEdge::NorthWest)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (300.0, 50.0), pad),
+            Some(ResizeEdge::NorthEast)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (100.0, 150.0), pad),
+            Some(ResizeEdge::SouthWest)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (300.0, 150.0), pad),
+            Some(ResizeEdge::SouthEast)
+        );
 
         // Invisible grab zone outside the frame.
-        assert_eq!(resize_edge_at(frame, (96.0, my), pad), Some(ResizeEdge::West));
-        assert_eq!(resize_edge_at(frame, (304.0, my), pad), Some(ResizeEdge::East));
-        assert_eq!(resize_edge_at(frame, (mx, 46.0), pad), Some(ResizeEdge::North));
-        assert_eq!(resize_edge_at(frame, (mx, 154.0), pad), Some(ResizeEdge::South));
+        assert_eq!(
+            resize_edge_at(frame, (96.0, my), pad),
+            Some(ResizeEdge::West)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (304.0, my), pad),
+            Some(ResizeEdge::East)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (mx, 46.0), pad),
+            Some(ResizeEdge::North)
+        );
+        assert_eq!(
+            resize_edge_at(frame, (mx, 154.0), pad),
+            Some(ResizeEdge::South)
+        );
 
         // Free titlebar / client area and beyond the grab zone: no handle.
         assert_eq!(resize_edge_at(frame, (mx, 65.0), pad), None);
@@ -4761,51 +5042,140 @@ mod tests {
         let dec = super::DecorationConfig::standard();
         assert_eq!(dec.min_window_width, MIN_WINDOW_WIDTH);
         assert_eq!(dec.min_window_height, MIN_WINDOW_HEIGHT);
-        assert_eq!(super::DecorationConfig::default().min_window_width, MIN_WINDOW_WIDTH);
-        assert_eq!(super::DecorationConfig::default().min_window_height, MIN_WINDOW_HEIGHT);
+        assert_eq!(
+            super::DecorationConfig::default().min_window_width,
+            MIN_WINDOW_WIDTH
+        );
+        assert_eq!(
+            super::DecorationConfig::default().min_window_height,
+            MIN_WINDOW_HEIGHT
+        );
     }
 
     // e10s01t2: left/top drags move the origin while the opposite edge stays
     // pinned. Clamps must survive huge deltas without u32 underflow.
     #[test]
     fn resize_rect_moves_grabbed_edge_and_clamps() {
-        let r = Rect { x: 100, y: 200, width: 300, height: 200 };
+        let r = Rect {
+            x: 100,
+            y: 200,
+            width: 300,
+            height: 200,
+        };
         let min = (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
         let max = (1000, 800);
 
-        assert_eq!(resize_rect(r, ResizeEdge::East, 40.0, 999.0, min, max),
-                   Rect { x: 100, y: 200, width: 340, height: 200 });
-        assert_eq!(resize_rect(r, ResizeEdge::South, 999.0, 30.0, min, max),
-                   Rect { x: 100, y: 200, width: 300, height: 230 });
+        assert_eq!(
+            resize_rect(r, ResizeEdge::East, 40.0, 999.0, min, max),
+            Rect {
+                x: 100,
+                y: 200,
+                width: 340,
+                height: 200
+            }
+        );
+        assert_eq!(
+            resize_rect(r, ResizeEdge::South, 999.0, 30.0, min, max),
+            Rect {
+                x: 100,
+                y: 200,
+                width: 300,
+                height: 230
+            }
+        );
 
-        assert_eq!(resize_rect(r, ResizeEdge::West, -40.0, 0.0, min, max),
-                   Rect { x: 60, y: 200, width: 340, height: 200 });
-        assert_eq!(resize_rect(r, ResizeEdge::North, 0.0, -30.0, min, max),
-                   Rect { x: 100, y: 170, width: 300, height: 230 });
-        assert_eq!(resize_rect(r, ResizeEdge::NorthWest, -40.0, -30.0, min, max),
-                   Rect { x: 60, y: 170, width: 340, height: 230 });
+        assert_eq!(
+            resize_rect(r, ResizeEdge::West, -40.0, 0.0, min, max),
+            Rect {
+                x: 60,
+                y: 200,
+                width: 340,
+                height: 200
+            }
+        );
+        assert_eq!(
+            resize_rect(r, ResizeEdge::North, 0.0, -30.0, min, max),
+            Rect {
+                x: 100,
+                y: 170,
+                width: 300,
+                height: 230
+            }
+        );
+        assert_eq!(
+            resize_rect(r, ResizeEdge::NorthWest, -40.0, -30.0, min, max),
+            Rect {
+                x: 60,
+                y: 170,
+                width: 340,
+                height: 230
+            }
+        );
 
         // Shrink clamps keep the right/bottom edges pinned.
-        assert_eq!(resize_rect(r, ResizeEdge::West, 10_000.0, 0.0, min, max),
-                   Rect { x: 200, y: 200, width: 200, height: 200 });
-        assert_eq!(resize_rect(r, ResizeEdge::North, 0.0, 10_000.0, min, max),
-                   Rect { x: 100, y: 250, width: 300, height: 150 });
+        assert_eq!(
+            resize_rect(r, ResizeEdge::West, 10_000.0, 0.0, min, max),
+            Rect {
+                x: 200,
+                y: 200,
+                width: 200,
+                height: 200
+            }
+        );
+        assert_eq!(
+            resize_rect(r, ResizeEdge::North, 0.0, 10_000.0, min, max),
+            Rect {
+                x: 100,
+                y: 250,
+                width: 300,
+                height: 150
+            }
+        );
 
         // Grow clamps.
-        assert_eq!(resize_rect(r, ResizeEdge::East, 10_000.0, 0.0, min, max),
-                   Rect { x: 100, y: 200, width: 1000, height: 200 });
-        assert_eq!(resize_rect(r, ResizeEdge::South, 0.0, 10_000.0, min, max),
-                   Rect { x: 100, y: 200, width: 300, height: 800 });
+        assert_eq!(
+            resize_rect(r, ResizeEdge::East, 10_000.0, 0.0, min, max),
+            Rect {
+                x: 100,
+                y: 200,
+                width: 1000,
+                height: 200
+            }
+        );
+        assert_eq!(
+            resize_rect(r, ResizeEdge::South, 0.0, 10_000.0, min, max),
+            Rect {
+                x: 100,
+                y: 200,
+                width: 300,
+                height: 800
+            }
+        );
 
         // Tiny original, huge negative delta: min wins, no u32 underflow.
-        let tiny = Rect { x: 0, y: 0, width: 1, height: 1 };
+        let tiny = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
         // Dragging west/north inward (positive delta) yields a negative
         // intermediate width — the min clamp must catch it before the u32 cast.
-        assert_eq!(resize_rect(tiny, ResizeEdge::NorthWest, 10_000.0, 10_000.0, min, max),
-                   Rect { x: -199, y: -149, width: 200, height: 150 });
+        assert_eq!(
+            resize_rect(tiny, ResizeEdge::NorthWest, 10_000.0, 10_000.0, min, max),
+            Rect {
+                x: -199,
+                y: -149,
+                width: 200,
+                height: 150
+            }
+        );
 
         // Fractional deltas land on whole pixels.
-        assert_eq!(resize_rect(r, ResizeEdge::East, 10.6, 0.0, min, max).width, 311);
+        assert_eq!(
+            resize_rect(r, ResizeEdge::East, 10.6, 0.0, min, max).width,
+            311
+        );
     }
 
     fn window_events(manager: &WindowManager) -> Vec<(EventKind, Value)> {
@@ -4825,8 +5195,14 @@ mod tests {
         assert_eq!(
             window_events(&manager),
             vec![
-                (EventKind::WindowOpen, json!({"id": id, "focused": false, "mapped": true, "maximized": false, "fullscreen": false})),
-                (EventKind::WindowActive, json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
+                (
+                    EventKind::WindowOpen,
+                    json!({"id": id, "focused": false, "mapped": true, "maximized": false, "fullscreen": false})
+                ),
+                (
+                    EventKind::WindowActive,
+                    json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+                ),
             ]
         );
     }
@@ -4839,7 +5215,10 @@ mod tests {
         assert!(manager.remove_window(id).is_some());
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowClose, json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
+            vec![(
+                EventKind::WindowClose,
+                json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+            )]
         );
     }
 
@@ -4852,7 +5231,10 @@ mod tests {
         assert!(manager.focus_window(first));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowActive, json!({"id": first, "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
+            vec![(
+                EventKind::WindowActive,
+                json!({"id": first, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+            )]
         );
         assert!(second != first, "two windows must have distinct ids");
         let _ = manager.events.flush();
@@ -4869,8 +5251,14 @@ mod tests {
         assert_eq!(
             window_events(&manager),
             vec![
-                (EventKind::WindowTitle, json!({"id": id, "title": "new", "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
-                (EventKind::WindowClass, json!({"id": id, "class": "firefox", "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
+                (
+                    EventKind::WindowTitle,
+                    json!({"id": id, "title": "new", "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+                ),
+                (
+                    EventKind::WindowClass,
+                    json!({"id": id, "class": "firefox", "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+                ),
             ]
         );
         let _ = manager.events.flush();
@@ -4889,7 +5277,10 @@ mod tests {
         assert!(manager.set_mode(id, ClientMode::fullscreen()));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowMode, json!({"id": id, "mode": "fullscreen", "focused": true, "mapped": true, "maximized": false, "fullscreen": true}))]
+            vec![(
+                EventKind::WindowMode,
+                json!({"id": id, "mode": "fullscreen", "focused": true, "mapped": true, "maximized": false, "fullscreen": true})
+            )]
         );
         let _ = manager.events.flush();
         assert!(manager.set_mode(id, ClientMode::fullscreen()));
@@ -4904,15 +5295,24 @@ mod tests {
         assert!(manager.toggle_minimize(id));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowMode, json!({"id": id, "mode": "minimized", "focused": false, "mapped": false, "maximized": false, "fullscreen": false}))]
+            vec![(
+                EventKind::WindowMode,
+                json!({"id": id, "mode": "minimized", "focused": false, "mapped": false, "maximized": false, "fullscreen": false})
+            )]
         );
         let _ = manager.events.flush();
         assert!(manager.toggle_minimize(id));
         assert_eq!(
             window_events(&manager),
             vec![
-                (EventKind::WindowActive, json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
-                (EventKind::WindowMode, json!({"id": id, "mode": "normal", "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))
+                (
+                    EventKind::WindowActive,
+                    json!({"id": id, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+                ),
+                (
+                    EventKind::WindowMode,
+                    json!({"id": id, "mode": "normal", "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+                )
             ]
         );
     }
@@ -4926,7 +5326,10 @@ mod tests {
         assert!(manager.move_window_to_workspace(id, 2));
         assert_eq!(
             window_events(&manager),
-            vec![(EventKind::WindowWorkspace, json!({"id": id, "workspace": 2, "focused": true, "mapped": true, "maximized": false, "fullscreen": false}))]
+            vec![(
+                EventKind::WindowWorkspace,
+                json!({"id": id, "workspace": 2, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+            )]
         );
     }
 
@@ -4952,17 +5355,33 @@ mod tests {
         let mut manager = WindowManager::new();
         let first = manager.add_output(
             "eDP-1",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let second = manager.add_output(
             "HDMI-A-1",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         assert_eq!(
             output_events(&manager),
             vec![
-                (EventKind::MonitorAdded, json!({"id": first, "name": "eDP-1"})),
-                (EventKind::MonitorAdded, json!({"id": second, "name": "HDMI-A-1"})),
+                (
+                    EventKind::MonitorAdded,
+                    json!({"id": first, "name": "eDP-1"})
+                ),
+                (
+                    EventKind::MonitorAdded,
+                    json!({"id": second, "name": "HDMI-A-1"})
+                ),
             ]
         );
     }
@@ -4983,11 +5402,21 @@ mod tests {
         let mut manager = WindowManager::new();
         let first = manager.add_output(
             "eDP-1",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let second = manager.add_output(
             "HDMI-A-1",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         let _ = manager.events.flush();
 
@@ -4998,7 +5427,10 @@ mod tests {
         );
         let _ = manager.events.flush();
         manager.set_pointer_output(Some(second));
-        assert!(output_events(&manager).is_empty(), "same output is not a change");
+        assert!(
+            output_events(&manager).is_empty(),
+            "same output is not a change"
+        );
 
         let _ = manager.events.flush();
         manager.set_pointer_output(None);
@@ -5014,11 +5446,21 @@ mod tests {
         let mut manager = WindowManager::new();
         let first = manager.add_output(
             "eDP-1",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let second = manager.add_output(
             "HDMI-A-1",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         let first_window = manager.add_window(first, "a", "one").unwrap();
         let second_window = manager.add_window(second, "b", "two").unwrap();
@@ -5030,7 +5472,10 @@ mod tests {
         assert_eq!(
             output_events(&manager),
             vec![
-                (EventKind::WindowActive, json!({"id": second_window, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})),
+                (
+                    EventKind::WindowActive,
+                    json!({"id": second_window, "focused": true, "mapped": true, "maximized": false, "fullscreen": false})
+                ),
                 (EventKind::MonitorActive, json!({"id": second})),
             ]
         );
@@ -5040,7 +5485,12 @@ mod tests {
     fn output_events_geometry_change_queues_monitor_layout() {
         let (mut manager, output) = manager();
         let _ = manager.events.flush();
-        let moved = Rect { x: 1920, y: 0, width: 1920, height: 1080 };
+        let moved = Rect {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         assert!(manager.set_output_geometry(output, moved));
         assert_eq!(
             output_events(&manager),
@@ -5088,7 +5538,15 @@ mod tests {
         let (mut manager, _output) = manager();
         let _ = manager.events.flush();
         manager.set_pointer_output(Some(999));
-        assert!(!manager.set_output_geometry(999, Rect { x: 0, y: 0, width: 1, height: 1 }));
+        assert!(!manager.set_output_geometry(
+            999,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1
+            }
+        ));
         assert!(!manager.remove_output(999));
         assert!(output_events(&manager).is_empty());
     }
@@ -5171,7 +5629,12 @@ mod tests {
     // chosen grid. Empty weights keep the old integer-division geometry.
     #[test]
     fn equal_split_skewed_weights_shift_grid_cells() {
-        let rect = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         let mut cols = Vec::new();
         equal_split(&mut cols, &[1, 2], rect, 0, 0, Some(&[3.0, 1.0]), None);
         assert_eq!(cols[0].1.width, 1440);
@@ -5179,7 +5642,12 @@ mod tests {
         assert_eq!(cols[1].1.width, 480);
 
         // A tall rect makes the grid 2 rows x 1 column, so row weights apply.
-        let tall = Rect { x: 0, y: 0, width: 540, height: 1080 };
+        let tall = Rect {
+            x: 0,
+            y: 0,
+            width: 540,
+            height: 1080,
+        };
         let mut rows = Vec::new();
         equal_split(&mut rows, &[1, 2], tall, 0, 30, None, Some(&[1.0, 3.0]));
         assert_eq!(rows[0].1.height, 263);
@@ -5191,9 +5659,33 @@ mod tests {
     // helper serves Master and Equal layouts without duplicating geometry.
     #[test]
     fn tiling_split_edge_detects_internal_boundaries_only() {
-        let master = (1, Rect { x: 2, y: 2, width: 1149, height: 1076 });
-        let top = (2, Rect { x: 1151, y: 2, width: 767, height: 538 });
-        let bottom = (3, Rect { x: 1151, y: 540, width: 767, height: 538 });
+        let master = (
+            1,
+            Rect {
+                x: 2,
+                y: 2,
+                width: 1149,
+                height: 1076,
+            },
+        );
+        let top = (
+            2,
+            Rect {
+                x: 1151,
+                y: 2,
+                width: 767,
+                height: 538,
+            },
+        );
+        let bottom = (
+            3,
+            Rect {
+                x: 1151,
+                y: 540,
+                width: 767,
+                height: 538,
+            },
+        );
         let rects = [master, top, bottom];
 
         let vertical = tiling_split_edge_at(&rects, (1151.0, 300.0), 6.0).unwrap();
@@ -5218,14 +5710,22 @@ mod tests {
         let top = manager.add_window(output, "kitty", "top").unwrap();
         let bottom = manager.add_window(output, "kitty", "bottom").unwrap();
 
-        let vertical = TilingSplitEdge { axis: SplitAxis::Vertical, first: master, second: top };
+        let vertical = TilingSplitEdge {
+            axis: SplitAxis::Vertical,
+            first: master,
+            second: top,
+        };
         manager.adjust_split(output, vertical, 100.0);
         assert!(manager.window(master).unwrap().target_rect.width > 1149);
         manager.adjust_split(output, vertical, 10000.0);
         assert_eq!(manager.window(master).unwrap().target_rect.width, 1628);
         assert!(manager.window(top).unwrap().target_rect.width >= 287);
 
-        let horizontal = TilingSplitEdge { axis: SplitAxis::Horizontal, first: top, second: bottom };
+        let horizontal = TilingSplitEdge {
+            axis: SplitAxis::Horizontal,
+            first: top,
+            second: bottom,
+        };
         manager.adjust_split(output, horizontal, 50.0);
         assert!(manager.window(top).unwrap().target_rect.height > 538);
         assert!(manager.window(bottom).unwrap().target_rect.height < 538);
@@ -5235,9 +5735,16 @@ mod tests {
         manager.set_tiling_layout(TilingLayout::Equal);
         let left = manager.add_window(output, "kitty", "left").unwrap();
         let right = manager.add_window(output, "kitty", "right").unwrap();
-        let grid = TilingSplitEdge { axis: SplitAxis::Vertical, first: left, second: right };
+        let grid = TilingSplitEdge {
+            axis: SplitAxis::Vertical,
+            first: left,
+            second: right,
+        };
         manager.adjust_split(output, grid, 100.0);
-        assert!(manager.window(left).unwrap().target_rect.width > manager.window(right).unwrap().target_rect.width);
+        assert!(
+            manager.window(left).unwrap().target_rect.width
+                > manager.window(right).unwrap().target_rect.width
+        );
     }
 
     // e32s01t3: split drags follow the orientation — the master boundary is
@@ -5251,13 +5758,21 @@ mod tests {
         manager.set_master_orientation_on(output, MasterOrientation::Top);
         let before = manager.window(master).unwrap().target_rect.height;
 
-        let boundary = TilingSplitEdge { axis: SplitAxis::Horizontal, first: master, second: s1 };
+        let boundary = TilingSplitEdge {
+            axis: SplitAxis::Horizontal,
+            first: master,
+            second: s1,
+        };
         assert!(manager.adjust_split(output, boundary, 100.0));
         assert!(manager.window(master).unwrap().target_rect.height > before);
 
         // Stack neighbours sit side by side now: drag shifts their widths.
         let w1 = manager.window(s1).unwrap().target_rect.width;
-        let stack_edge = TilingSplitEdge { axis: SplitAxis::Vertical, first: s1, second: s2 };
+        let stack_edge = TilingSplitEdge {
+            axis: SplitAxis::Vertical,
+            first: s1,
+            second: s2,
+        };
         assert!(manager.adjust_split(output, stack_edge, 100.0));
         assert!(manager.window(s1).unwrap().target_rect.width > w1);
     }
@@ -5268,8 +5783,24 @@ mod tests {
     #[test]
     fn dwindle_tree_insert_splits_focused_leaf_by_aspect() {
         let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
-            (1, Rect { x: 0, y: 0, width: 1000, height: 500 }), // wide -> vertical split
-            (2, Rect { x: 0, y: 0, width: 500, height: 1000 }), // tall -> horizontal split
+            (
+                1,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1000,
+                    height: 500,
+                },
+            ), // wide -> vertical split
+            (
+                2,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 500,
+                    height: 1000,
+                },
+            ), // tall -> horizontal split
         ]);
         let tree = DwindleTree::Leaf(1).insert(2, Some(1), 0.5, &rects);
         assert_eq!(tree.leaves(), vec![1, 2]);
@@ -5292,8 +5823,24 @@ mod tests {
     #[test]
     fn dwindle_tree_remove_promotes_sibling_subtree() {
         let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
-            (1, Rect { x: 0, y: 0, width: 1000, height: 500 }),
-            (2, Rect { x: 0, y: 0, width: 500, height: 500 }),
+            (
+                1,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1000,
+                    height: 500,
+                },
+            ),
+            (
+                2,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 500,
+                    height: 500,
+                },
+            ),
         ]);
         let tree = DwindleTree::Leaf(1)
             .insert(2, Some(1), 0.5, &rects)
@@ -5309,9 +5856,15 @@ mod tests {
 
     #[test]
     fn dwindle_tree_insert_falls_back_to_last_leaf() {
-        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
-            (7, Rect { x: 0, y: 0, width: 800, height: 400 }),
-        ]);
+        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([(
+            7,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 400,
+            },
+        )]);
         // Focused id not in tree (focus in transit) -> split the last leaf.
         let tree = DwindleTree::Leaf(7).insert(8, Some(999), 0.5, &rects);
         assert_eq!(tree.leaves(), vec![7, 8]);
@@ -5369,14 +5922,39 @@ mod tests {
     #[test]
     fn layout_actions_tree_ops_hit_immediate_parent_only() {
         let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
-            (1, Rect { x: 0, y: 0, width: 1000, height: 500 }),
-            (2, Rect { x: 0, y: 0, width: 500, height: 1000 }),
-            (3, Rect { x: 0, y: 0, width: 500, height: 1000 }),
+            (
+                1,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1000,
+                    height: 500,
+                },
+            ),
+            (
+                2,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 500,
+                    height: 1000,
+                },
+            ),
+            (
+                3,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 500,
+                    height: 1000,
+                },
+            ),
         ]);
         // Tree: V[1, H[2, 3]] — leaf 3's parent is the inner H split.
-        let mut tree = DwindleTree::Leaf(1)
-            .insert(2, Some(1), 0.5, &rects)
-            .insert(3, Some(2), 0.5, &rects);
+        let mut tree =
+            DwindleTree::Leaf(1)
+                .insert(2, Some(1), 0.5, &rects)
+                .insert(3, Some(2), 0.5, &rects);
         assert!(tree.toggle_split(3));
         match &tree {
             DwindleTree::Split { axis, second, .. } => {
@@ -5419,7 +5997,10 @@ mod tests {
         let r1 = manager.window(first).unwrap().target_rect;
         let r2 = manager.window(second).unwrap().target_rect;
         assert_eq!(r1.width, r2.width);
-        assert!(r2.y > r1.y, "second window moved below first after togglesplit");
+        assert!(
+            r2.y > r1.y,
+            "second window moved below first after togglesplit"
+        );
         assert!(manager.swap_focused_split());
         let r2 = manager.window(second).unwrap().target_rect;
         assert_eq!(r2.y, 2, "swapsplit moved focused window to the first slot");
@@ -5445,7 +6026,10 @@ mod tests {
             MasterOrientation::Left,
         ] {
             assert!(manager.cycle_master_orientation(1));
-            assert_eq!(manager.outputs.get(&output).unwrap().master_orientation, expected);
+            assert_eq!(
+                manager.outputs.get(&output).unwrap().master_orientation,
+                expected
+            );
         }
         assert!(manager.cycle_master_orientation(-1));
         assert_eq!(
@@ -5458,11 +6042,23 @@ mod tests {
     // aspect rule — the compositor equivalent of calling dibs.
     #[test]
     fn preselect_forces_axis_once_in_tree_and_arrange() {
-        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([
-            (1, Rect { x: 0, y: 0, width: 1000, height: 200 }),
-        ]);
+        let rects: BTreeMap<WindowId, Rect> = BTreeMap::from([(
+            1,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 200,
+            },
+        )]);
         // Wide leaf would split vertically by aspect; override forces horizontal.
-        let tree = DwindleTree::Leaf(1).insert_with_axis(2, Some(1), 0.5, &rects, Some(SplitAxis::Horizontal));
+        let tree = DwindleTree::Leaf(1).insert_with_axis(
+            2,
+            Some(1),
+            0.5,
+            &rects,
+            Some(SplitAxis::Horizontal),
+        );
         match &tree {
             DwindleTree::Split { axis, .. } => assert_eq!(*axis, SplitAxis::Horizontal),
             other => panic!("split expected, got {other:?}"),
@@ -5474,11 +6070,18 @@ mod tests {
         manager.set_focused_preselect(SplitAxis::Horizontal);
         let second = manager.add_window(output, "kitty", "two").unwrap();
         let r2 = manager.window(second).unwrap().target_rect;
-        assert_eq!(r2.x, 2, "preselected horizontal split stacks below, not beside");
+        assert_eq!(
+            r2.x, 2,
+            "preselected horizontal split stacks below, not beside"
+        );
         assert!(r2.y > 2);
         // Consumed: the next window follows aspect again (second is tall -> horizontal too,
         // so instead verify the stored preselect cleared).
-        let ws = manager.workspaces.values().find(|w| w.windows.contains(&second)).unwrap();
+        let ws = manager
+            .workspaces
+            .values()
+            .find(|w| w.windows.contains(&second))
+            .unwrap();
         assert!(ws.preselect_axis.is_none(), "preselect is one-shot");
         let _ = first;
     }
@@ -5564,7 +6167,11 @@ mod tests {
         assert!(manager.focus_direction(Direction::Left));
         assert_eq!(manager.focused_id(), Some(master));
         assert!(manager.focus_direction(Direction::Right));
-        assert_eq!(manager.focused_id(), Some(top), "equal intersection tie -> first in order");
+        assert_eq!(
+            manager.focused_id(),
+            Some(top),
+            "equal intersection tie -> first in order"
+        );
         assert!(manager.focus_direction(Direction::Down));
         assert_eq!(manager.focused_id(), Some(bottom));
         assert!(manager.focus_direction(Direction::Up));
@@ -5579,7 +6186,11 @@ mod tests {
         // Master spans full height: Left wraps into the stack column.
         assert!(manager.focus_window(master));
         assert!(manager.focus_direction(Direction::Left));
-        assert_ne!(manager.focused_id(), Some(master), "left wraps to the far side");
+        assert_ne!(
+            manager.focused_id(),
+            Some(master),
+            "left wraps to the far side"
+        );
     }
 
     #[test]
@@ -5598,7 +6209,11 @@ mod tests {
         assert!(right != w1, "right must leave the master half");
         assert!(manager.window(right).unwrap().target_rect.x >= 960);
         assert!(manager.focus_direction(Direction::Left));
-        assert_eq!(manager.focused_id(), Some(w1), "left returns to the left half");
+        assert_eq!(
+            manager.focused_id(),
+            Some(w1),
+            "left returns to the left half"
+        );
         // Down from the top-right goes to the bottom row, Up comes back up.
         assert!(manager.focus_window(w2));
         assert!(manager.focus_direction(Direction::Down));
@@ -5652,7 +6267,10 @@ mod tests {
         assert!(manager.set_mode(floating, ClientMode::floating()));
 
         assert_eq!(manager.window(tiled).unwrap().target_rect.width, 1916);
-        assert_eq!(manager.window(floating).unwrap().mode, ClientMode::floating());
+        assert_eq!(
+            manager.window(floating).unwrap().mode,
+            ClientMode::floating()
+        );
     }
 
     #[test]
@@ -5845,7 +6463,10 @@ mod tests {
         assert_eq!(manager.window(second).unwrap().target_rect.width, 767);
 
         assert!(manager.toggle_fullscreen(second));
-        assert_eq!(manager.window(second).unwrap().mode, ClientMode::fullscreen());
+        assert_eq!(
+            manager.window(second).unwrap().mode,
+            ClientMode::fullscreen()
+        );
         assert_eq!(manager.window(second).unwrap().target_rect.width, 1920);
 
         assert!(manager.toggle_fullscreen(second));
@@ -5998,7 +6619,11 @@ mod tests {
         ] {
             manager.set_master_orientation_on(output, orientation);
             let r = manager.window(only).unwrap().target_rect;
-            assert_eq!((r.x, r.y, r.width, r.height), (12, 12, 1896, 1056), "{orientation:?}");
+            assert_eq!(
+                (r.x, r.y, r.width, r.height),
+                (12, 12, 1896, 1056),
+                "{orientation:?}"
+            );
         }
         // Left-default geometry is covered by lays_out_master_and_stack.
     }
@@ -6038,9 +6663,19 @@ mod tests {
         manager.set_inner(0);
         let output = manager.add_output(
             "small",
-            Rect { x: 0, y: 0, width: 600, height: 400 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 600,
+                height: 400,
+            },
         );
-        manager.work_area = Some(Rect { x: 0, y: 0, width: 600, height: 400 });
+        manager.work_area = Some(Rect {
+            x: 0,
+            y: 0,
+            width: 600,
+            height: 400,
+        });
         manager.add_window_rule(WindowRule {
             app_id: "fuzzel".into(),
             workspace: None,
@@ -6048,11 +6683,22 @@ mod tests {
         });
 
         // Must not panic, and the target must fit inside the tiny work area.
-        let id = manager.add_window(output, "fuzzel", "menu").expect("floating window");
+        let id = manager
+            .add_window(output, "fuzzel", "menu")
+            .expect("floating window");
         let r = manager.window(id).unwrap().target_rect;
-        assert!(r.width <= 600 && r.height <= 400, "floating target must fit work area, got {r:?}");
-        assert!(r.width > 0 && r.height > 0, "floating target must have area");
-        assert!(r.x >= 0 && r.y >= 0, "floating target must stay on screen, got {r:?}");
+        assert!(
+            r.width <= 600 && r.height <= 400,
+            "floating target must fit work area, got {r:?}"
+        );
+        assert!(
+            r.width > 0 && r.height > 0,
+            "floating target must have area"
+        );
+        assert!(
+            r.x >= 0 && r.y >= 0,
+            "floating target must stay on screen, got {r:?}"
+        );
     }
 
     #[test]
@@ -6092,7 +6738,12 @@ mod tests {
     fn titlebar_button_at_maps_close_maximize_minimize() {
         // 100px-wide window at x=50, 30px titlebar, 2px padding and 3px gap:
         // button size 26. Close [122, 148), maximize [93, 119), minimize [64, 90).
-        let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
+        let rect = Rect {
+            x: 50,
+            y: 100,
+            width: 100,
+            height: 200,
+        };
         let right = 150.0;
         let mid = |x: f64| (x, 85.0);
         assert_eq!(
@@ -6120,7 +6771,12 @@ mod tests {
 
     #[test]
     fn titlebar_buttons_are_padded_and_do_not_overlap() {
-        let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
+        let rect = Rect {
+            x: 50,
+            y: 100,
+            width: 100,
+            height: 200,
+        };
         let buttons = titlebar_buttons(rect, 30).unwrap();
         // 2px padding on every side of the 30px strip.
         assert_eq!(buttons.close.y, 72);
@@ -6140,12 +6796,14 @@ mod tests {
 
     #[test]
     fn titlebar_button_hover_respects_vertical_padding() {
-        let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
+        let rect = Rect {
+            x: 50,
+            y: 100,
+            width: 100,
+            height: 200,
+        };
         let buttons = titlebar_buttons(rect, 30).unwrap();
-        let centre = (
-            buttons.close.x as f64 + 13.0,
-            buttons.close.y as f64 + 13.0,
-        );
+        let centre = (buttons.close.x as f64 + 13.0, buttons.close.y as f64 + 13.0);
         assert_eq!(
             titlebar_button_at_point(rect, 30, centre),
             Some(TitlebarButton::Close)
@@ -6157,7 +6815,12 @@ mod tests {
 
     #[test]
     fn titlebar_too_short_for_padded_buttons_has_none() {
-        let rect = Rect { x: 50, y: 100, width: 100, height: 200 };
+        let rect = Rect {
+            x: 50,
+            y: 100,
+            width: 100,
+            height: 200,
+        };
         assert!(titlebar_buttons(rect, 2 * super::TITLEBAR_BUTTON_PADDING).is_none());
         assert!(titlebar_buttons(rect, 0).is_none());
     }
@@ -6169,7 +6832,10 @@ mod tests {
         let before = manager.window(window).unwrap().target_rect;
 
         assert!(manager.toggle_maximized(window));
-        assert_eq!(manager.window(window).unwrap().mode, ClientMode::maximized());
+        assert_eq!(
+            manager.window(window).unwrap().mode,
+            ClientMode::maximized()
+        );
 
         assert!(manager.toggle_maximized(window));
         let w = manager.window(window).unwrap();
@@ -6200,7 +6866,12 @@ mod tests {
         let (mut manager, output) = manager();
         let window = manager.add_window(output, "kitty", "one").unwrap();
         manager.set_mode(window, ClientMode::floating());
-        let original = Rect { x: 100, y: 100, width: 400, height: 300 };
+        let original = Rect {
+            x: 100,
+            y: 100,
+            width: 400,
+            height: 300,
+        };
         manager.set_window_rect(window, original);
         // The client acknowledged the original size (what apply_layout does).
         manager.set_rect(window, original);
@@ -6214,7 +6885,10 @@ mod tests {
         assert!(manager.toggle_maximized(window));
         let w = manager.window(window).unwrap();
         assert_eq!(w.mode, ClientMode::floating());
-        assert_eq!(w.target_rect, original, "geometry returns to the saved rect");
+        assert_eq!(
+            w.target_rect, original,
+            "geometry returns to the saved rect"
+        );
         // BUG-2026-11-19T235000 (restore half): if apply_layout thinks the
         // geometry is already applied it sends no configure, so the frame
         // shrinks and the client stays at the maximized size. A restore must
@@ -6344,7 +7018,12 @@ mod tests {
     // smaller than its tiled frame is not fitting. Both directions must ask for
     // a new configure, bounded by a retry budget and spaced out so a burst of
     // queued commits cannot spend the whole budget before the client reacts.
-    const SIZE_TARGET: Rect = Rect { x: 0, y: 0, width: 800, height: 600 };
+    const SIZE_TARGET: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+    };
 
     #[test]
     fn size_action_resends_when_the_buffer_is_oversized() {
@@ -6409,15 +7088,17 @@ mod tests {
     #[test]
     fn size_action_ignores_unlaid_out_windows_but_resends_for_missing_buffer() {
         // Not laid out yet: nothing to negotiate, never spend budget.
-        let unlaid_out = Rect { x: 0, y: 0, width: 0, height: 0 };
+        let unlaid_out = Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
         assert_eq!(
             size_action(unlaid_out, (1440, 900), 0, None),
             SizeAction::None
         );
-        assert_eq!(
-            size_action(unlaid_out, (0, 0), 0, None),
-            SizeAction::None
-        );
+        assert_eq!(size_action(unlaid_out, (0, 0), 0, None), SizeAction::None);
         // A target exists but no buffer has arrived yet (GTK's first commit may
         // carry a tiny buffer or none at all): ask the client to commit, bounded
         // by the same retry budget as any other mismatch.
@@ -6505,7 +7186,10 @@ mod tests {
         // fill_scale shrinks the window by the shadow ratio
         // (BUG-2026-12-01T-00-00-00-GTK-RENDERING).
         assert_eq!(client_size((1240, 819), Some((1190, 769))), (1190, 769));
-        assert_eq!(fill_scale(SIZE_TARGET, client_size((1000, 750), Some((800, 600)))), (1.0, 1.0));
+        assert_eq!(
+            fill_scale(SIZE_TARGET, client_size((1000, 750), Some((800, 600)))),
+            (1.0, 1.0)
+        );
     }
 
     #[test]
@@ -6595,15 +7279,34 @@ mod tests {
         let (mut manager, output) = manager();
         let w = manager.add_window(output, "kitty", "one").unwrap();
         assert!(manager.set_mode(w, ClientMode::floating()));
-        manager.set_window_rect(w, Rect { x: 100, y: 80, width: 640, height: 480 });
+        manager.set_window_rect(
+            w,
+            Rect {
+                x: 100,
+                y: 80,
+                width: 640,
+                height: 480,
+            },
+        );
         assert!(manager.add_workspace(output, 2, "two"));
 
         assert!(manager.move_window_to_workspace(w, 2));
         assert!(manager.focus_workspace(output, 2));
 
         let rect = manager.window(w).unwrap().target_rect;
-        assert_eq!(rect, Rect { x: 100, y: 80, width: 640, height: 480 });
-        let center = (rect.x as f64 + rect.width as f64 / 2.0, rect.y as f64 + rect.height as f64 / 2.0);
+        assert_eq!(
+            rect,
+            Rect {
+                x: 100,
+                y: 80,
+                width: 640,
+                height: 480
+            }
+        );
+        let center = (
+            rect.x as f64 + rect.width as f64 / 2.0,
+            rect.y as f64 + rect.height as f64 / 2.0,
+        );
         assert_eq!(manager.surface_under(center).map(|(id, _)| id), Some(w));
     }
 
@@ -6621,24 +7324,45 @@ mod tests {
         assert!(manager.focus_workspace(output, 2));
         let rect = manager.window(w).unwrap().target_rect;
         assert!(rect.width > 0 && rect.height > 0);
-        let center = (rect.x as f64 + rect.width as f64 / 2.0, rect.y as f64 + rect.height as f64 / 2.0);
+        let center = (
+            rect.x as f64 + rect.width as f64 / 2.0,
+            rect.y as f64 + rect.height as f64 / 2.0,
+        );
         assert_eq!(manager.surface_under(center).map(|(id, _)| id), Some(w));
     }
 
     #[test]
     fn equal_split_single_window_fills_rect() {
-        let rect = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         let mut assigned: Vec<(u64, Rect)> = Vec::new();
         equal_split(&mut assigned, &[1], rect, 0, 0, None, None);
 
         assert_eq!(assigned.len(), 1);
         assert_eq!(assigned[0].0, 1);
-        assert_eq!(assigned[0].1, Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        assert_eq!(
+            assigned[0].1,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080
+            }
+        );
     }
 
     #[test]
     fn equal_split_two_windows_split_vertically() {
-        let rect = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         let mut assigned: Vec<(u64, Rect)> = Vec::new();
         equal_split(&mut assigned, &[1, 2], rect, 0, 0, None, None);
 
@@ -6655,7 +7379,12 @@ mod tests {
 
     #[test]
     fn equal_split_three_windows_equal_size() {
-        let rect = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         let mut assigned: Vec<(u64, Rect)> = Vec::new();
         equal_split(&mut assigned, &[1, 2, 3], rect, 0, 0, None, None);
 
@@ -6674,9 +7403,33 @@ mod tests {
             assert!(r.y + r.height as i32 <= 1080);
         }
         // 3 windows in 2x2 grid: one cell empty, windows at (0,0),(960,0),(0,540)
-        assert_eq!(assigned[0].1, Rect { x: 0, y: 0, width: 960, height: 540 });
-        assert_eq!(assigned[1].1, Rect { x: 960, y: 0, width: 960, height: 540 });
-        assert_eq!(assigned[2].1, Rect { x: 0, y: 540, width: 960, height: 540 });
+        assert_eq!(
+            assigned[0].1,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 960,
+                height: 540
+            }
+        );
+        assert_eq!(
+            assigned[1].1,
+            Rect {
+                x: 960,
+                y: 0,
+                width: 960,
+                height: 540
+            }
+        );
+        assert_eq!(
+            assigned[2].1,
+            Rect {
+                x: 0,
+                y: 540,
+                width: 960,
+                height: 540
+            }
+        );
     }
 
     #[test]
@@ -6722,17 +7475,54 @@ mod tests {
 
     #[test]
     fn equal_split_rects_do_not_overlap_with_gap() {
-        let rect = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         let mut assigned: Vec<(u64, Rect)> = Vec::new();
         equal_split(&mut assigned, &[1, 2, 3, 4], rect, 10, 0, None, None);
 
         assert_eq!(assigned.len(), 4);
         // 2x2 grid with 10px gaps: cell_w=(1920-10)/2=955, cell_h=(1080-10)/2=535
         // positions: (0,0),(965,0),(0,545),(965,545)
-        assert_eq!(assigned[0].1, Rect { x: 0, y: 0, width: 955, height: 535 });
-        assert_eq!(assigned[1].1, Rect { x: 965, y: 0, width: 955, height: 535 });
-        assert_eq!(assigned[2].1, Rect { x: 0, y: 545, width: 955, height: 535 });
-        assert_eq!(assigned[3].1, Rect { x: 965, y: 545, width: 955, height: 535 });
+        assert_eq!(
+            assigned[0].1,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 955,
+                height: 535
+            }
+        );
+        assert_eq!(
+            assigned[1].1,
+            Rect {
+                x: 965,
+                y: 0,
+                width: 955,
+                height: 535
+            }
+        );
+        assert_eq!(
+            assigned[2].1,
+            Rect {
+                x: 0,
+                y: 545,
+                width: 955,
+                height: 535
+            }
+        );
+        assert_eq!(
+            assigned[3].1,
+            Rect {
+                x: 965,
+                y: 545,
+                width: 955,
+                height: 535
+            }
+        );
 
         // No overlaps
         for i in 0..assigned.len() {
@@ -6741,22 +7531,49 @@ mod tests {
                 let b = assigned[j].1;
                 let overlap_x = (a.x.min(b.x + b.width as i32) - a.x.max(b.x)).max(0);
                 let overlap_y = (a.y.min(b.y + b.height as i32) - a.y.max(b.y)).max(0);
-                assert_eq!(overlap_x as u64 * overlap_y as u64, 0, "windows {} and {} overlap", assigned[i].0, assigned[j].0);
+                assert_eq!(
+                    overlap_x as u64 * overlap_y as u64,
+                    0,
+                    "windows {} and {} overlap",
+                    assigned[i].0,
+                    assigned[j].0
+                );
             }
         }
     }
 
     #[test]
     fn equal_split_titlebar_gap_between_rows() {
-        let rect = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         let mut assigned: Vec<(u64, Rect)> = Vec::new();
         // 2 windows side by side, 30px titlebar height, no extra gap
         equal_split(&mut assigned, &[1, 2], rect, 0, 30, None, None);
 
         assert_eq!(assigned.len(), 2);
         // 1x2 grid: cell_w=960, cell_h=1080
-        assert_eq!(assigned[0].1, Rect { x: 0, y: 0, width: 960, height: 1080 });
-        assert_eq!(assigned[1].1, Rect { x: 960, y: 0, width: 960, height: 1080 });
+        assert_eq!(
+            assigned[0].1,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 960,
+                height: 1080
+            }
+        );
+        assert_eq!(
+            assigned[1].1,
+            Rect {
+                x: 960,
+                y: 0,
+                width: 960,
+                height: 1080
+            }
+        );
 
         // No titlebar overlap: window 2's titlebar would be at y=1050-1080,
         // window 1's client area ends at y=1080. No overlap.
@@ -6766,40 +7583,89 @@ mod tests {
 
     #[test]
     fn equal_split_titlebar_gap_vertical_stack() {
-        let rect = Rect { x: 0, y: 0, width: 1080, height: 1920 };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1080,
+            height: 1920,
+        };
         let mut assigned: Vec<(u64, Rect)> = Vec::new();
         // 2 windows stacked vertically on a portrait screen, 30px titlebar
         equal_split(&mut assigned, &[1, 2], rect, 0, 30, None, None);
 
         assert_eq!(assigned.len(), 2);
         // 2x1 grid: cell_w=1080, cell_h=(1920-30)/2=945
-        assert_eq!(assigned[0].1, Rect { x: 0, y: 0, width: 1080, height: 945 });
-        assert_eq!(assigned[1].1, Rect { x: 0, y: 975, width: 1080, height: 945 });
+        assert_eq!(
+            assigned[0].1,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1080,
+                height: 945
+            }
+        );
+        assert_eq!(
+            assigned[1].1,
+            Rect {
+                x: 0,
+                y: 975,
+                width: 1080,
+                height: 945
+            }
+        );
         // Window 2's titlebar at y=945-975, window 1's client ends at y=945. No overlap.
     }
 
     #[test]
     fn surface_under_respects_input_region() {
         let mut wm = WindowManager::new();
-        let out = wm.add_output("out", Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let out = wm.add_output(
+            "out",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let id = wm.add_window(out, "app", "t").expect("window");
         let win = wm.windows.get_mut(&id).unwrap();
-        win.target_rect = Rect { x: 100, y: 100, width: 200, height: 200 };
+        win.target_rect = Rect {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 200,
+        };
         win.rect = win.target_rect;
         win.mapped = true;
         win.xdg_offset = (0, 0);
         // Restrict input to a sub-rect in surface-local coords.
         win.input_region = super::InputRegion {
-            rects: Some(vec![(true, Rect { x: 10, y: 10, width: 40, height: 40 })]),
+            rects: Some(vec![(
+                true,
+                Rect {
+                    x: 10,
+                    y: 10,
+                    width: 40,
+                    height: 40,
+                },
+            )]),
         };
 
         // Inside the input region: hit.
         let hit = wm.surface_under((115.0, 115.0));
-        assert_eq!(hit.map(|(wid, _)| wid), Some(id), "point inside input region should hit");
+        assert_eq!(
+            hit.map(|(wid, _)| wid),
+            Some(id),
+            "point inside input region should hit"
+        );
 
         // Inside window rect but outside input region: no hit.
         let miss = wm.surface_under((160.0, 160.0));
-        assert!(miss.is_none(), "point outside input region must not hit the surface");
+        assert!(
+            miss.is_none(),
+            "point outside input region must not hit the surface"
+        );
 
         // Outside window entirely: no hit.
         assert!(wm.surface_under((50.0, 50.0)).is_none());
@@ -6810,15 +7676,36 @@ mod tests {
         // A fixed-size client is stretched to its frame; clicks must be mapped
         // back through the stretch before they reach surface-local input regions.
         let mut wm = WindowManager::new();
-        let out = wm.add_output("out", Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let out = wm.add_output(
+            "out",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let id = wm.add_window(out, "craft", "doc").expect("window");
         let win = wm.windows.get_mut(&id).unwrap();
-        win.target_rect = Rect { x: 100, y: 100, width: 200, height: 200 };
+        win.target_rect = Rect {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 200,
+        };
         win.rect = win.target_rect;
         win.mapped = true;
         win.fill_scale = (0.5, 0.5);
         win.input_region = super::InputRegion {
-            rects: Some(vec![(true, Rect { x: 190, y: 190, width: 20, height: 20 })]),
+            rects: Some(vec![(
+                true,
+                Rect {
+                    x: 190,
+                    y: 190,
+                    width: 20,
+                    height: 20,
+                },
+            )]),
         };
 
         let hit = wm.surface_under((200.0, 200.0));
@@ -6830,25 +7717,43 @@ mod tests {
     #[test]
     fn input_region_empty_and_default() {
         let mut wm = WindowManager::new();
-        let out = wm.add_output("out", Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let out = wm.add_output(
+            "out",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let id = wm.add_window(out, "app", "t").expect("window");
         {
             let win = wm.windows.get_mut(&id).unwrap();
-            win.target_rect = Rect { x: 100, y: 100, width: 200, height: 200 };
+            win.target_rect = Rect {
+                x: 100,
+                y: 100,
+                width: 200,
+                height: 200,
+            };
             win.rect = win.target_rect;
             win.mapped = true;
             win.xdg_offset = (0, 0);
             // None = default: whole surface accepts input.
             win.input_region = super::InputRegion::default();
         }
-        assert!(wm.window(id).unwrap().input_region.is_default(), "default region should be None/infinite");
+        assert!(
+            wm.window(id).unwrap().input_region.is_default(),
+            "default region should be None/infinite"
+        );
         assert!(
             wm.surface_under((150.0, 150.0)).is_some(),
             "default input region should accept pointer anywhere in the content rect"
         );
 
         // Empty explicit region = no pointer events at all.
-        wm.windows.get_mut(&id).unwrap().input_region = super::InputRegion { rects: Some(vec![]) };
+        wm.windows.get_mut(&id).unwrap().input_region = super::InputRegion {
+            rects: Some(vec![]),
+        };
         assert!(
             !wm.window(id).unwrap().input_region.is_default(),
             "explicit empty region must not be treated as default"
@@ -6896,10 +7801,22 @@ mod tests {
 
     #[test]
     fn client_mode_name_matches_legacy_window_mode_names() {
-        assert_eq!(ClientMode::new(Placement::Tiled, Presentation::Normal).mode_name(), "tiled");
-        assert_eq!(ClientMode::new(Placement::Floating, Presentation::Normal).mode_name(), "floating");
-        assert_eq!(ClientMode::new(Placement::Tiled, Presentation::Maximized).mode_name(), "maximized");
-        assert_eq!(ClientMode::new(Placement::Tiled, Presentation::Fullscreen).mode_name(), "fullscreen");
+        assert_eq!(
+            ClientMode::new(Placement::Tiled, Presentation::Normal).mode_name(),
+            "tiled"
+        );
+        assert_eq!(
+            ClientMode::new(Placement::Floating, Presentation::Normal).mode_name(),
+            "floating"
+        );
+        assert_eq!(
+            ClientMode::new(Placement::Tiled, Presentation::Maximized).mode_name(),
+            "maximized"
+        );
+        assert_eq!(
+            ClientMode::new(Placement::Tiled, Presentation::Fullscreen).mode_name(),
+            "fullscreen"
+        );
     }
 
     // e09s01t3 — buffer presence and user-minimization are distinct.
@@ -6940,7 +7857,14 @@ mod tests {
         assert!(!w.minimized, "dock click must un-minimize the window");
         assert!(w.focused, "restored window must take focus");
         assert_eq!(manager.focused_id(), Some(id));
-        assert!(!manager.dock_entries().iter().find(|e| e.id == id).unwrap().minimized);
+        assert!(
+            !manager
+                .dock_entries()
+                .iter()
+                .find(|e| e.id == id)
+                .unwrap()
+                .minimized
+        );
     }
 
     // e09s01t4 — one global focus with MRU history.
@@ -6949,8 +7873,24 @@ mod tests {
         let mut manager = WindowManager::new();
         manager.set_outer(0);
         manager.set_inner(0);
-        let out_a = manager.add_output("a", Rect { x: 0, y: 0, width: 1920, height: 1080 });
-        let out_b = manager.add_output("b", Rect { x: 1920, y: 0, width: 1920, height: 1080 });
+        let out_a = manager.add_output(
+            "a",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
+        let out_b = manager.add_output(
+            "b",
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let a1 = manager.add_window(out_a, "app", "a1").unwrap();
         let b1 = manager.add_window(out_b, "app", "b1").unwrap();
 
@@ -7006,7 +7946,12 @@ mod tests {
         // The rounded ring's hole is inset by one border width on every side.
         // It must cover exactly the titlebar band plus the client rect, so a
         // titlebar can own the hole's top corners with no gap.
-        let target = Rect { x: 100, y: 200, width: 800, height: 600 };
+        let target = Rect {
+            x: 100,
+            y: 200,
+            width: 800,
+            height: 600,
+        };
         let bs = 2u32;
         let tb = 24u32;
         let frame = super::border_frame(target, bs, tb);
@@ -7028,13 +7973,23 @@ mod tests {
 
         manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         assert_eq!(manager.auto_output_position(), (1920, 0));
 
         manager.add_output(
             "hdmi",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         assert_eq!(manager.auto_output_position(), (3200, 0));
     }
@@ -7048,29 +8003,59 @@ mod tests {
 
         manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         assert_eq!(
             manager.outputs_bounds(),
-            Some(Rect { x: 0, y: 0, width: 1920, height: 1080 })
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080
+            })
         );
 
         manager.add_output(
             "hdmi",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         assert_eq!(
             manager.outputs_bounds(),
-            Some(Rect { x: 0, y: 0, width: 3200, height: 1080 })
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: 3200,
+                height: 1080
+            })
         );
 
         manager.add_output(
             "portrait",
-            Rect { x: -400, y: 100, width: 300, height: 700 },
+            Rect {
+                x: -400,
+                y: 100,
+                width: 300,
+                height: 700,
+            },
         );
         assert_eq!(
             manager.outputs_bounds(),
-            Some(Rect { x: -400, y: 0, width: 3600, height: 1080 })
+            Some(Rect {
+                x: -400,
+                y: 0,
+                width: 3600,
+                height: 1080
+            })
         );
     }
 
@@ -7081,15 +8066,43 @@ mod tests {
     #[test]
     fn pointer_bounds_clamp_to_union_edges() {
         let mut manager = WindowManager::new();
-        manager.add_output("laptop", Rect { x: 0, y: 0, width: 1920, height: 1080 });
-        manager.add_output("portrait", Rect { x: -400, y: 100, width: 300, height: 700 });
+        manager.add_output(
+            "laptop",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
+        manager.add_output(
+            "portrait",
+            Rect {
+                x: -400,
+                y: 100,
+                width: 300,
+                height: 700,
+            },
+        );
         let bounds = manager.outputs_bounds().unwrap();
-        assert_eq!(clamp_point_to_bounds(bounds, (-900.0, -50.0)), (-400.0, 0.0));
-        assert_eq!(clamp_point_to_bounds(bounds, (5000.0, 5000.0)), (1919.0, 1079.0));
-        assert_eq!(clamp_point_to_bounds(bounds, (1000.0, 500.0)), (1000.0, 500.0));
+        assert_eq!(
+            clamp_point_to_bounds(bounds, (-900.0, -50.0)),
+            (-400.0, 0.0)
+        );
+        assert_eq!(
+            clamp_point_to_bounds(bounds, (5000.0, 5000.0)),
+            (1919.0, 1079.0)
+        );
+        assert_eq!(
+            clamp_point_to_bounds(bounds, (1000.0, 500.0)),
+            (1000.0, 500.0)
+        );
         manager.remove_output(manager.output_id_by_name("portrait").unwrap());
         let single = manager.outputs_bounds().unwrap();
-        assert_eq!(clamp_point_to_bounds(single, (-10.0, 2000.0)), (0.0, 1079.0));
+        assert_eq!(
+            clamp_point_to_bounds(single, (-10.0, 2000.0)),
+            (0.0, 1079.0)
+        );
     }
 
     // e09s02t1 — hit-testing the output under the pointer must respect each
@@ -7099,11 +8112,21 @@ mod tests {
         let mut manager = WindowManager::new();
         let laptop = manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let hdmi = manager.add_output(
             "hdmi",
-            Rect { x: 2000, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 2000,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
 
         assert_eq!(manager.output_for_point(100, 100), Some(laptop));
@@ -7124,11 +8147,21 @@ mod tests {
 
         let first = manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let second = manager.add_output(
             "hdmi",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         let window = manager.add_window(second, "kitty", "one").unwrap();
         manager.focus_window(window);
@@ -7151,11 +8184,21 @@ mod tests {
         let mut manager = WindowManager::new();
         let laptop = manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let hdmi = manager.add_output(
             "hdmi",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         manager.sync_pointer_output((100.0, 100.0));
         assert_eq!(manager.focused_output_id(), Some(laptop));
@@ -7177,11 +8220,21 @@ mod tests {
         let mut manager = WindowManager::new();
         let laptop = manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let hdmi = manager.add_output(
             "hdmi",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
         let laptop_win = manager.add_window(laptop, "kitty", "laptop").unwrap();
         let hdmi_win = manager.add_window(hdmi, "foot", "hdmi").unwrap();
@@ -7192,9 +8245,22 @@ mod tests {
         assert_eq!(manager.dock_height_for_output(hdmi), 56);
         assert_eq!(
             manager.dock_strip(hdmi),
-            Some(Rect { x: 1920, y: 664, width: 1280, height: 56 })
+            Some(Rect {
+                x: 1920,
+                y: 664,
+                width: 1280,
+                height: 56
+            })
         );
-        assert_eq!(manager.dock_strip(laptop), Some(Rect { x: 0, y: 1040, width: 1920, height: 40 }));
+        assert_eq!(
+            manager.dock_strip(laptop),
+            Some(Rect {
+                x: 0,
+                y: 1040,
+                width: 1920,
+                height: 40
+            })
+        );
 
         let hdmi_entries = manager.dock_entries_for(hdmi);
         assert_eq!(hdmi_entries.len(), 1);
@@ -7204,7 +8270,11 @@ mod tests {
         assert_eq!(laptop_entries[0].id, laptop_win);
 
         manager.set_pointer_output(Some(hdmi));
-        assert_eq!(manager.dock_entries()[0].id, hdmi_win, "Lua dock follows focus");
+        assert_eq!(
+            manager.dock_entries()[0].id,
+            hdmi_win,
+            "Lua dock follows focus"
+        );
         manager.set_pointer_output(Some(laptop));
         assert_eq!(manager.dock_entries()[0].id, laptop_win);
     }
@@ -7216,7 +8286,12 @@ mod tests {
         let mut manager = WindowManager::new();
         let output = manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let _first = manager.add_window(output, "kitty", "one").unwrap();
         let second = manager.add_window(output, "foot", "two").unwrap();
@@ -7225,20 +8300,38 @@ mod tests {
         // Built-in fallback: second of two segments in the 48px strip.
         assert_eq!(
             manager.dock_entry_rect(second),
-            Some(Rect { x: 960, y: 1032, width: 960, height: 48 })
+            Some(Rect {
+                x: 960,
+                y: 1032,
+                width: 960,
+                height: 48
+            })
         );
 
-        let frontend = Rect { x: 400, y: 1044, width: 384, height: 36 };
+        let frontend = Rect {
+            x: 400,
+            y: 1044,
+            width: 384,
+            height: 36,
+        };
         assert!(manager.set_dock_frontend_rect(second, frontend));
         assert_eq!(manager.dock_entry_rect(second), Some(frontend));
         manager.clear_dock_frontend_rects();
         assert_eq!(
             manager.dock_entry_rect(second),
-            Some(Rect { x: 960, y: 1032, width: 960, height: 48 }),
+            Some(Rect {
+                x: 960,
+                y: 1032,
+                width: 960,
+                height: 48
+            }),
             "cleared rects fall back to the built-in segment"
         );
         assert!(manager.set_dock_frontend_rect(second, frontend));
-        assert!(!manager.set_dock_frontend_rect(second, frontend), "unchanged rect is a no-op");
+        assert!(
+            !manager.set_dock_frontend_rect(second, frontend),
+            "unchanged rect is a no-op"
+        );
 
         assert!(manager.toggle_minimize(second));
         let closing = manager
@@ -7277,11 +8370,21 @@ mod tests {
         let mut manager = WindowManager::new();
         let first = manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         let second = manager.add_output(
             "hdmi",
-            Rect { x: 1920, y: 0, width: 1280, height: 720 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
         );
 
         let first_geometry = manager.output(first).unwrap().geometry;
@@ -7289,7 +8392,12 @@ mod tests {
         assert_eq!(manager.work_area_for_output(first), first_geometry);
         assert_eq!(manager.work_area_for_output(second), second_geometry);
 
-        let hdmi_area = Rect { x: 1920, y: 40, width: 1280, height: 600 };
+        let hdmi_area = Rect {
+            x: 1920,
+            y: 40,
+            width: 1280,
+            height: 600,
+        };
         assert!(manager.set_output_work_area(second, Some(hdmi_area)));
         assert!(!manager.set_output_work_area(second, Some(hdmi_area)));
         assert_eq!(manager.work_area_for_output(first), first_geometry);
@@ -7310,7 +8418,11 @@ mod tests {
         assert_eq!(super::logical_size(1920, 1200, 1.0), (1920, 1200));
         assert_eq!(super::logical_size(1920, 1200, 2.0), (960, 600));
         assert_eq!(super::logical_size(1366, 768, 1.5), (911, 512));
-        assert_eq!(super::logical_size(1920, 1200, 0.0), (1920, 1200), "zero scale means 1.0");
+        assert_eq!(
+            super::logical_size(1920, 1200, 0.0),
+            (1920, 1200),
+            "zero scale means 1.0"
+        );
         assert_eq!(super::logical_size(1920, 1200, f64::NAN), (1920, 1200));
         assert_eq!(super::logical_size(2, 2, 4.0), (1, 1), "never zero");
     }
@@ -7323,29 +8435,65 @@ mod tests {
         manager.set_border_size(0);
         let first = manager.add_output(
             "laptop",
-            Rect { x: 0, y: 0, width: 1000, height: 800 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 800,
+            },
         );
         let second = manager.add_output(
             "hdmi",
-            Rect { x: 1000, y: 0, width: 800, height: 600 },
+            Rect {
+                x: 1000,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
         );
         let w1 = manager.add_window(first, "kitty", "one").unwrap();
         let w2 = manager.add_window(second, "kitty", "two").unwrap();
 
         assert!(manager.set_output_work_area(
             first,
-            Some(Rect { x: 0, y: 100, width: 1000, height: 700 })
+            Some(Rect {
+                x: 0,
+                y: 100,
+                width: 1000,
+                height: 700
+            })
         ));
         assert!(manager.set_output_work_area(
             second,
-            Some(Rect { x: 1000, y: 50, width: 800, height: 550 })
+            Some(Rect {
+                x: 1000,
+                y: 50,
+                width: 800,
+                height: 550
+            })
         ));
         manager.arrange_outputs([first, second]);
 
         let r1 = manager.window(w1).unwrap().target_rect;
         let r2 = manager.window(w2).unwrap().target_rect;
-        assert_eq!(r1, Rect { x: 0, y: 100, width: 1000, height: 700 });
-        assert_eq!(r2, Rect { x: 1000, y: 50, width: 800, height: 550 });
+        assert_eq!(
+            r1,
+            Rect {
+                x: 0,
+                y: 100,
+                width: 1000,
+                height: 700
+            }
+        );
+        assert_eq!(
+            r2,
+            Rect {
+                x: 1000,
+                y: 50,
+                width: 800,
+                height: 550
+            }
+        );
     }
 
     #[test]
@@ -7362,15 +8510,60 @@ mod tests {
         let target = manager.window(window).unwrap().target_rect;
 
         assert_eq!(target.x, base.x, "no outer gap on the left");
-        assert_eq!(target.width, base.width, "no outer gap or border on the sides");
-        assert_eq!(target.y, base.y + 20, "titlebar still sits inside the work area");
+        assert_eq!(
+            target.width, base.width,
+            "no outer gap or border on the sides"
+        );
+        assert_eq!(
+            target.y,
+            base.y + 20,
+            "titlebar still sits inside the work area"
+        );
         assert_eq!(target.height, base.height - 20);
 
         // The override is per window: a second, normal window keeps its gaps.
         let other = manager.add_window(output, "other", "two").unwrap();
         manager.set_mode(other, ClientMode::floating());
         let other_rect = manager.window(other).unwrap().target_rect;
-        assert!(other_rect.width < base.width, "normal windows still follow the gaps");
+        assert!(
+            other_rect.width < base.width,
+            "normal windows still follow the gaps"
+        );
+    }
+
+    #[test]
+    fn multiple_windows_in_one_workspace_can_be_maximized() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "other", "two").unwrap();
+
+        assert!(manager.toggle_maximized(first));
+        assert!(manager.toggle_maximized(second));
+
+        assert_eq!(
+            manager.window(first).unwrap().mode.presentation,
+            Presentation::Maximized
+        );
+        assert_eq!(
+            manager.window(second).unwrap().mode.presentation,
+            Presentation::Maximized
+        );
+        assert_eq!(
+            manager.window(first).unwrap().target_rect,
+            manager.window(second).unwrap().target_rect,
+            "all maximized windows share the maximized frame"
+        );
+
+        assert!(manager.toggle_maximized(second));
+        assert_eq!(
+            manager.window(first).unwrap().mode.presentation,
+            Presentation::Maximized,
+            "restoring one window does not restore the other"
+        );
+        assert_eq!(
+            manager.window(second).unwrap().mode.presentation,
+            Presentation::Normal
+        );
     }
 
     #[test]
@@ -7392,7 +8585,11 @@ mod tests {
         let motion = w.maximize_motion.unwrap();
         let (start, full) = (motion.start, Duration::from_millis(motion.duration_ms));
         assert_eq!(w.bottom_corner_scale_at(start), 0.0);
-        assert_eq!(w.bottom_corner_scale_at(start + full), 1.0, "restore rounds them again");
+        assert_eq!(
+            w.bottom_corner_scale_at(start + full),
+            1.0,
+            "restore rounds them again"
+        );
     }
 
     #[test]
@@ -7400,7 +8597,12 @@ mod tests {
         let (mut manager, output) = manager();
         let window = manager.add_window(output, "kitty", "one").unwrap();
         manager.set_mode(window, ClientMode::floating());
-        let saved = Rect { x: 120, y: 80, width: 640, height: 480 };
+        let saved = Rect {
+            x: 120,
+            y: 80,
+            width: 640,
+            height: 480,
+        };
         manager.set_window_rect(window, saved);
 
         assert!(manager.toggle_maximized(window));
@@ -7436,17 +8638,35 @@ mod tests {
         // Keybind/titlebar path.
         assert!(manager.toggle_maximized(window));
         let (start, full) = motion_of(&manager, window);
-        assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 0.0);
+        assert_eq!(
+            manager
+                .window(window)
+                .unwrap()
+                .bottom_corner_scale_at(start + full),
+            0.0
+        );
         assert!(manager.toggle_maximized(window));
         let (start, full) = motion_of(&manager, window);
-        assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 1.0);
+        assert_eq!(
+            manager
+                .window(window)
+                .unwrap()
+                .bottom_corner_scale_at(start + full),
+            1.0
+        );
 
         // Control-socket path: set_mode straight to a normal mode must not
         // leave a stale flatten record behind.
         assert!(manager.set_mode(window, ClientMode::maximized()));
         assert!(manager.set_mode(window, ClientMode::floating()));
         let (start, full) = motion_of(&manager, window);
-        assert_eq!(manager.window(window).unwrap().bottom_corner_scale_at(start + full), 1.0);
+        assert_eq!(
+            manager
+                .window(window)
+                .unwrap()
+                .bottom_corner_scale_at(start + full),
+            1.0
+        );
 
         // Maximize -> fullscreen -> normal also clears it.
         assert!(manager.set_mode(window, ClientMode::maximized()));
@@ -7469,7 +8689,11 @@ mod tests {
 
         assert!(manager.toggle_maximized(window));
         let target = manager.window(window).unwrap().target_rect;
-        assert_eq!(target.x, base.x + 10 + 2, "outer gap and border still apply");
+        assert_eq!(
+            target.x,
+            base.x + 10 + 2,
+            "outer gap and border still apply"
+        );
         assert_eq!(target.width, base.width - 2 * 10 - 2 * 2);
         assert_eq!(target.y, base.y + 10 + 2 + 20);
         assert_eq!(target.height, base.height - 2 * 10 - 20 - 2 * 2);

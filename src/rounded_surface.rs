@@ -264,6 +264,13 @@ mod tests {
     }
 
     #[test]
+    fn xrgb_padding_is_ignored_before_transparency_checks() {
+        let (_, sampled) = ROUNDED_SURFACE_SHADER.split_once("texture2D(tex, v_coords);").unwrap();
+        let (before_discard, _) = sampled.split_once("if (color.a").unwrap();
+        assert!(before_discard.contains("#ifdef NO_ALPHA\n    color.a = 1.0;\n#endif"));
+    }
+
+    #[test]
     fn corner_rects_are_element_local_and_follow_radius_order() {
         let elem = RoundedElement {
             inner: (),
