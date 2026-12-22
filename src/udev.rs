@@ -230,6 +230,12 @@ pub struct UdevData {
     /// Cached named cursor. The name is part of the key so switching from an
     /// arrow to a resize icon actually repaints instead of reusing the arrow.
     cursor_buffer: Option<(&'static str, MemoryRenderBuffer, (f64, f64))>,
+    consumed_title_button: Option<u32>,
+    title_hover: Option<(wm::WindowId, wm::TitlebarButton, Instant)>,
+    pub(crate) title_fade_until: Option<Instant>,
+    title_press: Option<(wm::WindowId, wm::TitlebarButton)>,
+    title_click: Option<(wm::WindowId, Instant, Point<f64, Logical>)>,
+    captions: HashMap<wm::WindowId, crate::titlebar::Caption>,
     // e24s02: cached banner texture per error message, rebuilt on change.
     config_banner: Option<(String, MemoryRenderBuffer)>,
     // Last layer namespace holding pointer focus (debug transition log).
@@ -792,6 +798,12 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
         cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
         client_cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
         cursor_buffer: None,
+        consumed_title_button: None,
+        title_hover: None,
+        title_fade_until: None,
+        title_press: None,
+        title_click: None,
+        captions: HashMap::new(),
         config_banner: None,
         last_layer_hover: None,
         pointer_location: (0.0, 0.0).into(),
@@ -1114,7 +1126,17 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // Hybrid dGPU clients fall back to Linear buffers, which the scanout GPU
     // can import; the old second preference tranche is what let a client
     // allocate where the compositor could not draw.
-    let dmabuf_formats = renderer.dmabuf_formats();
+    // Do not advertise multi-plane YUV formats to layer-shell clients yet.
+    // skwd-wall-vk otherwise selects its NV12 zero-copy presentation path;
+    // those buffers decode successfully but are not renderable through the
+    // compositor's WaylandSurfaceRenderElement path on this GPU.  Restricting
+    // feedback to RGB formats makes the client use its RGB conversion path,
+    // which is handled by the same import/render pipeline as static wallpaper.
+    let dmabuf_formats: Vec<_> = renderer
+        .dmabuf_formats()
+        .into_iter()
+        .filter(|format| !matches!(format.code, Fourcc::Nv12 | Fourcc::P010))
+        .collect();
     let mut builder =
         DmabufFeedbackBuilder::new(primary_for_dmabuf.dev_id(), dmabuf_formats.clone());
     if dmabuf_formats.iter().next().is_some() {
@@ -3919,6 +3941,7 @@ use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 /// Invisible grab zone outside a frame so edges are easy to catch (e10s01).
 const RESIZE_HANDLE_PADDING: i32 = 6;
 /// Logical pixels of travel before a move/resize drag engages (e10s01t6).
@@ -4000,7 +4023,6 @@ fn update_resize_cursor(state: &mut State) {
                 Some(split_cursor_icon(split.axis))
             } else {
                 let bs = state.wm.border_size();
-                let tb = state.decoration.borrow().titlebar_height;
                 state
                     .wm
                     .window_at((pos.x, pos.y), bs)
@@ -4011,7 +4033,7 @@ fn update_resize_cursor(state: &mut State) {
                     })
                     .and_then(|w| {
                         wm::resize_edge_at(
-                            wm::outer_frame(w.target_rect, bs, tb),
+                            wm::outer_frame(w.target_rect, bs, state.wm.titlebar_height_for(w)),
                             (pos.x, pos.y),
                             RESIZE_HANDLE_PADDING,
                         )
@@ -4289,6 +4311,7 @@ enum RenderBand {
     OverlayTop,
     Dock,
     Windows,
+    Bottom,
     Background,
 }
 
@@ -4321,6 +4344,7 @@ fn render_band_order(fullscreen_active: bool, session_locked: bool) -> Vec<Rende
         RenderBand::OverlayTop,
         RenderBand::Dock,
         RenderBand::Windows,
+        RenderBand::Bottom,
         RenderBand::Background,
     ]);
     bands
@@ -5149,7 +5173,6 @@ impl State {
                             layer.layer()
                         );
                     } else {
-                        let titlebar_height = self.decoration.borrow().titlebar_height;
                         if mods.logo && (button == BTN_LEFT || button == BTN_RIGHT) {
                             // Super+drag keeps the old shortcut: left moves, right
                             // resizes from the bottom-right corner.
@@ -5176,20 +5199,48 @@ impl State {
                             let rect = window.target_rect;
                             let mode = window.mode;
                             let output = window.output;
+                            let titlebar_height = self.wm.titlebar_height_for(window);
                             let tb = titlebar_height as f64;
                             let in_titlebar = location.y >= rect.y as f64 - tb && location.y < rect.y as f64
                                 && location.x >= rect.x as f64 && location.x < rect.x as f64 + rect.width as f64;
-                            let titlebar_button = if titlebar_height > 0 {
-                                wm::titlebar_button_at_point(
-                                    rect,
-                                    titlebar_height,
-                                    (location.x, location.y),
-                                )
-                            } else {
+                            let titlebar_button = if !in_titlebar || button != BTN_LEFT {
                                 None
+                            } else if let Some(config) = &self.wm.titlebar {
+                                config.layout(rect, titlebar_height, &window.app_id).buttons.at((location.x, location.y))
+                            } else {
+                                wm::titlebar_button_at_point(rect, titlebar_height, (location.x, location.y))
                             };
-                            if let Some(tb_button) = titlebar_button {
-                                apply_titlebar_action(self, id, tb_button);
+                            let input = self.udev.as_mut().unwrap();
+                            let previous = input.title_click.take();
+                            if let Some(action) = titlebar_button {
+                                // Activate on release, so dragging out cancels a close.
+                                input.title_press = Some((id, action));
+                                self.redraw_needed = true;
+                                return;
+                            }
+                            if in_titlebar && let Some(cfg) = self.wm.titlebar.as_ref() {
+                                let action = match button {
+                                    BTN_MIDDLE => cfg.middle_click,
+                                    BTN_RIGHT => cfg.right_click,
+                                    BTN_LEFT if previous.is_some_and(|(old, at, p)| {
+                                        old == id && at.elapsed() < Duration::from_millis(400)
+                                            && (p.x-location.x).hypot(p.y-location.y) < 5.0
+                                    }) => cfg.double_click,
+                                    BTN_LEFT => {
+                                        input.title_click = Some((id, Instant::now(), location));
+                                        None
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(action) = action {
+                                    input.consumed_title_button = Some(button);
+                                    apply_titlebar_action(self, id, action);
+                                    return;
+                                }
+                            }
+                            if in_titlebar && button != BTN_LEFT {
+                                input.consumed_title_button = Some(button);
+                                return;
                             } else if mode.placement == wm::Placement::Tiled
                                 && mode.presentation == wm::Presentation::Normal {
                                 // Internal boundaries own a 6px grab zone. Outer
@@ -5310,6 +5361,31 @@ impl State {
                     swallow_client_button =
                         drag_consumes_button(self.udev.as_ref().unwrap().drag, button);
                 } else {
+                    if self.udev.as_ref().unwrap().consumed_title_button == Some(button) {
+                        self.udev.as_mut().unwrap().consumed_title_button = None;
+                        return;
+                    }
+                    if button == BTN_LEFT
+                        && let Some((id, action)) = self.udev.as_mut().unwrap().title_press.take()
+                    {
+                        self.redraw_needed = true;
+                        let p = self.udev.as_ref().unwrap().pointer_location;
+                        if !self.session_locked
+                            && popup_at(self,p).is_none()
+                            && layer_surface_under(self,p,WlrLayer::Overlay).is_none()
+                            && layer_surface_under(self,p,WlrLayer::Top).is_none()
+                            && self.wm.window_at((p.x,p.y),self.wm.border_size()) == Some(id)
+                            && let Some(w) = self.wm.window(id)
+                        {
+                            let h = self.wm.titlebar_height_for(w);
+                            let hit = match &self.wm.titlebar {
+                                Some(cfg) => cfg.layout(w.target_rect,h,&w.app_id).buttons.at((p.x,p.y)),
+                                None => wm::titlebar_button_at_point(w.target_rect,h,(p.x,p.y)),
+                            };
+                            if hit == Some(action) { apply_titlebar_action(self,id,action); }
+                        }
+                        return;
+                    }
                     // release: end drag if it matches this button, and swallow the
                     // matching client-facing release (its press was swallowed too).
                     swallow_client_button =
@@ -5922,7 +5998,17 @@ impl State {
         output.set_preferred(wl_mode);
         // e08s03t5: apply the configured per-output scale before the first
         // frame; Scale::Fractional is what wl_output/fractional clients see.
-        let scale = self.input_config.lock().unwrap().output_scale(&output_name);
+        // Use the compositor's normal 1x scale until Lua configuration is
+        // available. Starting at the backend's implicit scale and correcting
+        // it a moment later emits two layer-shell configures (e.g. 960x581,
+        // then 1920x1200); video presenters treat that as a resize loop and
+        // never get a stable frame.
+        let scale = self
+            .input_config
+            .lock()
+            .unwrap()
+            .output_scale(&output_name)
+            .or(Some(smithay::output::Scale::Integer(1)));
         let (x, y) = resolve_output_position(&self.decoration.borrow(), &self.wm, &output_name);
         output.change_current_state(Some(wl_mode), None, scale, Some((x, y).into()));
 
@@ -6292,6 +6378,9 @@ impl State {
             }
         }
         for (name, scale, output, mode_size) in planned {
+            if (output.current_scale().fractional_scale() - scale.fractional_scale()).abs() < 0.0001 {
+                continue;
+            }
             output.change_current_state(None, None, Some(scale), None);
             info!("output {name} scale set to {}", scale.fractional_scale());
             let Some(output_id) = self.wm.output_id_by_name(&name) else {
@@ -7110,7 +7199,8 @@ impl State {
         // geometry. Overlay/top layers render above windows, bottom/background
         // below (elements list is top-to-bottom, cursor is pushed first).
         let mut layer_elements_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
-        let mut layer_elements_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        let mut layer_elements_bottom: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        let mut layer_elements_background: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         // BUG-2026-12-09-LAYER-GLASS-STACKING: per-band decoration scratch
         // vecs, appended after every tree via append_layer_decorations.
         // Set in the layer loop when any surface wants glass (texture
@@ -7143,6 +7233,7 @@ impl State {
             .collect();
         for (id, output) in &self.layer_outputs {
             let mut map = layer_map_for_output(output);
+            let mut mapped_new_layer = false;
             for (layer_id, layer) in &tagged {
                 if layer_id != id {
                     continue;
@@ -7152,9 +7243,16 @@ impl State {
                     .is_none()
                 {
                     let _ = map.map_layer(layer);
+                    mapped_new_layer = true;
                 }
             }
-            map.arrange();
+            // map_layer() already arranges and sends the configure. Calling
+            // arrange() again in the same frame emitted a second configure
+            // with a different logical size, which makes video layer-shell
+            // clients restart their renderer continuously.
+            if !mapped_new_layer {
+                map.arrange();
+            }
             let origin = output.current_location();
             let out_scale = output.current_scale().fractional_scale();
             // Output rect in logical coords for the layer-cover test
@@ -7205,7 +7303,8 @@ impl State {
                 }
                 let target = match layer.layer() {
                     WlrLayer::Overlay | WlrLayer::Top => &mut layer_elements_above,
-                    WlrLayer::Bottom | WlrLayer::Background => &mut layer_elements_below,
+                    WlrLayer::Bottom => &mut layer_elements_bottom,
+                    WlrLayer::Background => &mut layer_elements_background,
                 };
                 target.extend(tree.into_iter().map(EswmRenderElements::Surface));
                 // e22s03: opt-in liquid glass under this layer surface,
@@ -7548,7 +7647,7 @@ impl State {
             layer_shadow_above,
         );
         append_layer_decorations(
-            &mut layer_elements_below,
+            &mut layer_elements_bottom,
             layer_glass_below,
             layer_shadow_below,
         );
@@ -7570,6 +7669,10 @@ impl State {
         // (BUG-2026-12-01T00-00-01-RESIZE-LAG).
         let deco_scale = output.current_scale().fractional_scale();
 
+        let physical = |r: Rectangle<i32, Logical>| -> Rectangle<i32, Physical> {
+            r.to_physical_precise_round(deco_scale)
+        };
+
         // e18s02: shared backdrop snapshot for frosted windows. One
         // downscaled texture per output, refreshed only when the
         // backdrop key (below-surface commits + rects) changes — the
@@ -7579,6 +7682,25 @@ impl State {
             std::collections::HashSet::new();
         let mut backdrop_texture: Option<GlesTexture> = None;
         // e22s02: 0.0 when the pre-blurred snapshot is sampled.
+        // A titlebar can request frost independently of the client content.
+        let title_glass = self.wm.titlebar.as_ref().is_some_and(|cfg| {
+            placed.iter().any(|t| {
+                self.wm.window(t.3).is_some_and(|w| {
+                    self.wm.titlebar_height_for(w) > 0
+                        && cfg
+                            .apps
+                            .get(&w.app_id)
+                            .and_then(|a| a.glass)
+                            .unwrap_or(cfg.glass)
+                })
+            })
+        });
+        let window_blur_enabled = backdrop_blur > 0.0;
+        let backdrop_blur = if title_glass && !window_blur_enabled {
+            12.0
+        } else {
+            backdrop_blur
+        };
         let mut composite_blur_radius = backdrop_blur;
         // e22s04: this frame's xray key (layers-only), set in the
         // snapshot refresh below when any window is eligible.
@@ -7858,6 +7980,12 @@ impl State {
         // that follows a move is the frame that shows the hover.
         let pointer_pos = (udev.pointer_location.x, udev.pointer_location.y);
         let hover_window = self.wm.window_at(pointer_pos, border_size);
+        if udev
+            .title_hover
+            .is_some_and(|(id, _, _)| hover_window != Some(id))
+        {
+            udev.title_hover = None;
+        }
         // Titlebar height and border size are independent: a titlebar can be
         // drawn even when the border is disabled (border_size == 0). The titlebar
         // strip overlaps the top of the client surface by design (the client
@@ -7866,12 +7994,18 @@ impl State {
         // overlapping-window backdrop lookups.
         let window_stack: Vec<(wm::WindowId, wm::Rect)> =
             placed.iter().map(|t| (t.3, t.7.visual_rect)).collect();
+        udev.captions.retain(|id, _| {
+            self.wm
+                .window(*id)
+                .is_some_and(|w| self.wm.titlebar_height_for(w) > 0)
+        });
         let decorations_on = border_size > 0 || titlebar_height > 0;
         for (ws, x, y, id, focused, _rect, fill_scale, transform) in &placed {
             // Popups are not wm windows: no server-side border or titlebar.
             // They render as a plain surface tree at the positioner-resolved
             // origin (GTK draws its own menu frame and shadow).
             let is_popup = *id == crate::POPUP_FAKE_ID;
+            let titlebar_height = self.wm.window(*id).map_or(0, |w| self.wm.titlebar_height_for(w));
             let has_window = self.wm.window(*id).is_some();
             // A closing snapshot keeps its last surface but has no live WM
             // window to frame, so it skips decorations yet still paints.
@@ -7888,6 +8022,7 @@ impl State {
             let now = Instant::now();
             let maximized = mode.presentation == wm::Presentation::Maximized;
             let glass_settings = (decorations_on
+                && window_blur_enabled
                 && blur_eligible.contains(id)
                 && decorated
                 && mode.presentation != wm::Presentation::Fullscreen)
@@ -7990,16 +8125,71 @@ impl State {
                     let mut button_elements: Vec<EswmRenderElements<UdevRenderer>> = Vec::new();
                     // One geometry source for render, hover and hit test, so
                     // the pill a user sees is the target their click lands on.
-                    let buttons = wm::titlebar_buttons(rect, titlebar_height);
-                    let hovered = if hover_window == Some(*id) {
-                        wm::titlebar_button_at_point(rect, titlebar_height, pointer_pos)
-                    } else {
-                        None
+                    let minimal = self.wm.titlebar.as_ref().zip(self.wm.window(*id));
+                    let layout =
+                        minimal.map(|(cfg, w)| cfg.layout(rect, titlebar_height, &w.app_id));
+                    let buttons = match &layout {
+                        Some(l) => Some(l.buttons),
+                        None => wm::titlebar_buttons(rect, titlebar_height),
                     };
+                    let hovered = buttons
+                        .filter(|_| hover_window == Some(*id))
+                        .and_then(|b| b.at(pointer_pos));
+                    let mut hover_alpha = alpha;
+                    if let Some(button) = hovered {
+                        let duration = Duration::from_millis(
+                            minimal.map_or(0, |(cfg, _)| cfg.buttons.hover_ms),
+                        );
+                        if !udev
+                            .title_hover
+                            .is_some_and(|(win, b, _)| win == *id && b == button)
+                        {
+                            udev.title_hover = Some((*id, button, now));
+                            udev.title_fade_until = Some(now + duration);
+                        }
+                        if let Some((_, _, start)) = udev.title_hover
+                            && !duration.is_zero()
+                        {
+                            let t = (now.duration_since(start).as_secs_f32()
+                                / duration.as_secs_f32())
+                            .min(1.0);
+                            hover_alpha *= crate::anim::ease_out_quint(t);
+                        }
+                    } else if hover_window == Some(*id) {
+                        udev.title_hover = None;
+                    }
+                    if let (Some((cfg, w)), Some(l)) = (minimal, &layout) {
+                        let caption = udev.captions.entry(*id).or_default();
+                        let ink = crate::glyph::icon_color(tb_px);
+                        for (r, buf) in caption
+                            .buffers(w, l, cfg.font_size, ink, deco_scale)
+                            .into_iter()
+                            .flatten()
+                        {
+                            let pos = (
+                                (r.x as f64 * deco_scale).round(),
+                                (r.y as f64 * deco_scale).round(),
+                            );
+                            if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
+                                &mut renderer,
+                                pos,
+                                &buf,
+                                Some(if *focused { alpha } else { alpha * 0.72 }),
+                                None,
+                                Some(Size::from((r.width as i32, r.height as i32))),
+                                Kind::Unspecified,
+                            ) {
+                                elements.push(EswmRenderElements::Cursor(elem));
+                            }
+                        }
+                    }
                     let ink = with_alpha(crate::glyph::icon_color(tb_px), alpha);
                     let hover_ink = with_alpha(crate::glyph::hover_icon_color(tb_px), alpha);
                     if let Some(buttons) = buttons {
                         for (button, brect) in buttons.iter() {
+                            if brect.width == 0 {
+                                continue;
+                            }
                             let glyph = match button {
                                 wm::TitlebarButton::Close => crate::glyph::Glyph::Close,
                                 wm::TitlebarButton::Maximize => crate::glyph::Glyph::Maximize,
@@ -8010,13 +8200,20 @@ impl State {
                             } else {
                                 ink
                             };
-                            let geometry = Rectangle::<i32, Physical>::new(
-                                Point::from((brect.x, brect.y)),
-                                Size::from((brect.width as i32, brect.height as i32)),
+                            let mut side = minimal.map_or(brect.width, |(cfg, _)| {
+                                (cfg.buttons.icon_size + 2).min(brect.width)
+                            });
+                            if udev.title_press == Some((*id, button)) && hovered == Some(button) {
+                                side = side.saturating_sub(2).max(1);
+                            }
+                            let offset = ((brect.width - side) / 2) as i32;
+                            let geometry = Rectangle::<i32, Logical>::new(
+                                Point::from((brect.x + offset, brect.y + offset)),
+                                Size::from((side as i32, side as i32)),
                             );
                             if let Some(elem) = crate::glyph::glyph_element(
                                 &mut renderer,
-                                geometry,
+                                physical(geometry),
                                 glyph,
                                 color,
                                 deco_scale,
@@ -8030,17 +8227,25 @@ impl State {
                         // a rumour of a button; this one waves back.
                         if let Some(button) = hovered {
                             let brect = buttons.rect(button);
-                            let radius = (brect.width / 2).min(4);
-                            let geometry = Rectangle::<i32, Physical>::new(
+                            let radius = (brect.width / 2)
+                                .min(minimal.map_or(4, |(cfg, _)| cfg.buttons.radius));
+                            let geometry = Rectangle::<i32, Logical>::new(
                                 Point::from((brect.x, brect.y)),
                                 Size::from((brect.width as i32, brect.height as i32)),
                             );
                             if let Some(elem) = crate::border::border_element(
                                 &mut renderer,
-                                geometry,
+                                physical(geometry),
                                 crate::rounding::Corners::all(radius),
                                 0,
-                                with_alpha(crate::glyph::hover_fill(tb_px), alpha),
+                                with_alpha(
+                                    if button == wm::TitlebarButton::Close && minimal.is_some() {
+                                        [188, 54, 62, 255]
+                                    } else {
+                                        crate::glyph::hover_fill(tb_px)
+                                    },
+                                    hover_alpha,
+                                ),
                                 deco_scale,
                                 0.0,
                             ) {
@@ -8058,7 +8263,7 @@ impl State {
                         false,
                         false,
                     );
-                    let tb_geometry = Rectangle::<i32, Physical>::new(
+                    let tb_geometry = Rectangle::<i32, Logical>::new(
                         Point::from((rect.x, rect.y - titlebar_height as i32)),
                         Size::from((rect.width as i32, titlebar_height as i32)),
                     );
@@ -8074,7 +8279,9 @@ impl State {
                     // lands (or when inherit is off) the flat configured
                     // colour paints instead, sheen 0 — titlebars gave
                     // up gradients, borders kept theirs.
-                    let cloned = if titlebar_inherit_window {
+                    let glass = layout.as_ref().is_some_and(|l| l.glass);
+                    let frost = backdrop_texture.as_ref().filter(|_| glass);
+                    let cloned = if titlebar_inherit_window && frost.is_none() {
                         udev.cached_window_textures.borrow().get(id).map(|c| {
                             (
                                 c.texture.clone(),
@@ -8085,18 +8292,50 @@ impl State {
                     } else {
                         None
                     };
-                    if let Some((texture, tex_w, tex_h)) = cloned {
-                        let phys = Rectangle::<i32, Physical>::new(
-                            Point::from((
-                                (rect.x as f64 * deco_scale).round() as i32,
-                                ((rect.y - titlebar_height as i32) as f64 * deco_scale).round()
-                                    as i32,
-                            )),
-                            Size::from((
-                                ((rect.width as f64 * deco_scale).round() as i32).max(1),
-                                ((titlebar_height as f64 * deco_scale).round() as i32).max(1),
-                            )),
+                    if let Some(tex) = frost {
+                        let phys = physical(tb_geometry);
+                        let loc = phys.loc;
+                        let size = phys.size;
+                        let ds = crate::backdrop::BACKDROP_DOWNSCALE as f64;
+                        let src = Rectangle::<f64, Logical>::new(
+                            (loc.x as f64 / ds, loc.y as f64 / ds).into(),
+                            (size.w as f64 / ds, size.h as f64 / ds).into(),
                         );
+                        let buffer = TextureBuffer::from_texture(
+                            renderer.gl_renderer(),
+                            tex.clone(),
+                            1,
+                            Transform::Normal,
+                            None,
+                        );
+                        let inner = TextureRenderElement::from_texture_buffer(
+                            (loc.x as f64, loc.y as f64),
+                            &buffer,
+                            Some(alpha),
+                            Some(src),
+                            Some(tb_geometry.size),
+                            Kind::Unspecified,
+                        );
+                        let settings = crate::lua_state::GlassSettings {
+                            tint: [
+                                tb_px[0],
+                                tb_px[1],
+                                tb_px[2],
+                                if *focused { 152 } else { 188 },
+                            ],
+                            ..Default::default()
+                        };
+                        let elem = crate::backdrop::BlurElement::new(
+                            &mut renderer,
+                            inner,
+                            Rectangle::new(loc, size),
+                            plan.titlebar,
+                            composite_blur_radius,
+                            &settings,
+                        );
+                        elements.push(EswmRenderElements::Backdrop(elem));
+                    } else if let Some((texture, tex_w, tex_h)) = cloned {
+                        let phys = physical(tb_geometry);
                         let elem = crate::titlebar_clone::TitlebarCloneElement::new(
                             &mut renderer,
                             texture,
@@ -8113,7 +8352,7 @@ impl State {
                         elements.push(EswmRenderElements::TitlebarClone(elem));
                     } else if let Some(elem) = crate::border::border_element(
                         &mut renderer,
-                        tb_geometry,
+                        physical(tb_geometry),
                         plan.titlebar,
                         0,
                         tb_px,
@@ -8294,7 +8533,10 @@ impl State {
             // bottom corners and the app's own arc. Pushed after
             // the surface, so it draws underneath it (and above
             // the shadow pushed next).
-            if decorated && titlebar_height > 0 && mode.presentation != wm::Presentation::Fullscreen
+            if decorated
+                && self.wm.titlebar.is_none()
+                && titlebar_height > 0
+                && mode.presentation != wm::Presentation::Fullscreen
             {
                 let frame = border_frame(rect, win_border, titlebar_height);
                 let frame_h = frame.bottom.y + win_border as i32 - frame.top.y;
@@ -9003,7 +9245,8 @@ impl State {
                 RenderBand::OverlayTop => frame_elements.append(&mut layer_elements_above),
                 RenderBand::Dock => frame_elements.append(&mut dock_elements),
                 RenderBand::Windows => frame_elements.append(&mut elements),
-                RenderBand::Background => frame_elements.append(&mut layer_elements_below),
+                RenderBand::Bottom => frame_elements.append(&mut layer_elements_bottom),
+                RenderBand::Background => frame_elements.append(&mut layer_elements_background),
             }
         }
         elements = frame_elements;

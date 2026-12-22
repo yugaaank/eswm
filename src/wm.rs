@@ -456,6 +456,7 @@ impl MaximizeMotion {
 
 #[derive(Clone, Debug)]
 pub struct Window {
+    pub client_decorated: bool,
     pub id: WindowId,
     pub app_id: String,
     pub title: String,
@@ -1010,6 +1011,7 @@ pub struct WindowManager {
     titlebar_color_unfocused: [u8; 4],
     /// Titlebar height (px). Extends the hit-test area upward past the window frame
     /// so clicks on the titlebar register as hitting the window.
+    pub(crate) titlebar: Option<crate::titlebar::Config>,
     titlebar_height: u32,
     /// Dock bar height (px). eswm draws a simple dock bar at the bottom of the
     /// output when > 0; reserved from the work area so tiled windows stay clear.
@@ -1033,6 +1035,8 @@ pub struct WindowManager {
     /// linear history scan per comparison.
     focus_ranks: HashMap<WindowId, usize>,
     alt_order: Vec<WindowId>,
+    alt_scope: Option<FocusCycleScope>,
+    alt_origin: Option<WindowId>,
     /// Set when any state changes; arrange_output lays out only when dirty.
     dirty: bool,
 }
@@ -1067,6 +1071,8 @@ pub struct BorderFrame {
 /// from the renderer again. (The maximize button used to work, honest — until
 /// nobody told the client about it.)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TitlebarButton {
     Close,
     Maximize,
@@ -1461,6 +1467,7 @@ pub struct DecorationConfig {
     pub maximize_mode: MaximizeMode,
     /// Titlebar height (px). eswm draws a titlebar strip with buttons at the
     /// top of each window when > 0; clients draw below it.
+    pub titlebar: Option<crate::titlebar::Config>,
     pub titlebar_height: u32,
     /// Titlebar strip focused color (RGBA). Used when titlebar_height > 0.
     pub titlebar_color_focused: [u8; 4],
@@ -1630,7 +1637,8 @@ impl DecorationConfig {
             border_color_unfocused: [60, 60, 60, 255],
             corner_radius: 0,
             maximize_mode: MaximizeMode::Edge,
-            titlebar_height: 0,
+            titlebar: Some(crate::titlebar::Config::default()),
+            titlebar_height: crate::titlebar::Config::default().height,
             // Muted grey, not the old near-white: a titlebar is chrome, and
             // chrome that shouts is chrome you want to remove. The glyph ink
             // is derived from this by luminance (see glyph::icon_color).
@@ -1784,6 +1792,7 @@ impl WindowManager {
             // is derived from this by luminance (see glyph::icon_color).
             titlebar_color_focused: [56, 58, 62, 255],
             titlebar_color_unfocused: [42, 44, 47, 255],
+            titlebar: None,
             titlebar_height: 0,
             dock_height: 0,
             dwindle_split_ratio: 1.0,
@@ -2271,6 +2280,13 @@ impl WindowManager {
         true
     }
 
+    pub fn set_client_decorated(&mut self, id: WindowId, client_decorated: bool) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.client_decorated = client_decorated;
+            self.dirty = true;
+        }
+    }
+
     pub fn set_window_meta(&mut self, id: WindowId, app_id: String, title: String) -> bool {
         let (class_changed, title_changed) = {
             let Some(window) = self.windows.get_mut(&id) else {
@@ -2733,6 +2749,21 @@ impl WindowManager {
         self.titlebar_color_unfocused
     }
 
+    pub fn titlebar_height_for(&self, window: &Window) -> u32 {
+        if window.mode.presentation == Presentation::Fullscreen {
+            return 0;
+        }
+        self.titlebar.as_ref().map_or(self.titlebar_height, |config| {
+            config.height_for(window, self.titlebar_height)
+        })
+    }
+
+    // The tiler partitions full frames. Inset each client separately so
+    // a window with a hidden titlebar gets every pixel of its cell.
+    fn layout_titlebar_height(&self) -> u32 {
+        if self.titlebar.is_some() { 0 } else { self.titlebar_height }
+    }
+
     pub fn set_titlebar_height(&mut self, height: u32) {
         self.titlebar_height = height;
         self.dirty = true;
@@ -3045,7 +3076,7 @@ impl WindowManager {
             }
             // Hit test the outer frame (borders + titlebar), the same rect the
             // renderer draws and the resize-edge detector uses.
-            let r = outer_frame(window.target_rect, border_size, self.titlebar_height);
+            let r = outer_frame(window.target_rect, border_size, self.titlebar_height_for(window));
             if r.width == 0 || r.height == 0 {
                 continue;
             }
@@ -3278,6 +3309,7 @@ impl WindowManager {
         self.windows.insert(
             id,
             Window {
+                client_decorated: false,
                 id,
                 app_id: app_id_str,
                 title: title.into(),
@@ -3845,7 +3877,7 @@ impl WindowManager {
     fn inner_rect_for_output(&self, output: OutputId) -> Option<Rect> {
         let base = self.work_area_for_output(output);
         let bp = self.border_size as i32;
-        let tb_h = self.titlebar_height as i32;
+        let tb_h = self.layout_titlebar_height() as i32;
         Some(Rect {
             x: base.x + self.outer as i32 + bp,
             y: base.y + self.outer as i32 + bp + tb_h,
@@ -3856,7 +3888,7 @@ impl WindowManager {
             height: base
                 .height
                 .saturating_sub(2 * self.outer)
-                .saturating_sub(self.titlebar_height)
+                .saturating_sub(self.layout_titlebar_height())
                 .saturating_sub(2 * self.border_size),
         })
     }
@@ -3888,7 +3920,7 @@ impl WindowManager {
         let Some(inner) = self.inner_rect_for_output(output) else {
             return false;
         };
-        let gap_v = self.inner as i32 + self.titlebar_height as i32;
+        let gap_v = self.inner as i32 + self.layout_titlebar_height() as i32;
         let total_px = match edge.axis {
             SplitAxis::Vertical => a.width as f64 + b.width as f64 + self.inner as f64,
             SplitAxis::Horizontal => a.height as f64 + b.height as f64 + gap_v.max(0) as f64,
@@ -4028,7 +4060,7 @@ impl WindowManager {
                 output_state.geometry
             } else {
                 let base = self.work_area_for_output(output);
-                let tb_h = self.titlebar_height as i32;
+                let tb_h = self.layout_titlebar_height() as i32;
                 match self.maximize_mode {
                     MaximizeMode::Edge => Rect {
                         x: base.x,
@@ -4089,7 +4121,7 @@ impl WindowManager {
         // this inset the frame overlaps top panels (waybar) — same accounting
         // the maximized path uses.
         let bp = self.border_size as i32;
-        let tb_h = self.titlebar_height as i32;
+        let tb_h = self.layout_titlebar_height() as i32;
         let inner = Rect {
             x: base.x + outer as i32 + bp,
             y: base.y + outer as i32 + bp + tb_h,
@@ -4538,6 +4570,69 @@ impl WindowManager {
     /// unmapped windows are not (no buffer or closing).
     pub fn end_alt_tab(&mut self) {
         self.alt_order.clear();
+        self.alt_scope = None;
+        self.alt_origin = None;
+    }
+
+    /// Return the stable candidate snapshot used by the frontend Alt-Tab
+    /// preview. The scope is part of the snapshot identity so a config reload
+    /// cannot leave a global preview masquerading as a workspace preview.
+    pub fn alt_tab_entries(&mut self, scope: FocusCycleScope) -> Vec<WindowId> {
+        self.prepare_alt_tab(scope);
+        self.alt_order.clone()
+    }
+
+    fn prepare_alt_tab(&mut self, scope: FocusCycleScope) {
+        if !self.alt_order.is_empty() && self.alt_scope == Some(scope) {
+            self.alt_order
+                .retain(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+            return;
+        }
+        self.alt_order.clear();
+        self.alt_scope = Some(scope);
+        self.alt_origin = self.focused;
+        // Give the preview a passport: workspace mode stays local, global mode
+        // gets to visit every monitor without sneaking through customs.
+        let output = self.focused_output_id();
+        let eligible = |manager: &Self, id: WindowId| {
+            manager.windows.get(&id).is_some_and(|w| {
+                w.mapped
+                    && (scope == FocusCycleScope::Global
+                        || (Some(w.output) == output
+                            && manager
+                                .outputs
+                                .get(&w.output)
+                                .is_some_and(|o| o.active_workspace == w.workspace)))
+            })
+        };
+        self.alt_order = self
+            .focus_history
+            .iter()
+            .copied()
+            .filter(|id| eligible(self, *id))
+            .collect();
+        for id in self.windows.keys().copied().collect::<Vec<_>>() {
+            if !self.alt_order.contains(&id) && eligible(self, id) {
+                self.alt_order.push(id);
+            }
+        }
+    }
+
+    /// The current selected item for a frontend switcher. Native Alt-Tab
+    /// selects by focusing, so the focused id is the single source of truth.
+    pub fn alt_tab_selected(&self) -> Option<WindowId> {
+        self.focused
+    }
+
+    /// Cancel a frontend switcher and return focus to the window that was
+    /// selected when the snapshot began.
+    pub fn cancel_alt_tab(&mut self) -> Option<WindowId> {
+        let origin = self.alt_origin;
+        if let Some(id) = origin {
+            let _ = self.focus_window_anywhere(id);
+        }
+        self.end_alt_tab();
+        origin
     }
 
     /// Windows-style Alt+Tab: snapshot the MRU order when Alt goes down and
@@ -4545,35 +4640,7 @@ impl WindowManager {
     /// each stop updates the live MRU history, but must not reshuffle the
     /// in-progress traversal.
     pub fn alt_tab(&mut self, delta: i32, scope: FocusCycleScope) -> bool {
-        if self.alt_order.is_empty() {
-            let output = self.focused_output_id();
-            let eligible = |manager: &Self, id: WindowId| {
-                manager.windows.get(&id).is_some_and(|w| {
-                    w.mapped
-                        && (scope == FocusCycleScope::Global
-                            || (Some(w.output) == output
-                                && manager
-                                    .outputs
-                                    .get(&w.output)
-                                    .is_some_and(|o| o.active_workspace == w.workspace)))
-                })
-            };
-            self.alt_order = self
-                .focus_history
-                .iter()
-                .copied()
-                .filter(|id| eligible(self, *id))
-                .collect();
-            // A window opened on an inactive workspace may never have entered
-            // focus history. It still belongs at the end of the switcher.
-            for id in self.windows.keys().copied().collect::<Vec<_>>() {
-                if !self.alt_order.contains(&id) && eligible(self, id) {
-                    self.alt_order.push(id);
-                }
-            }
-        }
-        self.alt_order
-            .retain(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+        self.prepare_alt_tab(scope);
         if self.alt_order.is_empty() {
             return false;
         }
@@ -4634,7 +4701,7 @@ impl WindowManager {
     /// is activated first (with its normal slide), then the window receives
     /// focus, restoring it first when it was minimized. No extra configure,
     /// event or wire field is invented.
-    fn focus_window_anywhere(&mut self, id: WindowId) -> bool {
+    pub fn focus_window_anywhere(&mut self, id: WindowId) -> bool {
         let Some((output, workspace)) = self.windows.get(&id).map(|w| (w.output, w.workspace))
         else {
             return false;
@@ -4671,7 +4738,12 @@ impl WindowManager {
         id
     }
 
-    fn set_target_rect(&mut self, id: WindowId, target: Rect) {
+    fn set_target_rect(&mut self, id: WindowId, mut target: Rect) {
+        if let Some(config) = &self.titlebar && let Some(window) = self.windows.get(&id) {
+            let inset = config.height_for(window, self.titlebar_height).min(target.height.saturating_sub(1));
+            target.y += inset as i32;
+            target.height -= inset;
+        }
         if let Some(window) = self.windows.get_mut(&id) {
             window.animate_target_rect(target, Instant::now());
             // rect stays zero until apply_layout confirms; the client drives buffer size
@@ -6353,6 +6425,39 @@ mod tests {
         assert!(!manager.window(first).unwrap().minimized);
         assert!(!manager.window(second).unwrap().focused);
         assert!(!manager.window(third).unwrap().focused);
+    }
+
+    #[test]
+    fn alt_tab_preview_snapshot_honors_scope_and_stays_stable() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        assert!(manager.add_workspace(output, 2, "2"));
+        assert!(manager.move_window_to_workspace(first, 2));
+
+        let workspace = manager.alt_tab_entries(FocusCycleScope::Workspace);
+        assert_eq!(workspace, vec![second]);
+
+        let global = manager.alt_tab_entries(FocusCycleScope::Global);
+        assert_eq!(global.len(), 2);
+        assert!(global.contains(&first));
+        assert!(global.contains(&second));
+        assert_eq!(manager.alt_tab_entries(FocusCycleScope::Global), global);
+    }
+
+    #[test]
+    fn overview_activation_switches_workspace_and_restores_window() {
+        let (mut manager, output) = manager();
+        let id = manager.add_window(output, "kitty", "one").unwrap();
+        assert!(manager.add_workspace(output, 2, "2"));
+        assert!(manager.move_window_to_workspace(id, 2));
+        assert!(manager.toggle_minimize(id));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 1);
+
+        assert!(manager.focus_window_anywhere(id));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 2);
+        assert_eq!(manager.focused_id(), Some(id));
+        assert!(!manager.window(id).unwrap().minimized);
     }
 
     #[test]

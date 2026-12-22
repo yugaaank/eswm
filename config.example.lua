@@ -75,7 +75,7 @@ es.dsp.set_border_color_focused(0, 200, 0, 255)   -- green
 es.dsp.set_border_color_unfocused(80, 80, 80, 255) -- gray
 es.dsp.set_titlebar_color_focused(40, 40, 60, 255)   -- dark slate when focused (fallback when inheriting)
 es.dsp.set_titlebar_color_unfocused(30, 30, 30, 255) -- dark gray when unfocused (fallback when inheriting)
-es.dsp.set_titlebar_inherit_window(true)             -- opt-in: titlebar = blurred clone of the window's top rows, flat dark chrome (default off = flat opaque colours above)
+es.dsp.set_titlebar_inherit_window(false)             -- opt-in: titlebar = blurred clone of the window's top rows, flat dark chrome (default off = flat opaque colours above)
 --es.dsp.set_titlebar_palette_path("~/.local/state/quickshell/kit/user/generated/colors.json") -- opt-in (e30s01): inherit wallpaper palette like GTK/KDE apps, darkened (focused x0.70, unfocused x0.52, luma-capped); wins over the manual colours above; "" clears
 es.dsp.set_corner_radius(0)                        -- stored; renderer clipping TBD
 es.dsp.set_maximize_mode("edge")                   -- "edge" = no gaps/border + flat bottom corners when maximized; "default" = normal rules
@@ -140,7 +140,25 @@ es.dsp.set_backdrop_blur(0.0)                      -- frosted backdrop radius px
 -- skips its whole family (entry and entry:...). Replace via es.config;
 -- {} skips nothing.
 -- es.config { layer_shadow_skip_namespaces = { "quickshell", "ambxst" } }
-es.dsp.set_titlebar_height(0)                      -- 0 = no titlebar; eswm-drawn titlebar when > 0
+-- Minimal titlebar. Glass frosts the desktop behind the strip only.
+-- Heights 20..64. Set icon_size to 0 to hide the left icon. Fullscreen
+-- never has a bar. Apps are matched by the exact app_id in esctl windows.
+es.titlebar {
+    enabled = true, height = 28, padding = 8, glass = false,
+    title = true, font_size = 13, icon_size = 16,
+    floating = true, tiled = false, maximized = false, client_decorated = false,
+    buttons = {
+        order = { "minimize", "maximize", "close" },
+        size = 24, spacing = 3, radius = 6, icon_size = 12, hover_ms = 120,
+    },
+    double_click = "maximize", middle_click = "minimize",
+    -- right_click = "maximize",
+    apps = {
+        kitty = { enabled = true, height = 26 },
+        vesktop = { enabled = false },
+        -- ["org.example.Editor"] = { glass = true, title = false },
+    },
+}
 -- Input devices (apply live on reload; defaults shown):
 -- es.config {
 --   pointer  = { sensitivity = 0.0, accel_profile = "adaptive", force_no_accel = false,

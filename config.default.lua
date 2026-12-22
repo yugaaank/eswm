@@ -93,6 +93,9 @@ es.bind("Super+Shift+Q", "quit")
 --es.dsp.set_master_orientation("right")        -- "left" | "right" | "top" | "bottom"
 --es.dsp.set_dwindle_split_ratio(1.0)           -- 0.1..=1.9, 1.0 = even splits
 
+-- Minimal floating titlebars. Use enabled = false to hide them.
+es.titlebar { glass = false }
+
 -- Titlebar colours from the wallpaper palette (e30s01, opt-in):
 -- point eswm at the Material palette file your shell generates
 -- (kit writes ~/.local/state/quickshell/kit/user/generated/colors.json;

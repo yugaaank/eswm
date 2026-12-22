@@ -27,6 +27,8 @@ jobs:
             libxcursor \
             libxkbcommon \
             pkgconf \
+            pango \
+            gdk-pixbuf2 \
             lua54
 
       # mlua-sys asks pkg-config for lua54.pc. Lua once hitched a ride as a

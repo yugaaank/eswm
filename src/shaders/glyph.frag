@@ -1,4 +1,4 @@
-// eswm titlebar glyphs: minimize (v), maximize (^), close (x).
+// eswm titlebar glyphs: minimize (line), maximize (square), close (x).
 //
 // Drawn as signed-distance strokes on the GPU so the buttons need no texture
 // and nothing is rasterised on the CPU. The three shapes differ only in their
@@ -38,17 +38,18 @@ void main() {
     vec2 c = size * 0.5;
     // Glyph half-width: a little under a third of the button, leaving the
     // click target larger than the ink (as every good UI does).
-    float s = min(size.x, size.y) * 0.30;
+    float s = min(size.x, size.y) * 0.36;
     float m = 0.0;
 
     if (kind < 0.5) {
-        // Minimize: a shallow down chevron.
-        m = max(stroke(p, c + vec2(-s, -s * 0.6), c + vec2(0.0, s * 0.6), thickness),
-                stroke(p, c + vec2(0.0, s * 0.6), c + vec2(s, -s * 0.6), thickness));
+        m = stroke(p, c - vec2(s, 0.0), c + vec2(s, 0.0), thickness);
     } else if (kind < 1.5) {
-        // Maximize: the same chevron pointing up.
-        m = max(stroke(p, c + vec2(-s, s * 0.6), c + vec2(0.0, -s * 0.6), thickness),
-                stroke(p, c + vec2(0.0, -s * 0.6), c + vec2(s, s * 0.6), thickness));
+        // Keep one square in both states. Soften just the corners.
+        float r = min(1.5, s);
+        vec2 q = abs(p - c) - vec2(s - r);
+        float d = abs(length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r);
+        float aa = 0.5 / scale;
+        m = 1.0 - smoothstep(thickness - aa, thickness + aa, d);
     } else {
         // Close: two crossing diagonals.
         m = max(stroke(p, c + vec2(-s, -s), c + vec2(s, s), thickness),

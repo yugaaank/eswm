@@ -2115,6 +2115,7 @@ fn apply_config_values(
             dec.inner = v;
         }
         if let Some(v) = values.titlebar_height {
+            dec.titlebar = None;
             dec.titlebar_height = v;
         }
         if let Some(v) = values.dock_height {
@@ -2684,6 +2685,18 @@ pub fn register_api(
 ) -> Result<(), mlua::Error> {
     // Register the `es` table with all submodules
     let es = lua.create_table()?;
+    es.set("titlebar", lua.create_function({
+        let decoration = decoration.clone();
+        move |lua, options: mlua::Table| {
+            use mlua::LuaSerdeExt;
+            let config: crate::titlebar::Config = lua.from_value(mlua::Value::Table(options))?;
+            config.validate()?;
+            let mut dec = decoration.borrow_mut();
+            dec.titlebar_height = if config.enabled { config.height } else { 0 };
+            dec.titlebar = Some(config);
+            Ok(())
+        }
+    })?)?;
 
     let lua_keybinds_cmd = lua_keybinds.clone();
     let staged_rules = window_rules.clone();
@@ -3588,7 +3601,9 @@ pub fn register_api(
     let dsp_set_titlebar_height = lua.create_function({
         let decoration = decoration.clone();
         move |_, height: u32| -> Result<(), mlua::Error> {
-            decoration.borrow_mut().titlebar_height = height;
+            let mut dec = decoration.borrow_mut();
+            dec.titlebar = None;
+            dec.titlebar_height = height;
             Ok(())
         }
     })?;
@@ -4058,6 +4073,20 @@ mod tests {
                 && b.mods.iter().any(|m| m == "logo")
                 && b.mods.iter().any(|m| m == "shift") == shift));
         }
+    }
+
+    #[test]
+    fn minimal_titlebar_config_is_atomic_and_legacy_height_still_works() {
+        let (lua, _, _, decoration, _) = test_api();
+        lua.load("es.titlebar {}").exec().unwrap();
+        assert_eq!(decoration.borrow().titlebar_height, 28);
+        lua.load("es.titlebar { height = 32, glass = true, apps = { vesktop = { enabled = false } } }").exec().unwrap();
+        for bad in ["height = 500", "style = 'traffic'", "buttons = {order = {'close','close','maximize'}}"] {
+            assert!(lua.load(format!("es.titlebar {{ {bad} }}")).exec().is_err());
+            assert_eq!(decoration.borrow().titlebar_height, 32);
+        }
+        lua.load("es.dsp.set_titlebar_height(0)").exec().unwrap();
+        assert_eq!(decoration.borrow().titlebar_height, 0);
     }
 
     #[test]

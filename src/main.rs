@@ -28,6 +28,7 @@ mod session_env;
 mod image_capture;
 mod screen_capture;
 mod shadow;
+mod titlebar;
 mod titlebar_clone;
 mod titlebar_palette;
 mod udev;
@@ -608,7 +609,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
                     motion.kind == crate::anim::PresenceKind::SlideDown && !motion.is_done(anim_now)
                 }) {
                     let decoration_above =
-                        state.decoration.borrow().titlebar_height as i32 + state.wm.border_size() as i32;
+                        state.wm.titlebar_height_for(window) as i32 + state.wm.border_size() as i32;
                     slide_travel(
                         output.geometry.y + output.geometry.height as i32,
                         base_rect.y,
@@ -1408,19 +1409,20 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
         tracing::warn!("toplevel committed before any output exists; not registering");
         return false;
     };
-    let (app_id, title) = with_states(surface, |states| {
+    let (app_id, title, client_decorated) = with_states(surface, |states| {
         // A committed toplevel without its data is a client that raced its
         // own creation (or is dying during teardown dispatch): register it
         // nameless instead of panicking across the FFI boundary.
         let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), true);
         };
         let Ok(data) = data.lock() else {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), true);
         };
         (
             data.app_id.clone().unwrap_or_default(),
             data.title.clone().unwrap_or_default(),
+            data.current_server_state().decoration_mode != Some(DecorationMode::ServerSide),
         )
     });
     let Some(id) = state.wm.add_window(output_id, app_id, title) else {
@@ -1446,6 +1448,8 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
     with_states(surface, |states| {
         states.data_map.insert_if_missing(|| id);
     });
+    // Clients that never negotiate xdg-decoration normally draw their own header.
+    state.wm.set_client_decorated(id, client_decorated);
     state.toplevels.insert(id, toplevel_for_registration);
     tracing::info!("toplevel first commit registered id={id:?}");
     // BUG-2026-12-08: add_window focused the new window in the WM,
@@ -1917,6 +1921,23 @@ impl WlrLayerShellHandler for State {
         let target = requested
             .and_then(|o| self.wm.output_id_by_name(&o.name()))
             .or_else(|| self.wm.focused_output_id());
+        // Layer surfaces (especially video wallpaper presenters) are sensitive
+        // to receiving two configures with different logical sizes. Ensure the
+        // target output has its configured scale before the first map/arrange,
+        // rather than correcting it after the layer has already been mapped.
+        if let Some(id) = target
+            && let Some(output) = self.layer_outputs.get(&id)
+        {
+            let scale = self
+                .input_config
+                .lock()
+                .unwrap()
+                .output_scale(&output.name())
+                .unwrap_or(smithay::output::Scale::Integer(1));
+            if (output.current_scale().fractional_scale() - scale.fractional_scale()).abs() > 0.0001 {
+                output.change_current_state(None, None, Some(scale), None);
+            }
+        }
         queue_layer_event(self, EventKind::LayerOpened, target);
         // Create the stable desktop wrapper; on first commit it gets mapped
         // into the target output's LayerMap, which sends anchored configures.
@@ -1926,9 +1947,10 @@ impl WlrLayerShellHandler for State {
         }
         self.layer_wrappers.push(wrapper);
         tracing::info!("layer mapped: ns={namespace:?} output={target:?}");
-        // Creation is a layer-surface state change (e06s03): map/configure now
-        // so the client can proceed; keyboard focus is decided on commit/unmap.
-        self.map_layer_surfaces();
+        // The first client commit is the layer-shell handshake that provides
+        // its anchors/size. Map then, once, so the initial configure reflects
+        // the settled output geometry. Mapping here and again on commit emits
+        // two different configures and makes video presenters restart forever.
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
@@ -1953,11 +1975,12 @@ impl WlrLayerShellHandler for State {
     }
 }
 
-// Tell clients eswm provides server-side decoration so they drop their own CSD
-// title bar. eswm itself draws no title bar — just the window border — so a
-// tiled window is bare content inside its border.
+// Negotiated decorations belong to eswm, including when a titlebar is hidden.
 impl XdgDecorationHandler for State {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        if let Some(id) = window_id_of(toplevel.wl_surface()) {
+            self.wm.set_client_decorated(id, false);
+        }
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
@@ -2051,12 +2074,16 @@ impl State {
                 continue;
             };
             let mut map = layer_map_for_output(&output);
+            let mut mapped_new_layer = false;
             for (_, layer) in tagged.iter().filter(|(layer_id, _)| *layer_id == id) {
                 if map.layer_for_surface(layer.wl_surface(), WindowSurfaceType::ALL).is_none() {
                     let _ = map.map_layer(layer);
+                    mapped_new_layer = true;
                 }
             }
-            map.arrange();
+            if !mapped_new_layer {
+                map.arrange();
+            }
             let zone = map.non_exclusive_zone();
             // Drop the map guard before touching wm state: layer_map_for_output
             // deadlocks if the same output's guard is acquired twice.
@@ -3426,6 +3453,7 @@ fn apply_decoration_to_wm(state: &mut State) {
     let titlebar_color_focused = d.titlebar_color_focused;
     let titlebar_color_unfocused = d.titlebar_color_unfocused;
     let titlebar_height = d.titlebar_height;
+    state.wm.titlebar = d.titlebar.clone();
     let dock_height = d.dock_height;
     let per_output_docks: Vec<(wm::OutputId, u32)> = state
         .wm
@@ -3618,7 +3646,11 @@ impl State {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn animations_going(&self) -> bool {
         let now = Instant::now();
-        self.wm.presence_animations_going()
+        self.udev
+            .as_ref()
+            .and_then(|u| u.title_fade_until)
+            .is_some_and(|end| now < end)
+            || self.wm.presence_animations_going()
             || self.wm.geometry_animations_going()
             || self.wm.workspace_animations_going()
             || self.close_snapshots.iter().any(|snapshot| !snapshot.motion.is_done(now))
@@ -7178,6 +7210,52 @@ mod tests {
         let value: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(value["ok"]["minimized"], json!(false), "unset restores: {response}");
         assert_eq!(minimized(&mut state), json!(false));
+    }
+
+    #[test]
+    fn control_overview_and_alt_tab_backends_expose_frontend_snapshots() {
+        let mut state = clean_state();
+        let output = state.wm.focused_output_id().expect("virtual output");
+        let first = state.wm.add_window(output, "kitty", "one").expect("first");
+        let second = state.wm.add_window(output, "foot", "two").expect("second");
+        assert!(state.wm.add_workspace(output, 2, "2"));
+        assert!(state.wm.move_window_to_workspace(first, 2));
+
+        let overview: Value = serde_json::from_str(&handle_request(
+            &mut state,
+            r#"{"id": 1, "cmd": "overview.entries"}"#,
+        ))
+        .unwrap();
+        assert_eq!(overview["ok"]["workspaces"].as_array().unwrap().len(), 2);
+        assert!(overview["ok"]["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|workspace| !workspace["windows"].as_array().unwrap().is_empty()));
+
+        let workspace_alt: Value = serde_json::from_str(&handle_request(
+            &mut state,
+            r#"{"id": 2, "cmd": "alt_tab.entries"}"#,
+        ))
+        .unwrap();
+        assert_eq!(workspace_alt["ok"]["scope"], "workspace");
+        assert_eq!(workspace_alt["ok"]["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(workspace_alt["ok"]["windows"][0]["id"], second);
+
+        state.input_config.lock().unwrap().alt_tab_scope = wm::FocusCycleScope::Global;
+        let global_alt: Value = serde_json::from_str(&handle_request(
+            &mut state,
+            r#"{"id": 3, "cmd": "alt_tab.begin"}"#,
+        ))
+        .unwrap();
+        assert_eq!(global_alt["ok"]["scope"], "global");
+        assert_eq!(global_alt["ok"]["windows"].as_array().unwrap().len(), 2);
+        let committed: Value = serde_json::from_str(&handle_request(
+            &mut state,
+            r#"{"id": 4, "cmd": "alt_tab.commit"}"#,
+        ))
+        .unwrap();
+        assert_eq!(committed["ok"]["selected"], second);
     }
 
     // e13s04t1: config.reload re-executes the Lua config through the control
