@@ -5,7 +5,7 @@ no X11 path and no nested Wayland backend.
 
 ## Required pkg-config modules
 
-Pkg-config modules: libdrm gbm pixman-1 libinput libseat xkbcommon lua54
+Pkg-config modules: libdrm gbm pixman-1 libinput libseat xkbcommon lua54 pangocairo gdk-pixbuf-2.0
 
 `lua54` is pinned because `mlua-sys` asks pkg-config for `lua54.pc`. It once
 hitched a ride as a transitive dependency, and CI caught a bad case of the
@@ -13,12 +13,12 @@ missing-lua when that changed.
 
 ## Arch packages
 
-Arch packages: base-devel git rust libdrm pixman mesa wayland wayland-protocols libinput libxcursor libxkbcommon pkgconf lua54 seatd python python-yaml
+Arch packages: base-devel git rust libdrm pixman mesa wayland wayland-protocols libinput libxcursor libxkbcommon pkgconf lua54 seatd python python-yaml pango gdk-pixbuf2
 
 Install them:
 
 ```bash
-sudo pacman -S --needed base-devel git rust libdrm pixman mesa wayland wayland-protocols libinput libxcursor libxkbcommon pkgconf lua54 seatd python python-yaml
+sudo pacman -S --needed base-devel git rust libdrm pixman mesa wayland wayland-protocols libinput libxcursor libxkbcommon pkgconf lua54 seatd python python-yaml pango gdk-pixbuf2
 ```
 
 `seatd` provides `libseat.pc`; `python` and `python-yaml` run the spec linter.

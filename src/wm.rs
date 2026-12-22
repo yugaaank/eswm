@@ -456,6 +456,7 @@ impl MaximizeMotion {
 
 #[derive(Clone, Debug)]
 pub struct Window {
+    pub client_decorated: bool,
     pub id: WindowId,
     pub app_id: String,
     pub title: String,
@@ -1634,8 +1635,8 @@ impl DecorationConfig {
             border_color_unfocused: [60, 60, 60, 255],
             corner_radius: 0,
             maximize_mode: MaximizeMode::Edge,
-            titlebar: None,
-            titlebar_height: 0,
+            titlebar: Some(crate::titlebar::Config::default()),
+            titlebar_height: crate::titlebar::Config::default().height,
             // Muted grey, not the old near-white: a titlebar is chrome, and
             // chrome that shouts is chrome you want to remove. The glyph ink
             // is derived from this by luminance (see glyph::icon_color).
@@ -2275,6 +2276,13 @@ impl WindowManager {
         };
         window.input_region = region;
         true
+    }
+
+    pub fn set_client_decorated(&mut self, id: WindowId, client_decorated: bool) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.client_decorated = client_decorated;
+            self.dirty = true;
+        }
     }
 
     pub fn set_window_meta(&mut self, id: WindowId, app_id: String, title: String) -> bool {
@@ -3299,6 +3307,7 @@ impl WindowManager {
         self.windows.insert(
             id,
             Window {
+                client_decorated: false,
                 id,
                 app_id: app_id_str,
                 title: title.into(),

@@ -1,12 +1,21 @@
-story: e35s01
+spec: specs/epics/e35-minimal-titlebar/e35s01-minimal.md
+story_id: e35s01
+title: Minimal titlebar
+status: in_progress
 risk: P2
 tasks:
-  - title: Resolve Lua visibility and geometry for layout and input
+  - id: e35s01t1
+    status: passing
+    description: Resolve Lua visibility and geometry for layout and input
     risk: P2
     verify: cargo test minimal_titlebar
-  - title: Draw cached text, icon, glass and controls
+  - id: e35s01t2
+    status: passing
+    description: Draw cached text, icon, glass and controls
     risk: P2
     verify: cargo test titlebar
-  - title: Ship default and example configuration
+  - id: e35s01t3
+    status: passing
+    description: Ship default and example configuration
     risk: P3
     verify: luac -p config.default.lua

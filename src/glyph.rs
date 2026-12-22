@@ -1,4 +1,4 @@
-//! Titlebar glyphs: minimize (v), maximize (^), close (x).
+//! Titlebar glyphs: minimize (line), maximize (square), close (x).
 //!
 //! Adapted from cosmic-comp's `PixelShaderElement` (GPL-3.0-only, Copyright
 //! (C) 2023 System76, Inc.).

@@ -1409,19 +1409,20 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
         tracing::warn!("toplevel committed before any output exists; not registering");
         return false;
     };
-    let (app_id, title) = with_states(surface, |states| {
+    let (app_id, title, client_decorated) = with_states(surface, |states| {
         // A committed toplevel without its data is a client that raced its
         // own creation (or is dying during teardown dispatch): register it
         // nameless instead of panicking across the FFI boundary.
         let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), true);
         };
         let Ok(data) = data.lock() else {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), true);
         };
         (
             data.app_id.clone().unwrap_or_default(),
             data.title.clone().unwrap_or_default(),
+            data.current_server_state().decoration_mode != Some(DecorationMode::ServerSide),
         )
     });
     let Some(id) = state.wm.add_window(output_id, app_id, title) else {
@@ -1447,6 +1448,8 @@ fn register_toplevel_on_first_commit(state: &mut State, surface: &WlSurface) -> 
     with_states(surface, |states| {
         states.data_map.insert_if_missing(|| id);
     });
+    // Clients that never negotiate xdg-decoration normally draw their own header.
+    state.wm.set_client_decorated(id, client_decorated);
     state.toplevels.insert(id, toplevel_for_registration);
     tracing::info!("toplevel first commit registered id={id:?}");
     // BUG-2026-12-08: add_window focused the new window in the WM,
@@ -1954,11 +1957,12 @@ impl WlrLayerShellHandler for State {
     }
 }
 
-// Tell clients eswm provides server-side decoration so they drop their own CSD
-// title bar. eswm itself draws no title bar — just the window border — so a
-// tiled window is bare content inside its border.
+// Negotiated decorations belong to eswm, including when a titlebar is hidden.
 impl XdgDecorationHandler for State {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        if let Some(id) = window_id_of(toplevel.wl_surface()) {
+            self.wm.set_client_decorated(id, false);
+        }
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
@@ -3620,7 +3624,11 @@ impl State {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn animations_going(&self) -> bool {
         let now = Instant::now();
-        self.wm.presence_animations_going()
+        self.udev
+            .as_ref()
+            .and_then(|u| u.title_fade_until)
+            .is_some_and(|end| now < end)
+            || self.wm.presence_animations_going()
             || self.wm.geometry_animations_going()
             || self.wm.workspace_animations_going()
             || self.close_snapshots.iter().any(|snapshot| !snapshot.motion.is_done(now))

@@ -2115,6 +2115,7 @@ fn apply_config_values(
             dec.inner = v;
         }
         if let Some(v) = values.titlebar_height {
+            dec.titlebar = None;
             dec.titlebar_height = v;
         }
         if let Some(v) = values.dock_height {
@@ -3600,7 +3601,9 @@ pub fn register_api(
     let dsp_set_titlebar_height = lua.create_function({
         let decoration = decoration.clone();
         move |_, height: u32| -> Result<(), mlua::Error> {
-            decoration.borrow_mut().titlebar_height = height;
+            let mut dec = decoration.borrow_mut();
+            dec.titlebar = None;
+            dec.titlebar_height = height;
             Ok(())
         }
     })?;

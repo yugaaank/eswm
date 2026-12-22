@@ -10,6 +10,8 @@ modules=(
     libseat
     xkbcommon
     lua54
+    pangocairo
+    gdk-pixbuf-2.0
 )
 
 missing=0
