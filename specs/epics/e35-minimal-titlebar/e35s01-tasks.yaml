@@ -1,0 +1,12 @@
+story: e35s01
+risk: P2
+tasks:
+  - title: Resolve Lua visibility and geometry for layout and input
+    risk: P2
+    verify: cargo test minimal_titlebar
+  - title: Draw cached text, icon, glass and controls
+    risk: P2
+    verify: cargo test titlebar
+  - title: Ship default and example configuration
+    risk: P3
+    verify: luac -p config.default.lua

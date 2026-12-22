@@ -4061,6 +4061,20 @@ mod tests {
     }
 
     #[test]
+    fn minimal_titlebar_config_is_atomic_and_legacy_height_still_works() {
+        let (lua, _, _, decoration, _) = test_api();
+        lua.load("es.titlebar {}").exec().unwrap();
+        assert_eq!(decoration.borrow().titlebar_height, 28);
+        lua.load("es.titlebar { height = 32, glass = true, apps = { vesktop = { enabled = false } } }").exec().unwrap();
+        for bad in ["height = 500", "style = 'traffic'", "buttons = {order = {'close','close','maximize'}}"] {
+            assert!(lua.load(format!("es.titlebar {{ {bad} }}")).exec().is_err());
+            assert_eq!(decoration.borrow().titlebar_height, 32);
+        }
+        lua.load("es.dsp.set_titlebar_height(0)").exec().unwrap();
+        assert_eq!(decoration.borrow().titlebar_height, 0);
+    }
+
+    #[test]
     fn keybind_parse_stores_xkb_keysym_case_insensitive() {
         let (lua, keybinds, _input_config, _decoration, _cmd_rx) = test_api();
         lua.load(r#"es.bind("Super+Return", "spawn_terminal")"#)
