@@ -114,3 +114,73 @@ impl Config {
         app.and_then(|a| a.height).unwrap_or(base)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wm::{ClientMode, Rect, WindowManager};
+
+    #[test]
+    fn minimal_titlebar_tracks_mode_and_reserves_only_visible_space() {
+        let mut wm = WindowManager::new();
+        let output = wm.add_output(
+            "test",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+        );
+        let id = wm.add_window(output, "kitty", "Terminal").unwrap();
+        wm.set_mode(id, ClientMode::tiled());
+        wm.titlebar = Some(Config::default());
+        wm.set_titlebar_height(28);
+        wm.arrange_output(output);
+        let full = wm.window(id).unwrap().target_rect;
+        wm.titlebar.as_mut().unwrap().tiled = true;
+        wm.arrange_output(output);
+        let w = wm.window(id).unwrap();
+        assert_eq!(w.target_rect.y, full.y + 28);
+        assert_eq!(w.target_rect.height, full.height - 28);
+        wm.toggle_maximized(id);
+        assert_eq!(wm.titlebar_height_for(wm.window(id).unwrap()), 0);
+    }
+
+    #[test]
+    fn minimal_titlebar_keeps_controls_in_bounds_and_title_centered() {
+        let cfg = Config::default();
+        for width in 1..600 {
+            let rect = Rect {
+                x: 10,
+                y: 60,
+                width,
+                height: 90,
+            };
+            let layout = cfg.layout(rect, 28, "kitty");
+            for (_, r) in layout.buttons.iter() {
+                if r.width == 0 {
+                    continue;
+                }
+                assert!(r.x >= rect.x && r.x + r.width as i32 <= rect.x + width as i32);
+                assert!(
+                    r.x >= layout.title.x + layout.title.width as i32 || layout.title.width == 0
+                );
+            }
+            if layout.title.width > 0 {
+                assert_eq!(
+                    2 * (layout.title.x - rect.x) + layout.title.width as i32,
+                    width as i32
+                );
+                assert_eq!(layout.icon.x, rect.x + 8);
+            }
+        }
+    }
+
+    #[test]
+    fn minimal_titlebar_rasterizes_unicode_and_icon_fallback() {
+        let label = label_pixels("Terminal — Ελληνικά", 180, 28, 13, [240; 4]).unwrap();
+        assert!(label.iter().any(|v| *v > 0));
+        assert_eq!(icon_pixels("invalid/app", 16).len(), 16 * 16 * 4);
+    }
+}
