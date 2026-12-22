@@ -19,7 +19,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    wm::{ClientMode, Placement, Presentation, Rect},
+    wm::{ClientMode, FocusCycleScope, Placement, Presentation, Rect},
     State,
 };
 
@@ -497,6 +497,37 @@ fn dispatch(state: &mut State, cmd: &str, args: &Value) -> Result<Value, String>
         "window.list" => Ok(Value::Array(windows_json(state))),
         "workspace.list" => Ok(Value::Array(workspaces_json(state))),
         "output.list" => Ok(Value::Array(outputs_json(state))),
+        "overview.entries" => Ok(overview_json(state)),
+        "overview.activate" => {
+            let id = window_id(args)?;
+            if !state.wm.focus_window_anywhere(id) {
+                return Err(format!("cannot activate window {id}"));
+            }
+            crate::apply_layout(state);
+            Ok(json!({"activated": id}))
+        }
+        "alt_tab.entries" | "alt_tab.begin" => {
+            let scope = configured_alt_tab_scope(state);
+            Ok(alt_tab_json(state, scope))
+        }
+        "alt_tab.next" | "alt_tab.prev" => {
+            let scope = configured_alt_tab_scope(state);
+            let delta = if cmd == "alt_tab.prev" { -1 } else { 1 };
+            if state.wm.alt_tab(delta, scope) {
+                crate::apply_layout(state);
+            }
+            Ok(alt_tab_json(state, scope))
+        }
+        "alt_tab.commit" => {
+            let selected = state.wm.alt_tab_selected();
+            state.wm.end_alt_tab();
+            Ok(json!({"selected": selected}))
+        }
+        "alt_tab.cancel" => {
+            let selected = state.wm.cancel_alt_tab();
+            crate::apply_layout(state);
+            Ok(json!({"selected": selected}))
+        }
         // e13s04: re-execute the saved Lua config. The socket is 0600
         // same-user, and the config file is the user's own — reloading it
         // is not a privilege boundary, it is a convenience with a return
@@ -864,6 +895,58 @@ fn windows_json(state: &State) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn configured_alt_tab_scope(state: &State) -> FocusCycleScope {
+    state.input_config.lock().unwrap().alt_tab_scope
+}
+
+fn overview_json(state: &State) -> Value {
+    let workspaces: Vec<Value> = state
+        .wm
+        .workspaces()
+        .filter(|workspace| !workspace.windows.is_empty())
+        .map(|workspace| {
+            let active = state
+                .wm
+                .output(workspace.output)
+                .map(|output| output.active_workspace == workspace.id)
+                .unwrap_or(false);
+            let windows: Vec<Value> = workspace
+                .windows
+                .iter()
+                .filter_map(|id| state.wm.window(*id).map(window_json))
+                .collect();
+            json!({
+                "id": workspace.id,
+                "name": workspace.name,
+                "output": workspace.output,
+                "active": active,
+                "focused": workspace.focused,
+                "windows": windows,
+            })
+        })
+        .collect();
+    json!({
+        "focused_window": state.wm.focused_id(),
+        "workspaces": workspaces,
+    })
+}
+
+fn alt_tab_json(state: &mut State, scope: FocusCycleScope) -> Value {
+    let ids = state.wm.alt_tab_entries(scope);
+    let windows: Vec<Value> = ids
+        .into_iter()
+        .filter_map(|id| state.wm.window(id).map(window_json))
+        .collect();
+    json!({
+        "scope": match scope {
+            FocusCycleScope::Workspace => "workspace",
+            FocusCycleScope::Global => "global",
+        },
+        "selected": state.wm.alt_tab_selected(),
+        "windows": windows,
+    })
 }
 
 /// Peer pid of the Wayland client behind a window, if it still lives.

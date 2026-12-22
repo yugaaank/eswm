@@ -1035,6 +1035,8 @@ pub struct WindowManager {
     /// linear history scan per comparison.
     focus_ranks: HashMap<WindowId, usize>,
     alt_order: Vec<WindowId>,
+    alt_scope: Option<FocusCycleScope>,
+    alt_origin: Option<WindowId>,
     /// Set when any state changes; arrange_output lays out only when dirty.
     dirty: bool,
 }
@@ -4568,6 +4570,69 @@ impl WindowManager {
     /// unmapped windows are not (no buffer or closing).
     pub fn end_alt_tab(&mut self) {
         self.alt_order.clear();
+        self.alt_scope = None;
+        self.alt_origin = None;
+    }
+
+    /// Return the stable candidate snapshot used by the frontend Alt-Tab
+    /// preview. The scope is part of the snapshot identity so a config reload
+    /// cannot leave a global preview masquerading as a workspace preview.
+    pub fn alt_tab_entries(&mut self, scope: FocusCycleScope) -> Vec<WindowId> {
+        self.prepare_alt_tab(scope);
+        self.alt_order.clone()
+    }
+
+    fn prepare_alt_tab(&mut self, scope: FocusCycleScope) {
+        if !self.alt_order.is_empty() && self.alt_scope == Some(scope) {
+            self.alt_order
+                .retain(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+            return;
+        }
+        self.alt_order.clear();
+        self.alt_scope = Some(scope);
+        self.alt_origin = self.focused;
+        // Give the preview a passport: workspace mode stays local, global mode
+        // gets to visit every monitor without sneaking through customs.
+        let output = self.focused_output_id();
+        let eligible = |manager: &Self, id: WindowId| {
+            manager.windows.get(&id).is_some_and(|w| {
+                w.mapped
+                    && (scope == FocusCycleScope::Global
+                        || (Some(w.output) == output
+                            && manager
+                                .outputs
+                                .get(&w.output)
+                                .is_some_and(|o| o.active_workspace == w.workspace)))
+            })
+        };
+        self.alt_order = self
+            .focus_history
+            .iter()
+            .copied()
+            .filter(|id| eligible(self, *id))
+            .collect();
+        for id in self.windows.keys().copied().collect::<Vec<_>>() {
+            if !self.alt_order.contains(&id) && eligible(self, id) {
+                self.alt_order.push(id);
+            }
+        }
+    }
+
+    /// The current selected item for a frontend switcher. Native Alt-Tab
+    /// selects by focusing, so the focused id is the single source of truth.
+    pub fn alt_tab_selected(&self) -> Option<WindowId> {
+        self.focused
+    }
+
+    /// Cancel a frontend switcher and return focus to the window that was
+    /// selected when the snapshot began.
+    pub fn cancel_alt_tab(&mut self) -> Option<WindowId> {
+        let origin = self.alt_origin;
+        if let Some(id) = origin {
+            let _ = self.focus_window_anywhere(id);
+        }
+        self.end_alt_tab();
+        origin
     }
 
     /// Windows-style Alt+Tab: snapshot the MRU order when Alt goes down and
@@ -4575,35 +4640,7 @@ impl WindowManager {
     /// each stop updates the live MRU history, but must not reshuffle the
     /// in-progress traversal.
     pub fn alt_tab(&mut self, delta: i32, scope: FocusCycleScope) -> bool {
-        if self.alt_order.is_empty() {
-            let output = self.focused_output_id();
-            let eligible = |manager: &Self, id: WindowId| {
-                manager.windows.get(&id).is_some_and(|w| {
-                    w.mapped
-                        && (scope == FocusCycleScope::Global
-                            || (Some(w.output) == output
-                                && manager
-                                    .outputs
-                                    .get(&w.output)
-                                    .is_some_and(|o| o.active_workspace == w.workspace)))
-                })
-            };
-            self.alt_order = self
-                .focus_history
-                .iter()
-                .copied()
-                .filter(|id| eligible(self, *id))
-                .collect();
-            // A window opened on an inactive workspace may never have entered
-            // focus history. It still belongs at the end of the switcher.
-            for id in self.windows.keys().copied().collect::<Vec<_>>() {
-                if !self.alt_order.contains(&id) && eligible(self, id) {
-                    self.alt_order.push(id);
-                }
-            }
-        }
-        self.alt_order
-            .retain(|id| self.windows.get(id).is_some_and(|w| w.mapped));
+        self.prepare_alt_tab(scope);
         if self.alt_order.is_empty() {
             return false;
         }
@@ -4664,7 +4701,7 @@ impl WindowManager {
     /// is activated first (with its normal slide), then the window receives
     /// focus, restoring it first when it was minimized. No extra configure,
     /// event or wire field is invented.
-    fn focus_window_anywhere(&mut self, id: WindowId) -> bool {
+    pub fn focus_window_anywhere(&mut self, id: WindowId) -> bool {
         let Some((output, workspace)) = self.windows.get(&id).map(|w| (w.output, w.workspace))
         else {
             return false;
@@ -6388,6 +6425,39 @@ mod tests {
         assert!(!manager.window(first).unwrap().minimized);
         assert!(!manager.window(second).unwrap().focused);
         assert!(!manager.window(third).unwrap().focused);
+    }
+
+    #[test]
+    fn alt_tab_preview_snapshot_honors_scope_and_stays_stable() {
+        let (mut manager, output) = manager();
+        let first = manager.add_window(output, "kitty", "one").unwrap();
+        let second = manager.add_window(output, "kitty", "two").unwrap();
+        assert!(manager.add_workspace(output, 2, "2"));
+        assert!(manager.move_window_to_workspace(first, 2));
+
+        let workspace = manager.alt_tab_entries(FocusCycleScope::Workspace);
+        assert_eq!(workspace, vec![second]);
+
+        let global = manager.alt_tab_entries(FocusCycleScope::Global);
+        assert_eq!(global.len(), 2);
+        assert!(global.contains(&first));
+        assert!(global.contains(&second));
+        assert_eq!(manager.alt_tab_entries(FocusCycleScope::Global), global);
+    }
+
+    #[test]
+    fn overview_activation_switches_workspace_and_restores_window() {
+        let (mut manager, output) = manager();
+        let id = manager.add_window(output, "kitty", "one").unwrap();
+        assert!(manager.add_workspace(output, 2, "2"));
+        assert!(manager.move_window_to_workspace(id, 2));
+        assert!(manager.toggle_minimize(id));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 1);
+
+        assert!(manager.focus_window_anywhere(id));
+        assert_eq!(manager.output(output).unwrap().active_workspace, 2);
+        assert_eq!(manager.focused_id(), Some(id));
+        assert!(!manager.window(id).unwrap().minimized);
     }
 
     #[test]

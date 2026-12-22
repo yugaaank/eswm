@@ -1126,7 +1126,17 @@ pub fn run_udev() -> Result<(), Box<dyn std::error::Error>> {
     // Hybrid dGPU clients fall back to Linear buffers, which the scanout GPU
     // can import; the old second preference tranche is what let a client
     // allocate where the compositor could not draw.
-    let dmabuf_formats = renderer.dmabuf_formats();
+    // Do not advertise multi-plane YUV formats to layer-shell clients yet.
+    // skwd-wall-vk otherwise selects its NV12 zero-copy presentation path;
+    // those buffers decode successfully but are not renderable through the
+    // compositor's WaylandSurfaceRenderElement path on this GPU.  Restricting
+    // feedback to RGB formats makes the client use its RGB conversion path,
+    // which is handled by the same import/render pipeline as static wallpaper.
+    let dmabuf_formats: Vec<_> = renderer
+        .dmabuf_formats()
+        .into_iter()
+        .filter(|format| !matches!(format.code, Fourcc::Nv12 | Fourcc::P010))
+        .collect();
     let mut builder =
         DmabufFeedbackBuilder::new(primary_for_dmabuf.dev_id(), dmabuf_formats.clone());
     if dmabuf_formats.iter().next().is_some() {
@@ -4301,6 +4311,7 @@ enum RenderBand {
     OverlayTop,
     Dock,
     Windows,
+    Bottom,
     Background,
 }
 
@@ -4333,6 +4344,7 @@ fn render_band_order(fullscreen_active: bool, session_locked: bool) -> Vec<Rende
         RenderBand::OverlayTop,
         RenderBand::Dock,
         RenderBand::Windows,
+        RenderBand::Bottom,
         RenderBand::Background,
     ]);
     bands
@@ -5986,7 +5998,17 @@ impl State {
         output.set_preferred(wl_mode);
         // e08s03t5: apply the configured per-output scale before the first
         // frame; Scale::Fractional is what wl_output/fractional clients see.
-        let scale = self.input_config.lock().unwrap().output_scale(&output_name);
+        // Use the compositor's normal 1x scale until Lua configuration is
+        // available. Starting at the backend's implicit scale and correcting
+        // it a moment later emits two layer-shell configures (e.g. 960x581,
+        // then 1920x1200); video presenters treat that as a resize loop and
+        // never get a stable frame.
+        let scale = self
+            .input_config
+            .lock()
+            .unwrap()
+            .output_scale(&output_name)
+            .or(Some(smithay::output::Scale::Integer(1)));
         let (x, y) = resolve_output_position(&self.decoration.borrow(), &self.wm, &output_name);
         output.change_current_state(Some(wl_mode), None, scale, Some((x, y).into()));
 
@@ -6356,6 +6378,9 @@ impl State {
             }
         }
         for (name, scale, output, mode_size) in planned {
+            if (output.current_scale().fractional_scale() - scale.fractional_scale()).abs() < 0.0001 {
+                continue;
+            }
             output.change_current_state(None, None, Some(scale), None);
             info!("output {name} scale set to {}", scale.fractional_scale());
             let Some(output_id) = self.wm.output_id_by_name(&name) else {
@@ -7174,7 +7199,8 @@ impl State {
         // geometry. Overlay/top layers render above windows, bottom/background
         // below (elements list is top-to-bottom, cursor is pushed first).
         let mut layer_elements_above: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
-        let mut layer_elements_below: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        let mut layer_elements_bottom: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
+        let mut layer_elements_background: Vec<EswmRenderElements<UdevRenderer<'_>>> = Vec::new();
         // BUG-2026-12-09-LAYER-GLASS-STACKING: per-band decoration scratch
         // vecs, appended after every tree via append_layer_decorations.
         // Set in the layer loop when any surface wants glass (texture
@@ -7207,6 +7233,7 @@ impl State {
             .collect();
         for (id, output) in &self.layer_outputs {
             let mut map = layer_map_for_output(output);
+            let mut mapped_new_layer = false;
             for (layer_id, layer) in &tagged {
                 if layer_id != id {
                     continue;
@@ -7216,9 +7243,16 @@ impl State {
                     .is_none()
                 {
                     let _ = map.map_layer(layer);
+                    mapped_new_layer = true;
                 }
             }
-            map.arrange();
+            // map_layer() already arranges and sends the configure. Calling
+            // arrange() again in the same frame emitted a second configure
+            // with a different logical size, which makes video layer-shell
+            // clients restart their renderer continuously.
+            if !mapped_new_layer {
+                map.arrange();
+            }
             let origin = output.current_location();
             let out_scale = output.current_scale().fractional_scale();
             // Output rect in logical coords for the layer-cover test
@@ -7269,7 +7303,8 @@ impl State {
                 }
                 let target = match layer.layer() {
                     WlrLayer::Overlay | WlrLayer::Top => &mut layer_elements_above,
-                    WlrLayer::Bottom | WlrLayer::Background => &mut layer_elements_below,
+                    WlrLayer::Bottom => &mut layer_elements_bottom,
+                    WlrLayer::Background => &mut layer_elements_background,
                 };
                 target.extend(tree.into_iter().map(EswmRenderElements::Surface));
                 // e22s03: opt-in liquid glass under this layer surface,
@@ -7612,7 +7647,7 @@ impl State {
             layer_shadow_above,
         );
         append_layer_decorations(
-            &mut layer_elements_below,
+            &mut layer_elements_bottom,
             layer_glass_below,
             layer_shadow_below,
         );
@@ -9210,7 +9245,8 @@ impl State {
                 RenderBand::OverlayTop => frame_elements.append(&mut layer_elements_above),
                 RenderBand::Dock => frame_elements.append(&mut dock_elements),
                 RenderBand::Windows => frame_elements.append(&mut elements),
-                RenderBand::Background => frame_elements.append(&mut layer_elements_below),
+                RenderBand::Bottom => frame_elements.append(&mut layer_elements_bottom),
+                RenderBand::Background => frame_elements.append(&mut layer_elements_background),
             }
         }
         elements = frame_elements;
