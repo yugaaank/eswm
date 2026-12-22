@@ -28,6 +28,7 @@ mod session_env;
 mod image_capture;
 mod screen_capture;
 mod shadow;
+mod titlebar;
 mod titlebar_clone;
 mod titlebar_palette;
 mod udev;
@@ -608,7 +609,7 @@ pub(crate) fn placed_windows(state: &mut State) -> Vec<PlacedWindow> {
                     motion.kind == crate::anim::PresenceKind::SlideDown && !motion.is_done(anim_now)
                 }) {
                     let decoration_above =
-                        state.decoration.borrow().titlebar_height as i32 + state.wm.border_size() as i32;
+                        state.wm.titlebar_height_for(window) as i32 + state.wm.border_size() as i32;
                     slide_travel(
                         output.geometry.y + output.geometry.height as i32,
                         base_rect.y,
@@ -3426,6 +3427,7 @@ fn apply_decoration_to_wm(state: &mut State) {
     let titlebar_color_focused = d.titlebar_color_focused;
     let titlebar_color_unfocused = d.titlebar_color_unfocused;
     let titlebar_height = d.titlebar_height;
+    state.wm.titlebar = d.titlebar.clone();
     let dock_height = d.dock_height;
     let per_output_docks: Vec<(wm::OutputId, u32)> = state
         .wm

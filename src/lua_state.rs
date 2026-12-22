@@ -2684,6 +2684,18 @@ pub fn register_api(
 ) -> Result<(), mlua::Error> {
     // Register the `es` table with all submodules
     let es = lua.create_table()?;
+    es.set("titlebar", lua.create_function({
+        let decoration = decoration.clone();
+        move |lua, options: mlua::Table| {
+            use mlua::LuaSerdeExt;
+            let config: crate::titlebar::Config = lua.from_value(mlua::Value::Table(options))?;
+            config.validate()?;
+            let mut dec = decoration.borrow_mut();
+            dec.titlebar_height = if config.enabled { config.height } else { 0 };
+            dec.titlebar = Some(config);
+            Ok(())
+        }
+    })?)?;
 
     let lua_keybinds_cmd = lua_keybinds.clone();
     let staged_rules = window_rules.clone();

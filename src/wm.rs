@@ -1010,6 +1010,7 @@ pub struct WindowManager {
     titlebar_color_unfocused: [u8; 4],
     /// Titlebar height (px). Extends the hit-test area upward past the window frame
     /// so clicks on the titlebar register as hitting the window.
+    pub(crate) titlebar: Option<crate::titlebar::Config>,
     titlebar_height: u32,
     /// Dock bar height (px). eswm draws a simple dock bar at the bottom of the
     /// output when > 0; reserved from the work area so tiled windows stay clear.
@@ -1067,6 +1068,8 @@ pub struct BorderFrame {
 /// from the renderer again. (The maximize button used to work, honest — until
 /// nobody told the client about it.)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TitlebarButton {
     Close,
     Maximize,
@@ -1461,6 +1464,7 @@ pub struct DecorationConfig {
     pub maximize_mode: MaximizeMode,
     /// Titlebar height (px). eswm draws a titlebar strip with buttons at the
     /// top of each window when > 0; clients draw below it.
+    pub titlebar: Option<crate::titlebar::Config>,
     pub titlebar_height: u32,
     /// Titlebar strip focused color (RGBA). Used when titlebar_height > 0.
     pub titlebar_color_focused: [u8; 4],
@@ -1630,6 +1634,7 @@ impl DecorationConfig {
             border_color_unfocused: [60, 60, 60, 255],
             corner_radius: 0,
             maximize_mode: MaximizeMode::Edge,
+            titlebar: None,
             titlebar_height: 0,
             // Muted grey, not the old near-white: a titlebar is chrome, and
             // chrome that shouts is chrome you want to remove. The glyph ink
@@ -1784,6 +1789,7 @@ impl WindowManager {
             // is derived from this by luminance (see glyph::icon_color).
             titlebar_color_focused: [56, 58, 62, 255],
             titlebar_color_unfocused: [42, 44, 47, 255],
+            titlebar: None,
             titlebar_height: 0,
             dock_height: 0,
             dwindle_split_ratio: 1.0,
@@ -2733,6 +2739,21 @@ impl WindowManager {
         self.titlebar_color_unfocused
     }
 
+    pub fn titlebar_height_for(&self, window: &Window) -> u32 {
+        if window.mode.presentation == Presentation::Fullscreen {
+            return 0;
+        }
+        self.titlebar.as_ref().map_or(self.titlebar_height, |config| {
+            config.height_for(window, self.titlebar_height)
+        })
+    }
+
+    // The tiler partitions full frames. Inset each client separately so
+    // a window with a hidden titlebar gets every pixel of its cell.
+    fn layout_titlebar_height(&self) -> u32 {
+        if self.titlebar.is_some() { 0 } else { self.titlebar_height }
+    }
+
     pub fn set_titlebar_height(&mut self, height: u32) {
         self.titlebar_height = height;
         self.dirty = true;
@@ -3045,7 +3066,7 @@ impl WindowManager {
             }
             // Hit test the outer frame (borders + titlebar), the same rect the
             // renderer draws and the resize-edge detector uses.
-            let r = outer_frame(window.target_rect, border_size, self.titlebar_height);
+            let r = outer_frame(window.target_rect, border_size, self.titlebar_height_for(window));
             if r.width == 0 || r.height == 0 {
                 continue;
             }
@@ -3845,7 +3866,7 @@ impl WindowManager {
     fn inner_rect_for_output(&self, output: OutputId) -> Option<Rect> {
         let base = self.work_area_for_output(output);
         let bp = self.border_size as i32;
-        let tb_h = self.titlebar_height as i32;
+        let tb_h = self.layout_titlebar_height() as i32;
         Some(Rect {
             x: base.x + self.outer as i32 + bp,
             y: base.y + self.outer as i32 + bp + tb_h,
@@ -3856,7 +3877,7 @@ impl WindowManager {
             height: base
                 .height
                 .saturating_sub(2 * self.outer)
-                .saturating_sub(self.titlebar_height)
+                .saturating_sub(self.layout_titlebar_height())
                 .saturating_sub(2 * self.border_size),
         })
     }
@@ -3888,7 +3909,7 @@ impl WindowManager {
         let Some(inner) = self.inner_rect_for_output(output) else {
             return false;
         };
-        let gap_v = self.inner as i32 + self.titlebar_height as i32;
+        let gap_v = self.inner as i32 + self.layout_titlebar_height() as i32;
         let total_px = match edge.axis {
             SplitAxis::Vertical => a.width as f64 + b.width as f64 + self.inner as f64,
             SplitAxis::Horizontal => a.height as f64 + b.height as f64 + gap_v.max(0) as f64,
@@ -4028,7 +4049,7 @@ impl WindowManager {
                 output_state.geometry
             } else {
                 let base = self.work_area_for_output(output);
-                let tb_h = self.titlebar_height as i32;
+                let tb_h = self.layout_titlebar_height() as i32;
                 match self.maximize_mode {
                     MaximizeMode::Edge => Rect {
                         x: base.x,
@@ -4089,7 +4110,7 @@ impl WindowManager {
         // this inset the frame overlaps top panels (waybar) — same accounting
         // the maximized path uses.
         let bp = self.border_size as i32;
-        let tb_h = self.titlebar_height as i32;
+        let tb_h = self.layout_titlebar_height() as i32;
         let inner = Rect {
             x: base.x + outer as i32 + bp,
             y: base.y + outer as i32 + bp + tb_h,
@@ -4671,7 +4692,12 @@ impl WindowManager {
         id
     }
 
-    fn set_target_rect(&mut self, id: WindowId, target: Rect) {
+    fn set_target_rect(&mut self, id: WindowId, mut target: Rect) {
+        if let Some(config) = &self.titlebar && let Some(window) = self.windows.get(&id) {
+            let inset = config.height_for(window, self.titlebar_height).min(target.height.saturating_sub(1));
+            target.y += inset as i32;
+            target.height -= inset;
+        }
         if let Some(window) = self.windows.get_mut(&id) {
             window.animate_target_rect(target, Instant::now());
             // rect stays zero until apply_layout confirms; the client drives buffer size

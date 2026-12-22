@@ -4000,7 +4000,6 @@ fn update_resize_cursor(state: &mut State) {
                 Some(split_cursor_icon(split.axis))
             } else {
                 let bs = state.wm.border_size();
-                let tb = state.decoration.borrow().titlebar_height;
                 state
                     .wm
                     .window_at((pos.x, pos.y), bs)
@@ -4011,7 +4010,7 @@ fn update_resize_cursor(state: &mut State) {
                     })
                     .and_then(|w| {
                         wm::resize_edge_at(
-                            wm::outer_frame(w.target_rect, bs, tb),
+                            wm::outer_frame(w.target_rect, bs, state.wm.titlebar_height_for(w)),
                             (pos.x, pos.y),
                             RESIZE_HANDLE_PADDING,
                         )
@@ -5149,7 +5148,6 @@ impl State {
                             layer.layer()
                         );
                     } else {
-                        let titlebar_height = self.decoration.borrow().titlebar_height;
                         if mods.logo && (button == BTN_LEFT || button == BTN_RIGHT) {
                             // Super+drag keeps the old shortcut: left moves, right
                             // resizes from the bottom-right corner.
@@ -5176,6 +5174,7 @@ impl State {
                             let rect = window.target_rect;
                             let mode = window.mode;
                             let output = window.output;
+                            let titlebar_height = self.wm.titlebar_height_for(window);
                             let tb = titlebar_height as f64;
                             let in_titlebar = location.y >= rect.y as f64 - tb && location.y < rect.y as f64
                                 && location.x >= rect.x as f64 && location.x < rect.x as f64 + rect.width as f64;
@@ -7872,6 +7871,7 @@ impl State {
             // They render as a plain surface tree at the positioner-resolved
             // origin (GTK draws its own menu frame and shadow).
             let is_popup = *id == crate::POPUP_FAKE_ID;
+            let titlebar_height = self.wm.window(*id).map_or(0, |w| self.wm.titlebar_height_for(w));
             let has_window = self.wm.window(*id).is_some();
             // A closing snapshot keeps its last surface but has no live WM
             // window to frame, so it skips decorations yet still paints.
