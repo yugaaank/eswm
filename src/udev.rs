@@ -12,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use smithay::desktop::{WindowSurfaceType, layer_map_for_output, utils::under_from_surface_tree};
+use smithay::desktop::{
+    WindowSurfaceType, layer_map_for_output,
+    utils::{take_presentation_feedback_surface_tree, under_from_surface_tree},
+};
 pub use smithay::utils::SERIAL_COUNTER as SCOUNTER;
 use smithay::wayland::shell::wlr_layer::Layer as WlrLayer;
 use smithay::{
@@ -9432,11 +9435,39 @@ impl State {
                 // change has no primary-plane damage yet still moves the cursor,
                 // and skipping the flip made the cursor vanish.
                 let mut empty_error = false;
+                // Collect wp_presentation feedback from every surface drawn in
+                // this frame and hand it to queue_frame as user-data; the
+                // frame_finish handler marks it presented on the flip (and
+                // dropping it marks it discarded). Without this, self-
+                // presenting clients (skwd-wall-vk video wallpapers) stall
+                // at presented=0 and never show frames.
+                let mut feedback = OutputPresentationFeedback::new(&output);
+                for wl_surface in placed.iter().map(|t| &t.0) {
+                    take_presentation_feedback_surface_tree(
+                        wl_surface,
+                        &mut feedback,
+                        |_, _| Some(output.clone()),
+                        |_, _| wp_presentation_feedback::Kind::empty(),
+                    );
+                }
+                for layer in self.layer_shell_state.layer_surfaces() {
+                    take_presentation_feedback_surface_tree(
+                        layer.wl_surface(),
+                        &mut feedback,
+                        |_, _| Some(output.clone()),
+                        |_, _| wp_presentation_feedback::Kind::empty(),
+                    );
+                }
+                for lock_surface in self.lock_surfaces.values() {
+                    take_presentation_feedback_surface_tree(
+                        lock_surface.wl_surface(),
+                        &mut feedback,
+                        |_, _| Some(output.clone()),
+                        |_, _| wp_presentation_feedback::Kind::empty(),
+                    );
+                }
                 let queue_started = Instant::now();
-                let queued = match surface
-                    .drm_output
-                    .queue_frame(None::<OutputPresentationFeedback>)
-                {
+                let queued = match surface.drm_output.queue_frame(Some(feedback)) {
                     Ok(()) => {
                         surface.frame_in_flight = true;
                         surface.queued_at = Some(queue_started);

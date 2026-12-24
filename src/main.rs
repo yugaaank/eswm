@@ -44,7 +44,7 @@ use smithay::{
     delegate_alpha_modifier, delegate_compositor, delegate_data_device, delegate_ext_data_control,
     delegate_drm_syncobj, delegate_idle_inhibit, delegate_idle_notify,
     delegate_keyboard_shortcuts_inhibit,
-    delegate_layer_shell, delegate_security_context, delegate_single_pixel_buffer,
+    delegate_layer_shell, delegate_presentation, delegate_security_context, delegate_single_pixel_buffer,
     delegate_output, delegate_primary_selection, delegate_seat,
     delegate_session_lock,
     delegate_shm, delegate_viewporter, delegate_virtual_keyboard_manager,
@@ -88,6 +88,7 @@ use smithay::{
         fractional_scale::{
             FractionalScaleHandler, FractionalScaleManagerState, FractionalScaleStateUserData,
         },
+        presentation::PresentationState,
         pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
         pointer_gestures::PointerGesturesState,
         relative_pointer::RelativePointerManagerState,
@@ -2901,6 +2902,10 @@ pub(crate) struct State {
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
     layer_shell_state: WlrLayerShellState,
+    /// wp_presentation global (clock 1 = CLOCK_MONOTONIC): self-presenting
+    /// clients (video wallpapers) pace commits on feedback delivery.
+    #[allow(dead_code)] // global registration only; smithay drives events
+    presentation_state: PresentationState,
     /// e17s01: wlr foreign toplevel manager (taskbar window lists).
     foreign_toplevel_state: foreign_toplevel::ForeignToplevelState,
     /// e26s01: ext foreign toplevel list (window enumeration for
@@ -3231,6 +3236,7 @@ fn new_state(
         smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<State>(dh);
     let screencopy_state = screen_capture::ScreencopyState::new::<State>(dh);
     let image_capture_state = image_capture::ImageCaptureState::new::<State>(dh);
+    let presentation_state = PresentationState::new::<State>(dh, 1);
     let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
     let cursor_shape_state = CursorShapeManagerState::new::<State>(dh);
     let relative_pointer_state = RelativePointerManagerState::new::<State>(dh);
@@ -3282,6 +3288,7 @@ fn new_state(
         compositor_state,
         xdg_shell_state: XdgShellState::new::<State>(dh),
         layer_shell_state,
+        presentation_state,
         foreign_toplevel_state,
         ext_foreign_toplevel_list_state,
         ext_toplevel_sync: foreign_toplevel::ExtForeignToplevelSync::default(),
@@ -3948,6 +3955,7 @@ delegate_single_pixel_buffer!(State);
 delegate_security_context!(State);
 delegate_xdg_decoration!(State);
 delegate_layer_shell!(State);
+delegate_presentation!(State);
 delegate_output!(State);
 delegate_compositor!(State);
 delegate_shm!(State);
