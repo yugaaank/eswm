@@ -3591,6 +3591,9 @@ pub(crate) fn execute_action(
             if state.wm.alt_tab(delta, scope) {
                 crate::apply_layout(state);
                 state.redraw_needed = true;
+                if let Some(id) = state.wm.alt_tab_selected() {
+                    state.wm.events.queue(crate::control::EventKind::AltTab, serde_json::json!({"id": id}));
+                }
             }
         }
         "swap_focused_prev" => {
