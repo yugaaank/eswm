@@ -52,6 +52,10 @@ pub struct InputConfig {
     /// Windows Alt+Tab visits: the active workspace (default) or every
     /// workspace. Set with `es.config { alt_tab_scope = "global" }`.
     pub alt_tab_scope: FocusCycleScope,
+    /// Bidirectional cursor/focus coupling: hover focuses a window and
+    /// keyboard focus warps the cursor. Unset means on; `es.config {
+    /// follow_focus_cursor = false }` turns both directions off.
+    pub follow_focus_cursor: Option<bool>,
     /// e29s02: touchpad swipe threshold in libinput delta units.
     /// `es.config { gestures = { swipe_threshold = 100.0 } }`;
     /// unset resolves to the udev default at dispatch time.
@@ -771,6 +775,7 @@ struct ConfigValues {
     glass_layers: Option<HashMap<String, Option<String>>>,
     keymap: Option<String>,
     alt_tab_scope: Option<FocusCycleScope>,
+    follow_focus_cursor: Option<bool>,
     shadow_enabled: Option<bool>,
     shadow_blur: Option<u32>,
     shadow_offset_x: Option<i32>,
@@ -830,6 +835,7 @@ const CONFIG_KEYS: &[&str] = &[
     "glass_layers",
     "keymap",
     "alt_tab_scope",
+    "follow_focus_cursor",
     "shadow_enabled",
     "shadow_blur",
     "shadow_offset_x",
@@ -1372,6 +1378,7 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
                 FocusCycleScope::Workspace
             }
         });
+    values.follow_focus_cursor = config_bool(table, "follow_focus_cursor")?;
     values.shadow_enabled = config_bool(table, "shadow_enabled")?;
     values.shadow_blur = config_uint(table, "shadow_blur")?;
     values.shadow_offset_x = config_int(table, "shadow_offset_x")?;
@@ -2395,6 +2402,9 @@ fn apply_config_values(
     }
     if let Some(v) = values.alt_tab_scope {
         cfg.alt_tab_scope = v;
+    }
+    if let Some(v) = values.follow_focus_cursor {
+        cfg.follow_focus_cursor = Some(v);
     }
     if let Some(v) = values.workspace_swipe {
         cfg.workspace_swipe = v;
