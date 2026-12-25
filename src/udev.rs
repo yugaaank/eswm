@@ -2818,8 +2818,11 @@ pub(crate) fn backdrop_refresh_due(last: Option<Instant>, now: Instant) -> bool 
 /// every frame — a slideshow pretending to be a blur. Holding the last
 /// settled snapshot until the animation ends keeps the frost still and
 /// lets the window fade over it like a grown-up.
-pub(crate) fn backdrop_refresh_allowed(due: bool, animations_live: bool) -> bool {
-    due && !animations_live
+pub(crate) fn backdrop_refresh_allowed(due: bool, _animations_live: bool) -> bool {
+    // Animated geometry changes the backdrop key. Do not hold an old
+    // snapshot until the animation ends: that makes the blur visibly jump
+    // when moving content passes behind it.
+    due
 }
 
 /// BUG-2026-12-08: probe a surface buffer's dmabuf import once.
@@ -10776,10 +10779,10 @@ mod tests {
     #[test]
     fn backdrop_refresh_throttle_decision() {
         let now = Instant::now();
-        // Mid-animation the frost holds still: due or not, no re-freeze
-        // until the presence motion lands (the slideshow stays cancelled).
+        // Animation must not suppress a due refresh: moving content changes
+        // the sampled backdrop and stale frost produces visible glitches.
         assert!(backdrop_refresh_allowed(true, false));
-        assert!(!backdrop_refresh_allowed(true, true));
+        assert!(backdrop_refresh_allowed(true, true));
         assert!(!backdrop_refresh_allowed(false, false));
         assert!(backdrop_refresh_due(None, now), "first refresh always");
         assert!(
