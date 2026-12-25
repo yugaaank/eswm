@@ -5569,6 +5569,40 @@ mod tests {
     }
 
     #[test]
+    fn config_follow_focus_cursor_default_on_and_opt_out() {
+        let (lua, _keybinds, input_config, _decoration, _cmd_rx) = test_api();
+        assert_eq!(
+            input_config.lock().unwrap().follow_focus_cursor,
+            None,
+            "unset means enabled by default"
+        );
+
+        lua.load(r#"es.config { follow_focus_cursor = false }"#)
+            .exec()
+            .expect("opt-out");
+        assert_eq!(input_config.lock().unwrap().follow_focus_cursor, Some(false));
+
+        let err = lua
+            .load(r#"es.config { follow_focus_cursor = "maybe" }"#)
+            .exec()
+            .expect_err("non-boolean must error");
+        assert!(
+            err.to_string().contains("follow_focus_cursor"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            input_config.lock().unwrap().follow_focus_cursor,
+            Some(false),
+            "a rejected value leaves the live setting untouched"
+        );
+
+        lua.load(r#"es.config { follow_focus_cursor = true }"#)
+            .exec()
+            .expect("opt-in");
+        assert_eq!(input_config.lock().unwrap().follow_focus_cursor, Some(true));
+    }
+
+    #[test]
     fn config_maximize_mode_validates_and_applies() {
         let (lua, _keybinds, _input_config, decoration, _cmd_rx) = test_api();
         assert_eq!(
