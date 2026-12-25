@@ -531,10 +531,59 @@ algorithm per output (config key `tiling_layout` does the same):
   default `left`.
 - **equal** — equal-sized grid cells.
 - **dwindle** — a binary split tree per workspace: each new tiled window
-  splits the focused leaf (along its longer side), and closing a window
-  promotes its sibling into the freed slot.
+  splits the focused leaf (or the leaf nearest the pointer), and closing a
+  window promotes its sibling into the freed slot. Split axes follow the
+  container's aspect on each arrange unless preservation is enabled.
   `es.dsp.set_dwindle_split_ratio(f)` (config key `dwindle_split_ratio`,
-  0.1..=1.9, default 1.0) sets the new-split ratio; 1.0 is even.
+  0.1..=1.9, default 1.0) aliases `dwindle.default_split_ratio`.
+
+Dwindle settings are validated atomically in `es.config { dwindle = {...} }`.
+Omitted settings retain their current values; an invalid value rejects the
+entire config block. The nested `default_split_ratio` wins if its legacy
+top-level alias appears in the same block.
+
+| Setting | Default | Behavior |
+|---|---|---|
+| `force_split` | `0` | `0`: pointer half; `1`: new left/top; `2`: new right/bottom |
+| `preserve_split` | `false` | Keep split axes when containers resize |
+| `smart_split` | `false` | Choose the split direction from the cursor triangle; implies preservation |
+| `smart_resizing` | `true` | Super+RMB chooses a boundary from the pointer position; false uses tiling position |
+| `permanent_direction_override` | `false` | Keep preselect until changed, cleared, or this setting is disabled |
+| `split_width_multiplier` | `1.0` | Side-by-side when width > height × multiplier; range 0.1–3.0 |
+| `use_active_for_splits` | `true` | Prefer the focused tiled leaf; false prefers the pointer |
+| `default_split_ratio` | `1.0` | First-child share = ratio / 2; range 0.1–1.9 |
+| `split_bias` | `0` | `0`: ratio favors top/left; `1`: ratio favors the existing window |
+| `precise_mouse_move` | `false` | Super+LMB drop uses cursor triangles and retains split axes |
+
+The ratio scale now matches Hyprland: `1.6` means 80/20, replacing the earlier
+eswm ratio/(1+ratio) interpretation. New ratios affect new splits; use a layout
+message to change an existing split:
+
+```lua
+es.config { tiling_layout = "dwindle", dwindle = { preserve_split = true } }
+es.bind("Super+t", function() es.dsp.layout("togglesplit") end)
+es.bind("Super+r", function() es.dsp.layout("rotatesplit 90") end)
+es.bind("Super+s", function() es.dsp.layout("swapsplit") end)
+es.bind("Super+p", function() es.dsp.layout("preselect l") end)
+es.bind("Super+equal", function() es.dsp.layout("splitratio 1.6 exact") end)
+es.bind("Super+u", function() es.dsp.layout("movetoroot active unstable") end)
+es.bind("Super+y", function() es.dsp.window_pseudo() end)
+```
+
+`splitratio` accepts a signed delta or a value followed by `exact`, clamped
+to 0.1–1.9. `preselect` accepts l/r/u/d/t/b; empty or a non-direction clears
+it. `rotatesplit` accepts multiples of 90 (negative turns counterclockwise).
+`togglesplit` requires preservation. `movetoroot` and `window_pseudo` accept
+`active`, a numeric window ID (`id:12` or `address:0xc`), or a literal
+`class:app_id` / `title:window_title`. Unmatched selectors are no-ops.
+Pseudotiling keeps the window's preferred size centered in its tile and scales
+it down to fit; toggling off fills the tile again.
+
+Super+LMB moves a tiled dwindle window on release; Escape cancels the drop.
+Super+RMB resizes its internal split. Plain seam dragging is also supported,
+and ordinary clicks inside windows continue to reach clients.
+The legacy `dwindle_*` actions remain available, including the unconditional
+legacy `dwindle_toggle_split` and share-based increase/decrease actions.
 
 ## Floating windows
 

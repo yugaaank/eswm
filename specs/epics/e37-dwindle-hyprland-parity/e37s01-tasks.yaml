@@ -1,0 +1,31 @@
+spec: specs/epics/e37-dwindle-hyprland-parity/e37s01-hyprland-parity.md
+story_id: e37s01
+title: Hyprland Dwindle parity
+status: in_progress
+risk: P1
+tasks:
+  - id: e37s01t1
+    status: passing
+    description: Dwindle config model + Lua es.config.dwindle table validation and sync
+    risk: P2
+    verify: cargo test dwindle_config
+  - id: e37s01t2
+    status: passing
+    description: Dynamic split axes, force_split, smart_split, use_active_for_splits, split_bias, split_width_multiplier
+    risk: P1
+    verify: cargo test dwindle_tree
+  - id: e37s01t3
+    status: passing
+    description: Layout message parser and tree ops (movetoroot, preselect, rotatesplit, splitratio, swapsplit, togglesplit)
+    risk: P1
+    verify: cargo test dwindle_message
+  - id: e37s01t4
+    status: passing
+    description: window.pseudo, smart_resizing, precise_mouse_move wiring
+    risk: P1
+    verify: cargo clippy && cargo test && cargo build
+  - id: e37s01t5
+    status: blocked
+    description: Operator live DRM UAT for dynamic splits, layout messages, pseudo, and pointer drags
+    risk: P1
+    verify: Follow specs/epics/e37-dwindle-hyprland-parity/verification.md live checklist from a logged-out TTY

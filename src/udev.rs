@@ -200,6 +200,8 @@ enum DragMode {
     /// e10s02t7: dragging an internal tiling boundary changes split weights,
     /// not a window rect.
     TilingSplit,
+    /// Commit tree placement only on release, so Escape needs no rollback.
+    TiledMove,
 }
 
 #[derive(Clone, Copy)]
@@ -3714,6 +3716,22 @@ pub(crate) fn execute_action(
                 crate::apply_layout(state);
             }
         }
+        "togglesplit" | "swapsplit" | "rotatesplit" | "movetoroot" | "splitratio" => {
+            use crate::dwindle::{Message, RatioChange};
+            let message = match action {
+                "togglesplit" => Message::ToggleSplit,
+                "swapsplit" => Message::SwapSplit,
+                "rotatesplit" => Message::RotateSplit(arg.unwrap_or(90)),
+                "movetoroot" => Message::MoveToRoot {
+                    window: arg.map(|id| id.to_string()), unstable: false,
+                },
+                _ => Message::SplitRatio(RatioChange::Delta(arg.unwrap_or(5) as f64 / 100.0)),
+            };
+            crate::control::apply_cmd(state, crate::control::CompCmd::Dwindle(message));
+        }
+        "window_pseudo" => {
+            crate::control::apply_cmd(state, crate::control::CompCmd::TogglePseudo(arg.map(|id| id.to_string())));
+        }
         "dwindle_swap_split" => {
             if state.wm.swap_focused_split() {
                 crate::apply_layout(state);
@@ -4000,7 +4018,7 @@ fn update_resize_cursor(state: &mut State) {
         Some(d) => match d.mode {
             DragMode::Resize => Some(resize_cursor_icon(d.edge)),
             DragMode::TilingSplit => d.split.map(|s| split_cursor_icon(s.axis)),
-            DragMode::Move => None,
+            DragMode::Move | DragMode::TiledMove => None,
         },
         None => {
             // A bar/launcher covers any window handle behind it; showing a
@@ -4640,7 +4658,7 @@ fn drag_rect(
         DragMode::Resize => wm::resize_rect(drag.orig_rect, drag.edge, dx, dy, min, max),
         // Split drags never move a window rect; the branch in drag_update
         // handles them before this helper is called.
-        DragMode::TilingSplit => drag.orig_rect,
+        DragMode::TilingSplit | DragMode::TiledMove => drag.orig_rect,
     }
 }
 
@@ -4677,7 +4695,7 @@ fn cancel_active_drag(state: &mut State) -> bool {
         return true;
     }
     // A split drag has no window rect to restore; its weights stay put.
-    if !matches!(drag.mode, DragMode::TilingSplit)
+    if !matches!(drag.mode, DragMode::TilingSplit | DragMode::TiledMove)
         && state.wm.set_window_rect(drag.window, drag.orig_rect)
     {
         crate::apply_layout(state);
@@ -4700,6 +4718,13 @@ fn drag_update(state: &mut State, pos: Point<f64, Logical>) -> Option<wm::Window
         return None;
     }
     let drag = state.udev.as_ref().unwrap().drag?;
+    if matches!(drag.mode, DragMode::TiledMove) {
+        let past_threshold = (pos.x - drag.start.x).hypot(pos.y - drag.start.y) >= DRAG_THRESHOLD;
+        if !drag.cancelled && past_threshold
+            && let Some(drag) = state.udev.as_mut().and_then(|u| u.drag.as_mut())
+        { drag.armed = true; }
+        return None;
+    }
     // e10s02t7: split drags change layout inputs instead of a window rect.
     if matches!(drag.mode, DragMode::TilingSplit) {
         if drag.cancelled {
@@ -4722,6 +4747,11 @@ fn drag_update(state: &mut State, pos: Point<f64, Logical>) -> Option<wm::Window
                 wm::SplitAxis::Horizontal => dy,
             };
             if state.wm.adjust_split(output, split, delta) {
+                // Split inputs already contain the previous motion. Charging
+                // the whole journey again would turn a slow drag into a catapult.
+                if let Some(drag) = state.udev.as_mut().and_then(|u| u.drag.as_mut()) {
+                    drag.start = pos;
+                }
                 crate::apply_layout(state);
                 state.redraw_needed = true;
             }
@@ -5334,19 +5364,32 @@ impl State {
                             // Super+drag keeps the old shortcut: left moves, right
                             // resizes from the bottom-right corner.
                             if let Some(id) = self.wm.window_at((location.x, location.y), self.wm.border_size())
-                                && self.wm.window(id).map(|w| w.mode.placement == wm::Placement::Floating && w.mode.presentation == wm::Presentation::Normal).unwrap_or(false) {
+                                && self.wm.window(id).is_some_and(|w| w.mode.presentation == wm::Presentation::Normal) {
                                     let rect = self.wm.window(id).unwrap().target_rect;
+                                    let window = self.wm.window(id).unwrap();
+                                    let floating = window.mode.placement == wm::Placement::Floating;
+                                    let dwindle = self.wm.output(window.output).is_some_and(|out| out.tiling_layout == wm::TilingLayout::Dwindle);
+                                    let split = if !floating && button == BTN_RIGHT {
+                                        self.wm.dwindle_resize_edge(window.output, (location.x, location.y))
+                                    } else { None };
+                                    if floating || (dwindle && (button == BTN_LEFT || split.is_some())) {
                                     self.udev.as_mut().unwrap().drag = Some(DragState {
                                         window: id,
-                                        mode: if button == BTN_LEFT { DragMode::Move } else { DragMode::Resize },
+                                        mode: match (floating, button) {
+                                            (true, BTN_LEFT) => DragMode::Move,
+                                            (true, _) => DragMode::Resize,
+                                            (false, BTN_LEFT) => DragMode::TiledMove,
+                                            (false, _) => DragMode::TilingSplit,
+                                        },
                                         start: location,
                                         orig_rect: rect,
                                         button,
                                         edge: wm::ResizeEdge::SouthEast,
-                                        split: None,
+                                        split,
                                         armed: false,
                                         cancelled: false,
                                     });
+                                    }
                                 }
                         } else if let Some(id) = self.wm.window_at((location.x, location.y), self.wm.border_size())
                             && let Some(window) = self.wm.window(id) {
@@ -5403,11 +5446,10 @@ impl State {
                                 // Internal boundaries own a 6px grab zone. Outer
                                 // frame and window centres fall through to focus.
                                 let rects = self.wm.tiled_split_rects(output);
-                                if let Some(split) = wm::tiling_split_edge_at(
-                                    &rects,
-                                    (location.x, location.y),
-                                    RESIZE_HANDLE_PADDING as f64,
-                                ) {
+                                let split = wm::tiling_split_edge_at(
+                                    &rects, (location.x, location.y), RESIZE_HANDLE_PADDING as f64,
+                                );
+                                if let Some(split) = split {
                                     self.udev.as_mut().unwrap().drag = Some(DragState {
                                         window: id,
                                         mode: DragMode::TilingSplit,
@@ -5547,8 +5589,15 @@ impl State {
                     // matching client-facing release (its press was swallowed too).
                     swallow_client_button =
                         drag_consumes_button(self.udev.as_ref().unwrap().drag, button);
-                    if swallow_client_button {
-                        self.udev.as_mut().unwrap().drag = None;
+                    if swallow_client_button
+                        && let Some(drag) = self.udev.as_mut().unwrap().drag.take()
+                        && matches!(drag.mode, DragMode::TiledMove)
+                        && drag.armed && !drag.cancelled && !self.session_locked
+                    {
+                        let pos = self.udev.as_ref().unwrap().pointer_location;
+                        if self.wm.move_dwindle_window(drag.window, (pos.x, pos.y)) {
+                            crate::apply_layout(self);
+                        }
                     }
                     // e13s01: a release that lands after lock() must not leak
                     // to whatever surface held pointer focus before the lock —
@@ -10151,12 +10200,12 @@ mod tests {
                 .wm
                 .workspaces()
                 .find(|w| !w.windows.is_empty())
-                .and_then(|w| w.preselect_axis)
+                .and_then(|w| w.preselect)
         };
         let _ = execute_action(&mut state, "dwindle_preselect", Some(1), &None, &None);
-        assert_eq!(stored(&state), Some(wm::SplitAxis::Horizontal));
+        assert_eq!(stored(&state), Some(crate::dwindle::PreselectDir::Bottom));
         let _ = execute_action(&mut state, "dwindle_preselect", None, &None, &None);
-        assert_eq!(stored(&state), Some(wm::SplitAxis::Vertical));
+        assert_eq!(stored(&state), Some(crate::dwindle::PreselectDir::Right));
     }
 
     // e32s06t3: add_master/remove_master dispatch through execute_action.

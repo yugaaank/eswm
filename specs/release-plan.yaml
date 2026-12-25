@@ -395,3 +395,14 @@ epics:
       texture reclamation. First slice rate-limits driver cache cleanup;
       follow-up slices are selected from local-TTY CPU/RAM profiles.
       Spec: specs/epics/e33-performance/epic.yaml.
+  - id: e37
+    slug: dwindle-hyprland-parity
+    title: "Hyprland Dwindle parity"
+    wsjf_rank: 35
+    status: in_progress
+    stories: [e37s01]
+    description: |
+      All ten dwindle settings, dynamic split axes, cursor-aware insertion,
+      layout messages, pseudotiling, tiled moves and split resizing.
+      Implementation and automated checks complete; live DRM UAT pending.
+      Spec: specs/epics/e37-dwindle-hyprland-parity/epic.yaml.

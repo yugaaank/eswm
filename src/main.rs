@@ -17,6 +17,7 @@ mod banner;
 mod border;
 mod clip;
 mod control;
+mod dwindle;
 mod edid;
 mod foreign_toplevel;
 mod glyph;
@@ -3473,9 +3474,17 @@ fn apply_decoration_to_wm(state: &mut State) {
     let wm_mode = d.wm_mode;
     let tiling_layout = d.tiling_layout;
     let master_orientation = d.master_orientation;
-    let dwindle_split_ratio = d.dwindle_split_ratio;
+    let dwindle_config = d.dwindle_config;
     let maximize_mode = d.maximize_mode;
     drop(d);
+    // Any setter below may arrange. Install split policy and pointer context
+    // first so this sync never briefly tiles with last frame's rules.
+    state.wm.set_dwindle_config(dwindle_config);
+    state.wm.set_maximize_mode(maximize_mode);
+    if let Some(udev) = state.udev.as_ref() {
+        let pos = udev.pointer_location;
+        state.wm.sync_pointer_output((pos.x, pos.y));
+    }
     state.wm.set_outer(outer);
     state.wm.set_inner(inner);
     state.wm.set_border_size(border_size);
@@ -3490,8 +3499,6 @@ fn apply_decoration_to_wm(state: &mut State) {
     state.wm.set_tiling_layout(tiling_layout);
     // e32s03: orientation storage is per-output, the config key is global.
     state.wm.set_master_orientation_all(master_orientation);
-    state.wm.set_dwindle_split_ratio(dwindle_split_ratio);
-    state.wm.set_maximize_mode(maximize_mode);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

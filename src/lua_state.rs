@@ -701,6 +701,7 @@ struct ConfigValues {
     tiling_layout: Option<TilingLayout>,
     master_orientation: Option<MasterOrientation>,
     dwindle_split_ratio: Option<f64>,
+    dwindle: Option<DwindleConfigPatch>,
     border_size: Option<u32>,
     outer_gap: Option<u32>,
     inner_gap: Option<u32>,
@@ -802,6 +803,20 @@ struct ConfigValues {
     gesture_swipe_threshold: Option<f64>,
 }
 
+#[derive(Debug, Default)]
+struct DwindleConfigPatch {
+    force_split: Option<crate::dwindle::ForceSplit>,
+    preserve_split: Option<bool>,
+    smart_split: Option<bool>,
+    smart_resizing: Option<bool>,
+    permanent_direction_override: Option<bool>,
+    split_width_multiplier: Option<f64>,
+    use_active_for_splits: Option<bool>,
+    default_split_ratio: Option<f64>,
+    split_bias: Option<crate::dwindle::SplitBias>,
+    precise_mouse_move: Option<bool>,
+}
+
 const CONFIG_KEYS: &[&str] = &[
     "wm_mode",
     "tiling_layout",
@@ -811,6 +826,7 @@ const CONFIG_KEYS: &[&str] = &[
     "inner_gap",
     "master_orientation",
     "dwindle_split_ratio",
+    "dwindle",
     "titlebar_height",
     "dock_height",
     "corner_radius",
@@ -1344,6 +1360,50 @@ fn validate_config_table(lua: &Lua, table: &Table) -> Result<ConfigValues, mlua:
         return Err(mlua::Error::RuntimeError(format!(
             "config key 'dwindle_split_ratio': {ratio} is outside 0.1..=1.9"
         )));
+    }
+    if let Some(dwindle) = config_table_field(table, "dwindle")? {
+        check_config_keys(
+            &dwindle,
+            &[
+                "force_split", "preserve_split", "smart_split", "smart_resizing",
+                "permanent_direction_override", "split_width_multiplier",
+                "use_active_for_splits", "default_split_ratio", "split_bias",
+                "precise_mouse_move",
+            ],
+            "dwindle.",
+        )?;
+        let mut patch = DwindleConfigPatch::default();
+        if let Some(value) = config_int(&dwindle, "force_split")? {
+            patch.force_split = Some(crate::dwindle::ForceSplit::from_i32(value).ok_or_else(|| {
+                mlua::Error::RuntimeError("config key 'dwindle.force_split': expected 0, 1, or 2".into())
+            })?);
+        }
+        patch.preserve_split = config_bool(&dwindle, "preserve_split")?;
+        patch.smart_split = config_bool(&dwindle, "smart_split")?;
+        patch.smart_resizing = config_bool(&dwindle, "smart_resizing")?;
+        patch.permanent_direction_override = config_bool(&dwindle, "permanent_direction_override")?;
+        patch.use_active_for_splits = config_bool(&dwindle, "use_active_for_splits")?;
+        patch.precise_mouse_move = config_bool(&dwindle, "precise_mouse_move")?;
+        patch.split_width_multiplier = config_number(&dwindle, "split_width_multiplier")?;
+        if let Some(value) = patch.split_width_multiplier
+            && (!value.is_finite() || !(0.1..=3.0).contains(&value))
+        {
+            return Err(mlua::Error::RuntimeError("config key 'dwindle.split_width_multiplier': expected 0.1..=3.0".into()));
+        }
+        patch.default_split_ratio = config_number(&dwindle, "default_split_ratio")?;
+        if let Some(value) = patch.default_split_ratio
+            && (!value.is_finite() || !(0.1..=1.9).contains(&value))
+        {
+            return Err(mlua::Error::RuntimeError("config key 'dwindle.default_split_ratio': expected 0.1..=1.9".into()));
+        }
+        if let Some(value) = config_int(&dwindle, "split_bias")? {
+            patch.split_bias = Some(match value {
+                0 => crate::dwindle::SplitBias::Directional,
+                1 => crate::dwindle::SplitBias::Current,
+                _ => return Err(mlua::Error::RuntimeError("config key 'dwindle.split_bias': expected 0 or 1".into())),
+            });
+        }
+        values.dwindle = Some(patch);
     }
     values.border_size = config_uint(table, "border_size")?;
     values.outer_gap = config_uint(table, "outer_gap")?;
@@ -2111,6 +2171,22 @@ fn apply_config_values(
         }
         if let Some(v) = values.dwindle_split_ratio {
             dec.dwindle_split_ratio = v;
+            dec.dwindle_config.default_split_ratio = v;
+        }
+        if let Some(patch) = values.dwindle {
+            let default_ratio = patch.default_split_ratio;
+            let cfg = &mut dec.dwindle_config;
+            if let Some(v) = patch.force_split { cfg.force_split = v; }
+            if let Some(v) = patch.preserve_split { cfg.preserve_split = v; }
+            if let Some(v) = patch.smart_split { cfg.smart_split = v; }
+            if let Some(v) = patch.smart_resizing { cfg.smart_resizing = v; }
+            if let Some(v) = patch.permanent_direction_override { cfg.permanent_direction_override = v; }
+            if let Some(v) = patch.split_width_multiplier { cfg.split_width_multiplier = v; }
+            if let Some(v) = patch.use_active_for_splits { cfg.use_active_for_splits = v; }
+            if let Some(v) = default_ratio { cfg.default_split_ratio = v; }
+            if let Some(v) = patch.split_bias { cfg.split_bias = v; }
+            if let Some(v) = patch.precise_mouse_move { cfg.precise_mouse_move = v; }
+            if let Some(v) = default_ratio { dec.dwindle_split_ratio = v; }
         }
         if let Some(v) = values.border_size {
             dec.border_size = v;
@@ -3688,11 +3764,34 @@ pub fn register_api(
                     "dwindle_split_ratio must be within 0.1..=1.9, got {value}"
                 )));
             }
-            decoration.borrow_mut().dwindle_split_ratio = value;
+            let mut dec = decoration.borrow_mut();
+            dec.dwindle_split_ratio = value;
+            dec.dwindle_config.default_split_ratio = value;
             Ok(())
         }
     })?;
     dsp_table.set("set_dwindle_split_ratio", dsp_set_dwindle_split_ratio)?;
+
+    // Every call gets its own command; a second shortcut must not eat the first.
+    let dsp_layout = lua.create_function({
+        let tx = cmd_tx.clone();
+        move |_, message: String| -> Result<(), mlua::Error> {
+            let parsed = crate::dwindle::parse_message(&message).ok_or_else(||
+                mlua::Error::RuntimeError(format!(
+                    "invalid dwindle layout message: {message:?}"
+                ))
+            )?;
+            tx.send(crate::control::CompCmd::Dwindle(parsed)).map_err(mlua::Error::external)
+        }
+    })?;
+    dsp_table.set("layout", dsp_layout)?;
+    let dsp_pseudo = lua.create_function({
+        let tx = cmd_tx.clone();
+        move |_, selector: Option<String>| {
+            tx.send(crate::control::CompCmd::TogglePseudo(selector)).map_err(mlua::Error::external)
+        }
+    })?;
+    dsp_table.set("window_pseudo", dsp_pseudo)?;
 
     // es.dsp.set_terminal("kitty") -> terminal program for spawn_terminal and TERMINAL env
     let dsp_set_terminal =
@@ -5457,6 +5556,106 @@ mod tests {
             .exec()
             .expect_err("bad ratio must fail");
         assert!(err.to_string().contains("dwindle"), "{err}");
+    }
+
+    #[test]
+    fn e37_lua_dwindle_block_is_validated_atomically() {
+        let (lua, _keybinds, _input_config, decoration, cmd_rx) = test_api();
+        lua.load(r#"es.config { dwindle = {
+            force_split = 2, smart_split = true,
+            split_width_multiplier = 1.4, default_split_ratio = 1.25,
+            split_bias = 1, precise_mouse_move = true
+        } }"#)
+        .exec()
+        .expect("dwindle block");
+        let cfg = decoration.borrow().dwindle_config;
+        assert_eq!(cfg.force_split, crate::dwindle::ForceSplit::Right);
+        assert!(cfg.smart_split && cfg.precise_mouse_move);
+        assert_eq!(cfg.split_bias, crate::dwindle::SplitBias::Current);
+        assert!((cfg.default_split_ratio - 1.25).abs() < f64::EPSILON);
+        let before = cfg;
+        let err = lua
+            .load(r#"es.config { dwindle = { split_bias = 9 } }"#)
+            .exec()
+            .expect_err("invalid split bias");
+        assert!(err.to_string().contains("split_bias"), "{err}");
+        assert_eq!(decoration.borrow().dwindle_config, before);
+        lua.load(r#"es.dsp.layout("preselect r")"#)
+            .exec()
+            .expect("layout message");
+        assert!(matches!(cmd_rx.try_recv(), Ok(crate::control::CompCmd::Dwindle(
+            crate::dwindle::Message::Preselect(Some(crate::dwindle::PreselectDir::Right))))));
+        assert!(lua.load(r#"es.dsp.layout("not-a-message")"#).exec().is_err());
+    }
+
+    #[test]
+    fn dwindle_config_all_fields_aliases_and_command_order() {
+        let (lua, _, input, decoration, commands) = test_api();
+        lua.load(r#"es.config { dwindle = {
+            force_split = 1, preserve_split = true, smart_split = true,
+            smart_resizing = false, permanent_direction_override = true,
+            split_width_multiplier = 3.0, use_active_for_splits = false,
+            default_split_ratio = 1.9, split_bias = 1, precise_mouse_move = true
+        } }"#).exec().unwrap();
+        let cfg = decoration.borrow().dwindle_config;
+        assert_eq!(cfg, crate::dwindle::Config {
+            force_split: crate::dwindle::ForceSplit::Left, preserve_split: true,
+            smart_split: true, smart_resizing: false, permanent_direction_override: true,
+            split_width_multiplier: 3.0, use_active_for_splits: false,
+            default_split_ratio: 1.9, split_bias: crate::dwindle::SplitBias::Current,
+            precise_mouse_move: true,
+        });
+        for invalid in ["force_split = 3", "force_split = 1.5", "split_bias = -1",
+            "default_split_ratio = 0", "default_split_ratio = 0/0",
+            "split_width_multiplier = 3.1", "split_width_multiplier = math.huge",
+            "smart_resizing = 'false'", "unknown = true"] {
+            let code = format!("es.config {{ follow_focus_cursor = false, dwindle = {{ {invalid} }} }}");
+            assert!(lua.load(&code).exec().is_err(), "{invalid}");
+            assert_eq!(decoration.borrow().dwindle_config, cfg);
+            assert!(input.lock().unwrap().follow_focus_cursor.is_none());
+        }
+        lua.load("es.config { dwindle_split_ratio = 0.4 }; es.config { dwindle = { force_split = 0 } }").exec().unwrap();
+        assert_eq!(decoration.borrow().dwindle_config.default_split_ratio, 0.4);
+        lua.load("es.dsp.set_dwindle_split_ratio(0.6)").exec().unwrap();
+        assert_eq!(decoration.borrow().dwindle_config.default_split_ratio, 0.6);
+        lua.load(r#"es.dsp.layout('preselect l'); es.dsp.layout('swapsplit'); es.dsp.window_pseudo('active')"#).exec().unwrap();
+        assert!(matches!(commands.try_recv(), Ok(crate::control::CompCmd::Dwindle(crate::dwindle::Message::Preselect(Some(crate::dwindle::PreselectDir::Left))))));
+        assert!(matches!(commands.try_recv(), Ok(crate::control::CompCmd::Dwindle(crate::dwindle::Message::SwapSplit))));
+        assert!(matches!(commands.try_recv(), Ok(crate::control::CompCmd::TogglePseudo(Some(selector))) if selector == "active"));
+        assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn dwindle_lua_commands_reach_geometry_once_and_respect_session_lock() {
+        let (lua, _, input, decoration, commands) = test_api();
+        let display = wayland_server::Display::<crate::State>::new().unwrap();
+        let mut state = crate::new_state("dwindle-test", &display.handle(), true);
+        state.decoration = decoration;
+        state.input_config = input;
+        let output = state.wm.add_output("test", crate::wm::Rect {
+            x: 0, y: 0, width: 1200, height: 800,
+        });
+        lua.load(r#"es.config { tiling_layout = 'dwindle', border_size = 0,
+            outer_gap = 0, inner_gap = 0, titlebar_height = 0,
+            dwindle = { preserve_split = true, force_split = 2 } }"#).exec().unwrap();
+        crate::apply_layout(&mut state);
+        let a = state.wm.add_window(output, "a", "a").unwrap();
+        lua.load("es.dsp.layout('swapsplit')").exec().unwrap();
+        crate::control::apply_cmd(&mut state, commands.try_recv().unwrap()); // single leaf: consumed no-op
+        let b = state.wm.add_window(output, "b", "b").unwrap();
+        let before = state.wm.window(a).unwrap().target_rect;
+        crate::apply_layout(&mut state);
+        assert_eq!(state.wm.window(a).unwrap().target_rect, before, "no-op must not replay after opening a sibling");
+        lua.load("es.dsp.layout('splitratio 1.6 exact'); es.dsp.layout('swapsplit')").exec().unwrap();
+        while let Ok(command) = commands.try_recv() { crate::control::apply_cmd(&mut state, command); }
+        assert_eq!(state.wm.window(b).unwrap().target_rect.width, 960);
+        assert_eq!(state.wm.window(a).unwrap().target_rect.width, 240);
+        let before = state.wm.window(b).unwrap().target_rect;
+        lua.load("es.dsp.layout('rotatesplit 90'); es.dsp.window_pseudo() ").exec().unwrap();
+        state.session_locked = true;
+        while let Ok(command) = commands.try_recv() { crate::control::apply_cmd(&mut state, command); }
+        assert_eq!(state.wm.window(b).unwrap().target_rect, before);
+        assert!(state.wm.window(b).unwrap().pseudo_size.is_none());
     }
 
     // e09s04t1: `es.config{}` is a declarative call, not a bag of values.

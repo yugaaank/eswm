@@ -120,242 +120,10 @@ pub enum TilingLayout {
     Dwindle,
 }
 
-/// e32s02: per-workspace binary split tree for the Dwindle layout.
-/// A leaf is one tiled window; a split divides its rect between its two
-/// subtrees, `share` being the first child's fraction of the axis.
+/// Per-workspace Dwindle binary split tree and its Hyprland config.
 /// Trees are tiled-only: floating windows leave the tree (their sibling
-/// subtree is promoted into the freed slot), exactly like Hyprland's
-/// tiled tree forgets floaters the moment they float.
-#[derive(Clone, Debug, PartialEq)]
-pub enum DwindleTree {
-    Leaf(WindowId),
-    Split {
-        axis: SplitAxis,
-        share: f64,
-        first: Box<DwindleTree>,
-        second: Box<DwindleTree>,
-    },
-}
-
-impl DwindleTree {
-    pub fn leaves(&self) -> Vec<WindowId> {
-        match self {
-            DwindleTree::Leaf(id) => vec![*id],
-            DwindleTree::Split { first, second, .. } => {
-                let mut out = first.leaves();
-                out.extend(second.leaves());
-                out
-            }
-        }
-    }
-
-    pub fn contains(&self, id: WindowId) -> bool {
-        match self {
-            DwindleTree::Leaf(leaf) => *leaf == id,
-            DwindleTree::Split { first, second, .. } => first.contains(id) || second.contains(id),
-        }
-    }
-
-    fn last_leaf(&self) -> WindowId {
-        match self {
-            DwindleTree::Leaf(id) => *id,
-            DwindleTree::Split { second, .. } => second.last_leaf(),
-        }
-    }
-
-    /// Split `focused` (fallback: last leaf) and put `id` in the second
-    /// half. Axis follows the target leaf's aspect in `rects`: wider than
-    /// tall splits vertically, like Hyprland's default dwindle.
-    #[allow(dead_code)] // public tree API; prod reconcile uses insert_with_axis
-    pub fn insert(
-        self,
-        id: WindowId,
-        focused: Option<WindowId>,
-        share: f64,
-        rects: &std::collections::BTreeMap<WindowId, Rect>,
-    ) -> Self {
-        self.insert_with_axis(id, focused, share, rects, None)
-    }
-
-    /// e32s05: like `insert`, but `axis_override` (Hyprland `preselect`)
-    /// forces the split axis instead of the aspect rule.
-    pub fn insert_with_axis(
-        self,
-        id: WindowId,
-        focused: Option<WindowId>,
-        share: f64,
-        rects: &std::collections::BTreeMap<WindowId, Rect>,
-        axis_override: Option<SplitAxis>,
-    ) -> Self {
-        if self.contains(id) {
-            return self;
-        }
-        let target = focused
-            .filter(|candidate| self.contains(*candidate))
-            .unwrap_or_else(|| self.last_leaf());
-        let axis = axis_override.unwrap_or_else(|| {
-            rects
-                .get(&target)
-                .filter(|rect| rect.width != 0 || rect.height != 0)
-                .map_or(SplitAxis::Vertical, |rect| {
-                    if rect.width >= rect.height {
-                        SplitAxis::Vertical
-                    } else {
-                        SplitAxis::Horizontal
-                    }
-                })
-        });
-        let share = if share.is_finite() {
-            share.clamp(0.05, 0.95)
-        } else {
-            0.5
-        };
-        fn split_leaf(
-            tree: DwindleTree,
-            target: WindowId,
-            id: WindowId,
-            axis: SplitAxis,
-            share: f64,
-        ) -> DwindleTree {
-            match tree {
-                DwindleTree::Leaf(leaf) if leaf == target => DwindleTree::Split {
-                    axis,
-                    share,
-                    first: Box::new(DwindleTree::Leaf(leaf)),
-                    second: Box::new(DwindleTree::Leaf(id)),
-                },
-                DwindleTree::Leaf(leaf) => DwindleTree::Leaf(leaf),
-                DwindleTree::Split {
-                    axis: a,
-                    share: s,
-                    first,
-                    second,
-                } => DwindleTree::Split {
-                    axis: a,
-                    share: s,
-                    first: Box::new(split_leaf(*first, target, id, axis, share)),
-                    second: Box::new(split_leaf(*second, target, id, axis, share)),
-                },
-            }
-        }
-        split_leaf(self, target, id, axis, share)
-    }
-
-    /// e32s04: flip the split axis of `id`'s immediate parent split
-    /// (Hyprland `togglesplit`). False when `id` is the root leaf or absent.
-    pub fn toggle_split(&mut self, id: WindowId) -> bool {
-        match self {
-            DwindleTree::Leaf(_) => false,
-            DwindleTree::Split {
-                axis,
-                first,
-                second,
-                ..
-            } => {
-                if is_leaf_child(first, id) || is_leaf_child(second, id) {
-                    *axis = match axis {
-                        SplitAxis::Vertical => SplitAxis::Horizontal,
-                        SplitAxis::Horizontal => SplitAxis::Vertical,
-                    };
-                    true
-                } else {
-                    first.toggle_split(id) || second.toggle_split(id)
-                }
-            }
-        }
-    }
-
-    /// e32s04: swap the two children of `id`'s immediate parent split
-    /// (Hyprland `swapsplit`).
-    pub fn swap_split(&mut self, id: WindowId) -> bool {
-        match self {
-            DwindleTree::Leaf(_) => false,
-            DwindleTree::Split { first, second, .. } => {
-                if is_leaf_child(first, id) || is_leaf_child(second, id) {
-                    std::mem::swap(&mut **first, &mut **second);
-                    true
-                } else {
-                    first.swap_split(id) || second.swap_split(id)
-                }
-            }
-        }
-    }
-
-    /// e32s04: adjust the immediate parent split's first-child share by
-    /// `delta`, clamped to 0.05..=0.95 (Hyprland `splitratio`).
-    pub fn adjust_share(&mut self, id: WindowId, delta: f64) -> bool {
-        if !delta.is_finite() {
-            return false;
-        }
-        match self {
-            DwindleTree::Leaf(_) => false,
-            DwindleTree::Split {
-                share,
-                first,
-                second,
-                ..
-            } => {
-                if is_leaf_child(first, id) || is_leaf_child(second, id) {
-                    *share = (*share + delta).clamp(0.05, 0.95);
-                    true
-                } else {
-                    first.adjust_share(id, delta) || second.adjust_share(id, delta)
-                }
-            }
-        }
-    }
-
-    /// Remove `id`; its sibling subtree takes the freed slot unchanged.
-    /// Returns None when the tree empties or the id was not present —
-    /// callers reconcile against the arranged set first, so a missing id
-    /// here means the tree was already consistent.
-    pub fn remove(self, id: WindowId) -> Option<DwindleTree> {
-        match self {
-            DwindleTree::Leaf(leaf) => {
-                if leaf == id {
-                    None
-                } else {
-                    Some(DwindleTree::Leaf(leaf))
-                }
-            }
-            DwindleTree::Split {
-                axis,
-                share,
-                first,
-                second,
-            } => {
-                if first.contains(id) {
-                    match first.remove(id) {
-                        None => Some(*second),
-                        Some(first) => Some(DwindleTree::Split {
-                            axis,
-                            share,
-                            first: Box::new(first),
-                            second,
-                        }),
-                    }
-                } else if second.contains(id) {
-                    match second.remove(id) {
-                        None => Some(*first),
-                        Some(second) => Some(DwindleTree::Split {
-                            axis,
-                            share,
-                            first,
-                            second: Box::new(second),
-                        }),
-                    }
-                } else {
-                    Some(DwindleTree::Split {
-                        axis,
-                        share,
-                        first,
-                        second,
-                    })
-                }
-            }
-        }
-    }
-}
+/// subtree is promoted into the freed slot).
+pub use crate::dwindle::{PreselectDir, Tree as DwindleTree};
 
 /// Which edge of the output the Master area hugs (e32s01). `Left` is the
 /// historic geometry and the default; the others are the same master/stack
@@ -469,6 +237,8 @@ pub struct Window {
     pub focused: bool,
     pub rect: Rect,
     pub target_rect: Rect,
+    /// Preferred content size while pseudotiled; the tree still owns the cell.
+    pub pseudo_size: Option<(u32, u32)>,
     /// Rect saved before maximizing; restored when un-maximizing so the
     /// window returns to its previous floating position (Windows-like behaviour).
     pub saved_rect: Option<Rect>,
@@ -689,9 +459,9 @@ pub struct Workspace {
     pub output: OutputId,
     pub windows: Vec<WindowId>,
     pub focused: Option<WindowId>,
-    /// e32s05: one-shot forced split axis for the next inserted dwindle
-    /// window (Hyprland `preselect`). Cleared on use.
-    pub preselect_axis: Option<SplitAxis>,
+    /// e37s01: one-shot (or permanent) preselect direction for the next
+    /// inserted dwindle window (Hyprland `preselect`).
+    pub preselect: Option<crate::dwindle::PreselectDir>,
     /// e32s06: explicit master leaders in order (Hyprland `addmaster`).
     /// Empty = implicit single master, the first tiled window.
     pub master_ids: Vec<WindowId>,
@@ -989,10 +759,8 @@ pub struct WindowManager {
     /// to hand the microphone to the event socket.
     pub events: EventBus,
     wm_mode: WmMode,
-    /// Dwindle first-child share input (e32s02): Hyprland's
-    /// `default_split_ratio` shape — 1.0 = even, clamped 0.1..=1.9,
-    /// converted to a share as r/(1+r) at insert time.
-    dwindle_split_ratio: f64,
+    /// e37s01: all ten Hyprland `dwindle:` config values.
+    dwindle_config: crate::dwindle::Config,
     cascade_count: u32,
     /// Outer gap (px) between tiled windows and the output / work-area edge.
     /// Outer gap (px) between tiled windows and the output / work-area edge.
@@ -1024,6 +792,7 @@ pub struct WindowManager {
     /// Output under the pointer (e09s02). Stale ids are filtered out so an
     /// unplugged monitor cannot keep pretending to own the cursor.
     pointer_output: Option<OutputId>,
+    pointer_location: Option<(f64, f64)>,
     /// Globally focused window — single source of truth (e09s01t4).
     pub focused: Option<WindowId>,
     /// How maximized windows are fitted: edge-to-edge or decoration rules.
@@ -1493,6 +1262,8 @@ pub struct DecorationConfig {
     pub master_orientation: MasterOrientation,
     /// Dwindle first-child split ratio input, 0.1..=1.9 (e32s03).
     pub dwindle_split_ratio: f64,
+    /// e37s01: Hyprland `dwindle:` config block from Lua.
+    pub dwindle_config: crate::dwindle::Config,
     /// Draw a soft drop shadow behind every window (see `src/shadow.rs`).
     /// On by default: the shadow is wide and faint, so it adds depth without
     /// announcing itself.
@@ -1653,6 +1424,7 @@ impl DecorationConfig {
             tiling_layout: TilingLayout::Master,
             master_orientation: MasterOrientation::Left,
             dwindle_split_ratio: 1.0,
+            dwindle_config: crate::dwindle::Config::default(),
             shadow_enabled: true,
             // Wide and faint on purpose: a shadow you can point at is a
             // shadow doing too much. Black at ~59% peak, which the logistic
@@ -1795,7 +1567,7 @@ impl WindowManager {
             titlebar: None,
             titlebar_height: 0,
             dock_height: 0,
-            dwindle_split_ratio: 1.0,
+            dwindle_config: crate::dwindle::Config::default(),
             dirty: true,
             ..Self::default()
         }
@@ -1957,6 +1729,9 @@ impl WindowManager {
     /// Called on motion and before button presses so focus cannot lag behind
     /// the cursor across a monitor seam (the cursor gets there first).
     pub fn sync_pointer_output(&mut self, point: (f64, f64)) {
+        if point.0.is_finite() && point.1.is_finite() {
+            self.pointer_location = Some(point);
+        }
         let id = self.output_for_point(point.0.round() as i32, point.1.round() as i32);
         self.set_pointer_output(id);
     }
@@ -2356,7 +2131,7 @@ impl WindowManager {
                 output,
                 windows: Vec::new(),
                 focused: None,
-                preselect_axis: None,
+                preselect: None,
                 master_ids: Vec::new(),
                 dwindle_tree: None,
             },
@@ -2444,7 +2219,19 @@ impl WindowManager {
     #[allow(dead_code)] // caller is the Lua surface (e32s03)
     pub fn set_dwindle_split_ratio(&mut self, ratio: f64) {
         if ratio.is_finite() {
-            self.dwindle_split_ratio = ratio.clamp(0.1, 1.9);
+            let ratio = ratio.clamp(0.1, 1.9);
+            self.dwindle_config.default_split_ratio = ratio;
+        }
+    }
+
+    /// Apply the validated Hyprland dwindle settings.
+    pub fn set_dwindle_config(&mut self, config: crate::dwindle::Config) {
+        if self.dwindle_config != config {
+            if self.dwindle_config.permanent_direction_override && !config.permanent_direction_override {
+                for workspace in self.workspaces.values_mut() { workspace.preselect = None; }
+            }
+            self.dwindle_config = config;
+            self.dirty = true;
         }
     }
 
@@ -2454,9 +2241,19 @@ impl WindowManager {
         let Some(id) = self.focused_id() else {
             return false;
         };
+        self.dwindle_tree_op(id, op)
+    }
+
+    fn dwindle_tree_op(&mut self, id: WindowId, op: impl FnOnce(&mut DwindleTree, WindowId) -> bool) -> bool {
         let Some(window) = self.windows.get(&id) else {
             return false;
         };
+        if window.mode != ClientMode::tiled() || window.minimized || !window.mapped
+            || self.outputs.get(&window.output).is_none_or(|output|
+                output.tiling_layout != TilingLayout::Dwindle || output.active_workspace != window.workspace)
+        {
+            return false;
+        }
         let (workspace_id, output) = (window.workspace, window.output);
         let Some(workspace) = self.workspaces.get_mut(&workspace_id) else {
             return false;
@@ -2475,15 +2272,7 @@ impl WindowManager {
     /// e32s05: arm the one-shot preselect on the focused window's
     /// workspace (Hyprland `layoutmsg preselect`).
     pub fn set_focused_preselect(&mut self, axis: SplitAxis) {
-        let Some(id) = self.focused_id() else {
-            return;
-        };
-        let Some(window) = self.windows.get(&id) else {
-            return;
-        };
-        if let Some(workspace) = self.workspaces.get_mut(&window.workspace) {
-            workspace.preselect_axis = Some(axis);
-        }
+        self.apply_dwindle_message(crate::dwindle::Message::Preselect(Some(PreselectDir::from_axis(axis, false))));
     }
 
     /// e32s06: partition a workspace's tiled ids into (leaders, stack).
@@ -2600,7 +2389,9 @@ impl WindowManager {
 
     /// e32s04: Hyprland `togglesplit` on the focused window.
     pub fn toggle_focused_split(&mut self) -> bool {
-        self.focused_tree_op(|tree, id| tree.toggle_split(id))
+        // Keep the legacy keybind action compatible with e32. The parsed
+        // Hyprland layout message below applies the stricter config gate.
+        self.focused_tree_op(|tree, id| tree.toggle_split(id, true))
     }
 
     /// e32s04: Hyprland `swapsplit` on the focused window.
@@ -2611,6 +2402,70 @@ impl WindowManager {
     /// e32s04: Hyprland `splitratio` delta on the focused window's parent.
     pub fn adjust_focused_split_share(&mut self, delta: f64) -> bool {
         self.focused_tree_op(|tree, id| tree.adjust_share(id, delta))
+    }
+
+    /// Apply one Hyprland-compatible layout message to the focused dwindle
+    /// tree. Parsing stays in `dwindle`; mutation and re-arrangement stay here.
+    pub fn apply_dwindle_message(&mut self, message: crate::dwindle::Message) -> bool {
+        match message {
+            crate::dwindle::Message::Preselect(direction) => {
+                let Some(id) = self.focused_id() else { return false; };
+                let Some(window) = self.windows.get(&id) else { return false; };
+                if window.mode != ClientMode::tiled() { return false; }
+                if let Some(workspace) = self.workspaces.get_mut(&window.workspace) {
+                    workspace.preselect = direction;
+                    return true;
+                }
+                false
+            }
+            crate::dwindle::Message::SwapSplit => self.swap_focused_split(),
+            crate::dwindle::Message::ToggleSplit => {
+                let preserve = self.dwindle_config.preserve_effective();
+                self.focused_tree_op(|tree, id| tree.toggle_split(id, preserve))
+            }
+            crate::dwindle::Message::SplitRatio(change) => {
+                self.focused_tree_op(|tree, id| tree.adjust_ratio(id, change))
+            }
+            crate::dwindle::Message::RotateSplit(angle) => {
+                self.focused_tree_op(|tree, id| tree.rotate_split(id, angle))
+            }
+            crate::dwindle::Message::MoveToRoot { window, unstable } => {
+                let Some(id) = self.dwindle_window_selector(window.as_deref()) else { return false; };
+                self.dwindle_tree_op(id, |tree, id| tree.move_to_root(id, unstable))
+            }
+        }
+    }
+
+    fn dwindle_window_selector(&self, selector: Option<&str>) -> Option<WindowId> {
+        match selector.map(str::trim) {
+            None | Some("" | "active") => self.focused_id(),
+            Some(selector) => {
+                if let Some(class) = selector.strip_prefix("class:") {
+                    return self.windows.values().find(|w| w.app_id == class).map(|w| w.id);
+                }
+                if let Some(title) = selector.strip_prefix("title:") {
+                    return self.windows.values().find(|w| w.title == title).map(|w| w.id);
+                }
+                let raw = selector.strip_prefix("id:")
+                    .or_else(|| selector.strip_prefix("address:")).unwrap_or(selector);
+                let id = if let Some(hex) = raw.strip_prefix("0x") {
+                    u64::from_str_radix(hex, 16).ok()?
+                } else { raw.parse().ok()? };
+                self.windows.contains_key(&id).then_some(id)
+            }
+        }
+    }
+
+    pub fn toggle_pseudo(&mut self, selector: Option<&str>) -> bool {
+        let Some(id) = self.dwindle_window_selector(selector) else { return false; };
+        let Some(window) = self.windows.get_mut(&id) else { return false; };
+        if window.mode != ClientMode::tiled() { return false; }
+        window.pseudo_size = if window.pseudo_size.is_some() { None }
+            else { Some((window.target_rect.width.max(1), window.target_rect.height.max(1))) };
+        let output = window.output;
+        self.dirty = true;
+        self.arrange_output(output);
+        true
     }
 
     /// e32s04: relative master-ratio change on the focused output
@@ -2653,15 +2508,6 @@ impl WindowManager {
         let next = ORDER[(index as i32 + delta).rem_euclid(ORDER.len() as i32) as usize];
         self.set_master_orientation_on(output, next);
         true
-    }
-
-    fn dwindle_share(&self) -> f64 {
-        let ratio = if self.dwindle_split_ratio > 0.0 {
-            self.dwindle_split_ratio
-        } else {
-            1.0
-        };
-        ratio / (1.0 + ratio)
     }
 
     /// e32s01: point the Master area at another edge. Applies immediately
@@ -3321,6 +3167,7 @@ impl WindowManager {
                 focused: false,
                 rect: Rect::default(),
                 target_rect: floating_rect.unwrap_or_default(),
+                pseudo_size: None,
                 saved_rect: None,
                 activated_sent: None,
                 mode_sent: None,
@@ -3343,15 +3190,14 @@ impl WindowManager {
             let target = self.workspaces.get_mut(&workspace)?;
             target.windows.push(id);
         }
-        self.workspaces.get_mut(&workspace)?.focused = Some(id);
         // One open stage only: a later mapped commit has the same id and
         // coalesces into this frame rather than shouting twice.
         self.events.queue(
             EventKind::WindowOpen,
             self.window_state_data(id, json!({"id": id})),
         );
-        self.focus_window(id);
         self.arrange_output(output);
+        self.focus_window(id);
         Some(id)
     }
 
@@ -3873,6 +3719,41 @@ impl WindowManager {
             .collect()
     }
 
+    /// Dwindle corner resize policy is used for the Super+RMB shortcut;
+    /// plain clicks continue to grab only actual seams.
+    pub fn dwindle_resize_edge(&self, output: OutputId, point: (f64, f64)) -> Option<TilingSplitEdge> {
+        if self.outputs.get(&output)?.tiling_layout != TilingLayout::Dwindle { return None; }
+        crate::dwindle::resize_edge_at(self.dwindle_config.smart_resizing, &self.tiled_split_rects(output), point, 6.0)
+    }
+
+    pub fn move_dwindle_window(&mut self, id: WindowId, point: (f64, f64)) -> bool {
+        if !point.0.is_finite() || !point.1.is_finite() { return false; }
+        let Some(window) = self.windows.get(&id) else { return false; };
+        if window.mode != ClientMode::tiled() || window.minimized || !window.mapped { return false; }
+        let (output, workspace_id) = (window.output, window.workspace);
+        if self.outputs.get(&output).is_none_or(|out|
+            out.tiling_layout != TilingLayout::Dwindle || out.active_workspace != workspace_id)
+        { return false; }
+        let rects: BTreeMap<_, _> = self.tiled_split_rects(output).into_iter().filter(|(leaf, _)| *leaf != id).collect();
+        let Some((&target, &rect)) = rects.iter().find(|(_, rect)| crate::rect_contains(**rect, point.0, point.1)) else { return false; };
+        let cfg = self.dwindle_config;
+        let decision = if cfg.precise_mouse_move || cfg.smart_split {
+            let Some((axis, new_first)) = crate::dwindle::smart_side(rect, Some(point)) else { return false; };
+            crate::dwindle::split_decision(cfg, rect, Some(point), Some(PreselectDir::from_axis(axis, new_first)))
+        } else {
+            crate::dwindle::split_decision(crate::dwindle::Config {
+                force_split: crate::dwindle::ForceSplit::Mouse, ..cfg
+            }, rect, Some(point), None)
+        };
+        let Some(workspace) = self.workspaces.get_mut(&workspace_id) else { return false; };
+        if workspace.dwindle_tree.as_ref().is_none_or(|tree| !tree.contains(id) || !tree.contains(target)) { return false; }
+        let tree = workspace.dwindle_tree.take().unwrap();
+        workspace.dwindle_tree = tree.remove(id).map(|tree| tree.insert_decision(id, Some(target), decision));
+        self.dirty = true;
+        self.arrange_output(output);
+        true
+    }
+
     /// Inner geometry used by `arrange_output` for tiled cells.
     fn inner_rect_for_output(&self, output: OutputId) -> Option<Rect> {
         let base = self.work_area_for_output(output);
@@ -3920,6 +3801,14 @@ impl WindowManager {
         let Some(inner) = self.inner_rect_for_output(output) else {
             return false;
         };
+        if state.tiling_layout == TilingLayout::Dwindle {
+            let gaps = (self.inner, self.inner.saturating_add(self.layout_titlebar_height()));
+            let Some(tree) = self.workspaces.get_mut(&state.active_workspace).and_then(|ws| ws.dwindle_tree.as_mut()) else { return false; };
+            if !tree.resize_boundary(edge, inner, gaps, delta_px) { return false; }
+            self.dirty = true;
+            self.arrange_output(output);
+            return true;
+        }
         let gap_v = self.inner as i32 + self.layout_titlebar_height() as i32;
         let total_px = match edge.axis {
             SplitAxis::Vertical => a.width as f64 + b.width as f64 + self.inner as f64,
@@ -4325,13 +4214,12 @@ impl WindowManager {
                     .iter()
                     .filter_map(|id| self.windows.get(id).map(|w| (*id, w.target_rect)))
                     .collect();
-                let share = self.dwindle_share();
                 // e32s05: preselect is read once here and cleared below —
                 // dibs expire after a single split, by design.
                 let mut preselect = self
                     .workspaces
                     .get(&workspace_id)
-                    .and_then(|workspace| workspace.preselect_axis);
+                    .and_then(|workspace| workspace.preselect);
                 let mut tree = self
                     .workspaces
                     .get_mut(&workspace_id)
@@ -4357,27 +4245,51 @@ impl WindowManager {
                     }
                     // Refresh provisional rects so the aspect choice for the
                     // next split uses current geometry, not last arrange's.
-                    if let Some(current) = &tree {
+                    if let Some(current) = &mut tree {
                         let mut provisional = Vec::new();
-                        dwindle_walk(current, inner, 0, 0, &mut provisional);
+                        crate::dwindle::arrange(current, inner, 0, 0, self.dwindle_config, &mut provisional);
                         rects.extend(provisional);
                     }
-                    let axis_override = preselect.take();
-                    tree = Some(match tree {
-                        Some(existing) => {
-                            existing.insert_with_axis(*id, focused, share, &rects, axis_override)
-                        }
-                        None => DwindleTree::Leaf(*id),
-                    });
+                    let Some(existing) = tree.take() else {
+                        tree = Some(DwindleTree::Leaf(*id));
+                        continue; // A leaf is not a split: preselect keeps its ticket.
+                    };
+                    let target = if self.dwindle_config.use_active_for_splits {
+                        focused.filter(|id| existing.contains(*id))
+                    } else { None }
+                    .or_else(|| self.pointer_location.and_then(|point| existing.closest_leaf(&rects, point)))
+                    .unwrap_or_else(|| existing.last_leaf());
+                    let split_rect = rects
+                        .get(&target)
+                        .copied()
+                        .filter(|rect| rect.width > 0 && rect.height > 0)
+                        .unwrap_or(inner);
+                    let decision = crate::dwindle::split_decision(
+                        self.dwindle_config,
+                        split_rect,
+                        self.pointer_location,
+                        preselect,
+                    );
+                    if decision.preselect_consumed {
+                        preselect = None;
+                    }
+                    tree = Some(existing.insert_decision(*id, Some(target), decision));
                 }
                 let mut assigned = Vec::new();
-                if let Some(current) = &tree {
+                if let Some(current) = &mut tree {
                     let gap_v = inner_gap + tb_h as u32;
-                    dwindle_walk(current, inner, inner_gap, gap_v, &mut assigned);
+                    crate::dwindle::arrange(
+                        current,
+                        inner,
+                        inner_gap,
+                        gap_v,
+                        self.dwindle_config,
+                        &mut assigned,
+                    );
                 }
                 if let Some(workspace) = self.workspaces.get_mut(&workspace_id) {
                     workspace.dwindle_tree = tree;
-                    workspace.preselect_axis = preselect;
+                    workspace.preselect = preselect;
                 }
                 for (id, rect) in assigned {
                     self.set_target_rect(id, rect);
@@ -4730,7 +4642,7 @@ impl WindowManager {
                 output,
                 windows: Vec::new(),
                 focused: None,
-                preselect_axis: None,
+                preselect: None,
                 master_ids: Vec::new(),
                 dwindle_tree: None,
             },
@@ -4745,6 +4657,11 @@ impl WindowManager {
             target.height -= inset;
         }
         if let Some(window) = self.windows.get_mut(&id) {
+            if window.mode == ClientMode::tiled()
+                && let Some(size) = window.pseudo_size
+            {
+                target = crate::dwindle::pseudo_rect(target, size);
+            }
             window.animate_target_rect(target, Instant::now());
             // rect stays zero until apply_layout confirms; the client drives buffer size
         }
@@ -4791,86 +4708,6 @@ pub fn maximized_decoration(
 /// `titlebar_height` is added to vertical gaps between rows so that a lower
 /// window's titlebar (which extends upward from its target_rect) never overlaps
 /// the window above it.
-/// e32s04: is `tree` exactly the leaf `id`? Split ops act on the parent of
-/// such a child, never on deeper ancestors — one pair changes, the rest
-/// of the tree minds its own business.
-fn is_leaf_child(tree: &DwindleTree, id: WindowId) -> bool {
-    matches!(tree, DwindleTree::Leaf(leaf) if *leaf == id)
-}
-
-/// e32s02: walk a dwindle tree over `rect`, assigning each leaf its slice.
-/// `gap_vertical` separates children of a vertical split, `gap_horizontal`
-/// children of a horizontal one (callers pass inner_gap + titlebar_height
-/// for the latter, the same accounting Master uses for stack rows).
-pub fn dwindle_walk(
-    tree: &DwindleTree,
-    rect: Rect,
-    gap_vertical: u32,
-    gap_horizontal: u32,
-    out: &mut Vec<(WindowId, Rect)>,
-) {
-    match tree {
-        DwindleTree::Leaf(id) => out.push((*id, rect)),
-        DwindleTree::Split {
-            axis,
-            share,
-            first,
-            second,
-        } => match axis {
-            SplitAxis::Vertical => {
-                let available = rect.width.saturating_sub(gap_vertical);
-                let first_w = ((available as f64 * share).floor() as u64) as u32;
-                dwindle_walk(
-                    first,
-                    Rect {
-                        width: first_w,
-                        ..rect
-                    },
-                    gap_vertical,
-                    gap_horizontal,
-                    out,
-                );
-                dwindle_walk(
-                    second,
-                    Rect {
-                        x: rect.x + first_w as i32 + gap_vertical as i32,
-                        width: available.saturating_sub(first_w),
-                        ..rect
-                    },
-                    gap_vertical,
-                    gap_horizontal,
-                    out,
-                );
-            }
-            SplitAxis::Horizontal => {
-                let available = rect.height.saturating_sub(gap_horizontal);
-                let first_h = ((available as f64 * share).floor() as u64) as u32;
-                dwindle_walk(
-                    first,
-                    Rect {
-                        height: first_h,
-                        ..rect
-                    },
-                    gap_vertical,
-                    gap_horizontal,
-                    out,
-                );
-                dwindle_walk(
-                    second,
-                    Rect {
-                        y: rect.y + first_h as i32 + gap_horizontal as i32,
-                        height: available.saturating_sub(first_h),
-                        ..rect
-                    },
-                    gap_vertical,
-                    gap_horizontal,
-                    out,
-                );
-            }
-        },
-    }
-}
-
 pub fn equal_split(
     assigned: &mut Vec<(WindowId, Rect)>,
     window_ids: &[WindowId],
@@ -5970,6 +5807,63 @@ mod tests {
     }
 
     #[test]
+    fn dwindle_insertion_uses_previous_focus_or_pointer_and_preserves_preselect() {
+        let (mut wm, output) = manager();
+        wm.set_tiling_layout(TilingLayout::Dwindle);
+        let a = wm.add_window(output, "a", "a").unwrap();
+        let b = wm.add_window(output, "b", "b").unwrap();
+        let b_rect = wm.window(b).unwrap().target_rect;
+        wm.focus_window(a);
+        let c = wm.add_window(output, "c", "c").unwrap();
+        assert_eq!(wm.window(b).unwrap().target_rect, b_rect, "new focus must not hide the old insertion target");
+        assert_eq!(wm.window(c).unwrap().target_rect.x, wm.window(a).unwrap().target_rect.x);
+        wm.set_dwindle_config(crate::dwindle::Config { use_active_for_splits: false, ..Default::default() });
+        wm.sync_pointer_output((b_rect.x as f64 + b_rect.width as f64 - 10.0, b_rect.y as f64 + 10.0));
+        wm.focus_window(a);
+        let a_rect = wm.window(a).unwrap().target_rect;
+        let d = wm.add_window(output, "d", "d").unwrap();
+        assert_eq!(wm.window(a).unwrap().target_rect, a_rect);
+        assert!(wm.window(d).unwrap().target_rect.x >= b_rect.x);
+
+        wm.set_dwindle_config(crate::dwindle::Config { permanent_direction_override: true, ..Default::default() });
+        wm.apply_dwindle_message(crate::dwindle::Message::Preselect(Some(crate::dwindle::PreselectDir::Left)));
+        wm.add_window(output, "e", "e").unwrap();
+        assert_eq!(wm.workspace(1).unwrap().preselect, Some(crate::dwindle::PreselectDir::Left));
+        wm.set_dwindle_config(Default::default());
+        assert!(wm.workspace(1).unwrap().preselect.is_none());
+    }
+
+    #[test]
+    fn dwindle_resize_move_and_pseudo_keep_leaf_ownership() {
+        let (mut wm, output) = manager();
+        wm.set_tiling_layout(TilingLayout::Dwindle);
+        let a = wm.add_window(output, "a", "a").unwrap();
+        assert!(wm.toggle_pseudo(Some("class:a")));
+        let preferred = wm.window(a).unwrap().target_rect;
+        let b = wm.add_window(output, "b", "b").unwrap();
+        let pseudo = wm.window(a).unwrap().target_rect;
+        assert!(pseudo.height < preferred.height);
+        assert!(pseudo.y > preferred.y, "pseudotile is centered in its cell");
+        assert!(wm.toggle_pseudo(Some("class:a")));
+        let before = wm.window(a).unwrap().target_rect;
+        let edge = TilingSplitEdge { axis: SplitAxis::Vertical, first: a, second: b };
+        assert!(wm.adjust_split(output, edge, 100.0));
+        assert_eq!(wm.window(a).unwrap().target_rect.width, before.width + 100);
+        let c = wm.add_window(output, "c", "c").unwrap();
+        wm.set_dwindle_config(crate::dwindle::Config { precise_mouse_move: true, ..Default::default() });
+        let target = wm.window(a).unwrap().target_rect;
+        assert!(wm.move_dwindle_window(c, (target.x as f64 + target.width as f64 / 2.0, target.y as f64 + 2.0)));
+        assert!(wm.window(c).unwrap().target_rect.y < wm.window(a).unwrap().target_rect.y);
+        let mut leaves = wm.workspace(1).unwrap().dwindle_tree.as_ref().unwrap().leaves();
+        leaves.sort_unstable();
+        assert_eq!(leaves, vec![a, b, c]);
+        let tree = wm.workspace(1).unwrap().dwindle_tree.clone();
+        assert!(!wm.apply_dwindle_message(crate::dwindle::Message::MoveToRoot { window: Some("class:missing".into()), unstable: false }));
+        assert_eq!(wm.workspace(1).unwrap().dwindle_tree, tree);
+        assert!(!wm.move_dwindle_window(c, (f64::NAN, 0.0)));
+    }
+
+    #[test]
     fn dwindle_arrange_float_toggle_drops_and_reinserts_leaf() {
         let (mut manager, output) = manager();
         manager.set_tiling_layout(TilingLayout::Dwindle);
@@ -6027,7 +5921,7 @@ mod tests {
             DwindleTree::Leaf(1)
                 .insert(2, Some(1), 0.5, &rects)
                 .insert(3, Some(2), 0.5, &rects);
-        assert!(tree.toggle_split(3));
+        assert!(tree.toggle_split(3, true));
         match &tree {
             DwindleTree::Split { axis, second, .. } => {
                 assert_eq!(*axis, SplitAxis::Vertical, "outer split untouched");
@@ -6052,7 +5946,7 @@ mod tests {
         }
         // Root leaf has no parent: all ops refuse.
         let mut single = DwindleTree::Leaf(9);
-        assert!(!single.toggle_split(9));
+        assert!(!single.toggle_split(9, true));
         assert!(!single.swap_split(9));
         assert!(!single.adjust_share(9, 0.1));
     }
@@ -6154,7 +6048,7 @@ mod tests {
             .values()
             .find(|w| w.windows.contains(&second))
             .unwrap();
-        assert!(ws.preselect_axis.is_none(), "preselect is one-shot");
+        assert!(ws.preselect.is_none(), "preselect is one-shot");
         let _ = first;
     }
 

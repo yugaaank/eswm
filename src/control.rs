@@ -1444,6 +1444,9 @@ pub enum CompCmd {
     ToggleMinimize(u64),
     /// Restore default Master/Equal tiling splits on the focused output.
     ResetTilingSplits,
+    /// Ordered compositor-local layout mutations from Lua.
+    Dwindle(crate::dwindle::Message),
+    TogglePseudo(Option<String>),
 }
 
 /// Both ends of the in-process command channel. The sender half is handed to
@@ -1492,6 +1495,18 @@ pub fn apply_cmd(state: &mut State, cmd: CompCmd) {
                 state.wm.reset_tiling_splits(output);
                 crate::apply_layout(state);
             }
+        }
+        CompCmd::Dwindle(message) => {
+            if state.session_locked { return; }
+            crate::apply_decoration_to_wm(state);
+            state.wm.apply_dwindle_message(message);
+            crate::apply_layout(state);
+        }
+        CompCmd::TogglePseudo(selector) => {
+            if state.session_locked { return; }
+            crate::apply_decoration_to_wm(state);
+            state.wm.toggle_pseudo(selector.as_deref());
+            crate::apply_layout(state);
         }
     }
 }

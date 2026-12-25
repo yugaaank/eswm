@@ -1,0 +1,13 @@
+id: e37
+slug: dwindle-hyprland-parity
+title: Hyprland Dwindle parity
+status: in_progress
+risk: P1
+stories:
+  - id: e37s01
+    title: Dwindle configuration, tree operations, and pointer behavior
+    status: in_progress
+    spec: e37s01-hyprland-parity.md
+    tasks: e37s01-tasks.yaml
+verification: verification.md
+note: Implementation and automated checks complete; operator live DRM verification remains open.
