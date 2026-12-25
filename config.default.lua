@@ -35,6 +35,9 @@ es.bind("Super+Space", "toggle_window_mode")
 --   alt_tab_scope = "workspace" -> cycle only the active workspace
 --   alt_tab_scope = "global"    -> cycle across every workspace
 es.config { alt_tab_scope = "workspace" }
+-- Follow-focus cursor (default on): hover focuses a window; keyboard focus
+-- warps the cursor into it. Set false to keep click-only focus.
+--es.config { follow_focus_cursor = false }
 es.bind("Alt+Tab", "alt_tab_next")
 es.bind("Alt+Shift+Tab", "alt_tab_prev")
 

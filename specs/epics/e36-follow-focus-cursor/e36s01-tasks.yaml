@@ -10,12 +10,12 @@ tasks:
     risk: P2
     verify: cargo test follow_focus_cursor
   - id: e36s01t2
-    status: failing
+    status: passing
     description: Pure hover and warp decision helpers with guards
     risk: P2
     verify: cargo test hover_focus_id && cargo test focus_warp_point
   - id: e36s01t3
-    status: failing
+    status: passing
     description: Wire hover focus into pointer motion and cursor warp into keyboard_focus_set
     risk: P1
     verify: cargo clippy && cargo test && cargo build

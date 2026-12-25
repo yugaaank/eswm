@@ -4307,6 +4307,149 @@ fn pointer_focus(
     focus
 }
 
+/// e36s01: shared guard for the bidirectional cursor/focus coupling.
+#[derive(Debug, Clone, Copy)]
+struct FollowFocusCursor {
+    enabled: bool,
+    blocked: bool,
+}
+
+impl State {
+    fn follow_focus_cursor(&self) -> FollowFocusCursor {
+        let enabled = self
+            .input_config
+            .lock()
+            .unwrap()
+            .follow_focus_cursor
+            .unwrap_or(true);
+        let blocked = self.session_locked
+            || self.popup_grab.is_some()
+            || self.locked_pointer_surface.is_some()
+            || self.udev.as_ref().is_some_and(|u| u.drag.is_some());
+        FollowFocusCursor { enabled, blocked }
+    }
+}
+
+/// e36s01: hovering a window focuses it unless a keyboard-interactive layer
+/// (launcher, bar) currently owns the keyboard.
+fn hover_focus_id(
+    follow: FollowFocusCursor,
+    interactive_layer_focus: bool,
+    hovered: Option<wm::WindowId>,
+    focused: Option<wm::WindowId>,
+) -> Option<wm::WindowId> {
+    if !follow.enabled || follow.blocked || interactive_layer_focus {
+        return None;
+    }
+    hovered.filter(|id| Some(*id) != focused)
+}
+
+/// e36s01: where the cursor lands when keyboard focus moves elsewhere.
+/// A pointer already inside the focused window never needs to jump.
+fn focus_warp_point(
+    follow: FollowFocusCursor,
+    pointer: (f64, f64),
+    rect: wm::Rect,
+    bounds: wm::Rect,
+) -> Option<Point<f64, Logical>> {
+    if !follow.enabled
+        || follow.blocked
+        || rect.width == 0
+        || rect.height == 0
+        || crate::rect_contains(rect, pointer.0, pointer.1)
+    {
+        return None;
+    }
+    let center = (
+        rect.x as f64 + rect.width as f64 / 2.0,
+        rect.y as f64 + rect.height as f64 / 2.0,
+    );
+    let (x, y) = wm::clamp_point_to_bounds(bounds, center);
+    Some(Point::from((x, y)))
+}
+
+fn interactive_layer_holds_keyboard(state: &State) -> bool {
+    use smithay::utils::IsAlive;
+    state
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+        .is_some_and(|surface| {
+            state.layer_wrappers.iter().any(|layer| {
+                layer.alive()
+                    && *layer.wl_surface() == surface
+                    && layer.can_receive_keyboard_focus()
+            })
+        })
+}
+
+/// e36s01: focus follows the hovered toplevel, without clicking.
+fn hover_focus(state: &mut State) {
+    let follow = state.follow_focus_cursor();
+    let interactive_layer = interactive_layer_holds_keyboard(state);
+    let hovered = state.udev.as_ref().and_then(|udev| udev.pointer_focus);
+    let Some(id) = hover_focus_id(follow, interactive_layer, hovered, state.wm.focused_id())
+    else {
+        return;
+    };
+    if state.wm.focus_window(id) {
+        keyboard_focus_set(state, Some(id));
+        state.redraw_needed = true;
+    }
+}
+
+/// e36s01: cursor follows keyboard focus when the pointer was elsewhere.
+/// The mouse finally learns to take directions instead of napping in the dock.
+fn warp_cursor_to_focus(state: &mut State, id: wm::WindowId) {
+    let follow = state.follow_focus_cursor();
+    let Some(udev) = state.udev.as_ref() else {
+        return;
+    };
+    let Some(window) = state.wm.window(id).cloned() else {
+        return;
+    };
+    // Clicking the titlebar or border already puts the cursor on the window;
+    // compare against the decorated frame so those clicks never jump.
+    let titlebar = state.wm.titlebar_height_for(&window);
+    let frame = wm::outer_frame(window.target_rect, state.wm.border_size(), titlebar);
+    let Some(target) = focus_warp_point(
+        follow,
+        (udev.pointer_location.x, udev.pointer_location.y),
+        frame,
+        state.screen_bounds(),
+    ) else {
+        return;
+    };
+    let Some(pointer) = state.seat.get_pointer() else {
+        return;
+    };
+    let focus = pointer_focus(state, target);
+    state.wm.sync_pointer_output((target.x, target.y));
+    if let Some(udev) = state.udev.as_mut() {
+        udev.pointer_location = target;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u32;
+    pointer.motion(
+        state,
+        focus,
+        &MotionEvent {
+            location: target,
+            serial: SCOUNTER.next_serial(),
+            time: now,
+        },
+    );
+    pointer.frame(state);
+    state.redraw_needed = true;
+    tracing::info!(
+        "follow focus cursor -> ({:.0},{:.0})",
+        target.x,
+        target.y
+    );
+}
+
 /// Render bands, listed top-first (smithay draws index 0 last / on top).
 /// e08s02t3: the z-order policy is pure so it can be tested without a GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4456,6 +4599,9 @@ pub fn keyboard_focus_set(state: &mut State, id: Option<wm::WindowId>) {
     }
     if changed {
         tracing::info!("keyboard focus -> {id:?}");
+        if let Some(id) = id {
+            warp_cursor_to_focus(state, id);
+        }
     }
 }
 
@@ -5004,6 +5150,7 @@ impl State {
                     );
                 }
                 pointer.frame(self);
+                hover_focus(self);
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 // Absolute coordinates are relative to the union's origin and
@@ -5038,6 +5185,7 @@ impl State {
                     },
                 );
                 pointer.frame(self);
+                hover_focus(self);
             }
             InputEvent::PointerButton { event, .. } => {
                 let button = event.button_code();

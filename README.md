@@ -632,7 +632,11 @@ Fixed 150 ms linear transitions (no config API):
 Alt+Tab cycles windows (`alt_tab_next`/`alt_tab_prev`, scope via
 `es.config { alt_tab_scope }`) and restores minimized windows on arrival.
 Closing the focused window hands focus to the most recent window in the same
-workspace.
+workspace. Follow-focus cursor is on by default: hovering a toplevel focuses it,
+and keyboard/IPC focus changes warp the cursor into the newly focused window
+when it was elsewhere. Opt out with
+`es.config { follow_focus_cursor = false }`; interactive layers, popups, drags,
+locked sessions and pointer-captured games keep their own focus and pointer.
 
 ## Status
 
