@@ -10655,6 +10655,96 @@ mod tests {
         assert_eq!(lock_warp_point(None, None, current), current);
     }
 
+    // e36s01t2: hover focus only for a real transition to another toplevel.
+    #[test]
+    fn hover_focus_id_requires_motion_into_another_window() {
+        let on = FollowFocusCursor {
+            enabled: true,
+            blocked: false,
+        };
+        assert_eq!(hover_focus_id(on, false, Some(2), Some(1)), Some(2));
+        assert_eq!(
+            hover_focus_id(on, false, Some(1), Some(1)),
+            None,
+            "already focused"
+        );
+        assert_eq!(hover_focus_id(on, false, None, Some(1)), None);
+        assert_eq!(
+            hover_focus_id(on, true, Some(2), Some(1)),
+            None,
+            "interactive layer owns the keyboard"
+        );
+        assert_eq!(
+            hover_focus_id(FollowFocusCursor { enabled: false, ..on }, false, Some(2), Some(1)),
+            None,
+            "opt-out"
+        );
+        assert_eq!(
+            hover_focus_id(FollowFocusCursor { blocked: true, ..on }, false, Some(2), Some(1)),
+            None,
+            "locked/drag/popup/pointer-capture guard"
+        );
+    }
+
+    // e36s01t2: cursor jumps to center only when focus moved elsewhere.
+    #[test]
+    fn focus_warp_point_only_when_pointer_outside_focused_window() {
+        let on = FollowFocusCursor {
+            enabled: true,
+            blocked: false,
+        };
+        let rect = wm::Rect {
+            x: 100,
+            y: 100,
+            width: 400,
+            height: 300,
+        };
+        let bounds = wm::Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+        };
+        assert_eq!(focus_warp_point(on, (150.0, 150.0), rect, bounds), None);
+        assert_eq!(
+            focus_warp_point(on, (10.0, 10.0), rect, bounds),
+            Some(Point::from((300.0, 250.0)))
+        );
+        assert_eq!(
+            focus_warp_point(
+                FollowFocusCursor { enabled: false, ..on },
+                (10.0, 10.0),
+                rect,
+                bounds
+            ),
+            None
+        );
+        assert_eq!(
+            focus_warp_point(
+                FollowFocusCursor { blocked: true, ..on },
+                (10.0, 10.0),
+                rect,
+                bounds
+            ),
+            None
+        );
+        assert_eq!(
+            focus_warp_point(
+                on,
+                (10.0, 10.0),
+                wm::Rect {
+                    x: 100,
+                    y: 100,
+                    width: 0,
+                    height: 300,
+                },
+                bounds
+            ),
+            None,
+            "unmapped window has no target"
+        );
+    }
+
     #[test]
     fn clamp_point_to_region_clamps_each_axis() {
         let region =
